@@ -19,10 +19,11 @@ use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
 
-use crate::error::Error;
+use crate::error::{format_positioned_unit, Error};
 use crate::profile::{
-    extract_font_identity_name, format_positioned_unit_list, glyph_has_ink, EncodingClass,
-    FontProfile, GlyphRuleSpec, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
+    extract_font_identity_name, format_positioned_unit_list, glyph_has_ink,
+    parse_positioned_unit_list, EncodingClass, FontProfile, GlyphRuleSpec, PositionalForms,
+    RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
 };
 use crate::shaper::utn57_shaper;
 
@@ -310,46 +311,96 @@ fn sanitize_profile_id(name: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct SemanticTarget {
-    kind_rank: u8,
-    units: String,
-    joining: Option<String>,
-}
-
-impl SemanticTarget {
-    fn from_parts(kind: RuleKind, units: String, joining: Option<String>) -> Self {
-        let kind_rank = match kind {
-            RuleKind::Units => 0,
-            RuleKind::Silent => 1,
-            RuleKind::VisibleFvs => 2,
-            RuleKind::Passthrough => 3,
-            RuleKind::NotDef => 4,
-        };
-        Self {
-            kind_rank,
-            units,
-            joining,
-        }
-    }
-
-    fn kind(&self) -> RuleKind {
-        match self.kind_rank {
-            0 => RuleKind::Units,
-            1 => RuleKind::Silent,
-            2 => RuleKind::VisibleFvs,
-            3 => RuleKind::Passthrough,
-            _ => RuleKind::NotDef,
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExactTarget {
+    Units(PositionalForms),
+    Control(WrittenUnit),
+    NonUnit(RuleKind),
 }
 
 #[derive(Default)]
 struct GidInference {
-    exact_target: Option<SemanticTarget>,
-    probe_votes: BTreeMap<SemanticTarget, usize>,
+    exact_target: Option<ExactTarget>,
+    /// Per-slot votes `[isol, init, medi, fina]` mapping unit-sequence string -> count.
+    slot_votes: [BTreeMap<String, usize>; 4],
+    control_votes: BTreeMap<WrittenUnit, usize>,
+    /// `0 = Silent`, `1 = VisibleFvs`
+    non_unit_votes: BTreeMap<u8, usize>,
     probes: Vec<ShapingProbe>,
     reached_by_fvs_free_probe: bool,
+}
+
+const fn slot_idx(pos: Position) -> usize {
+    match pos {
+        Position::Isol => 0,
+        Position::Init => 1,
+        Position::Medi => 2,
+        Position::Fina => 3,
+    }
+}
+
+const SLOT_NAMES: [&str; 4] = ["isol", "init", "medi", "fina"];
+
+/// Propagate one canonical `PositionedWrittenUnit` sequence across all 4 subchain slots
+/// (`isol`, `init`, `medi`, `fina`) using UTN #57 crownless visual-equivalence rules:
+/// - Single crownless closed-tail units (`Aa`, `I` at `Isol|Fina`, `U` at `Isol|Fina`):
+///   `{ isol: "<U>:isol", init: "<U>:isol", medi: "<U>:fina", fina: "<U>:fina" }`
+/// - Single or multi-unit sequences starting with crownless open-bottom vowel/glide
+///   (`O`, `I`, `Y`, `W` at `Init|Medi`, e.g. `O:medi`, `I:medi`, `O:medi I:medi`):
+///   leading unit uses `:init` in `(isol, init)` and `:medi` in `(medi, fina)`
+/// - All other shapes (crowned `A:init`, consonants `B:init`/`B:medi`/`B:fina`, bowed ligatures `B:init A:fina`):
+///   uniform across all 4 slots.
+fn derive_positional_forms(positioned: &[PositionedWrittenUnit]) -> PositionalForms {
+    if positioned.is_empty() {
+        return PositionalForms::default();
+    }
+    let first = positioned[0];
+    if positioned.len() == 1 {
+        if matches!(
+            first.unit,
+            WrittenUnit::Aa | WrittenUnit::I | WrittenUnit::U
+        ) && matches!(first.position, UnitPosition::Isol | UnitPosition::Fina)
+        {
+            let u = first.unit.as_str();
+            let isol_s = format!("{u}:isol");
+            let fina_s = format!("{u}:fina");
+            return PositionalForms::new(isol_s.clone(), isol_s, fina_s.clone(), fina_s);
+        }
+        if matches!(
+            first.unit,
+            WrittenUnit::O | WrittenUnit::I | WrittenUnit::Y | WrittenUnit::W
+        ) && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
+        {
+            let u = first.unit.as_str();
+            let init_s = format!("{u}:init");
+            let medi_s = format!("{u}:medi");
+            return PositionalForms::new(init_s.clone(), init_s, medi_s.clone(), medi_s);
+        }
+        return PositionalForms::uniform(format_positioned_unit(first.unit, first.position));
+    }
+
+    if matches!(
+        first.unit,
+        WrittenUnit::O | WrittenUnit::I | WrittenUnit::Y | WrittenUnit::W
+    ) && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
+    {
+        let mut init_vec = positioned.to_vec();
+        init_vec[0] = PositionedWrittenUnit::new(first.unit, UnitPosition::Init);
+        let mut medi_vec = positioned.to_vec();
+        medi_vec[0] = PositionedWrittenUnit::new(first.unit, UnitPosition::Medi);
+        let init_s = format_positioned_unit_list(&init_vec);
+        let medi_s = format_positioned_unit_list(&medi_vec);
+        return PositionalForms::new(init_s.clone(), init_s, medi_s.clone(), medi_s);
+    }
+
+    PositionalForms::uniform(format_positioned_unit_list(positioned))
+}
+
+fn derive_positional_forms_from_str(spec: &str) -> PositionalForms {
+    match parse_positioned_unit_list(spec) {
+        Ok(list) => derive_positional_forms(&list),
+        Err(_) => PositionalForms::uniform(spec),
+    }
 }
 
 /// Partition bucket for full-font `0 .. num_glyphs` GID accounting.
@@ -357,8 +408,8 @@ struct GidInference {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GidBucket {
-    /// Mapped to active shaping rules (`units` / `silent` / `visible_fvs` / `passthrough` / `not_def`).
-    /// 已映射为胡都木有效塑形规则（`units` / `silent` / `visible_fvs` 等）。
+    /// Mapped to active shaping rules (`units` / `control` / `silent` / `visible_fvs` / `passthrough` / `not_def`).
+    /// 已映射为胡都木有效塑形规则（`units` / `control` / `silent` / `visible_fvs` 等）。
     MappedHudum,
     /// Unmapped Hudum candidate (Hudum `cmap`, Hudum glyph name, or `GSUB`-reachable from pure Hudum inputs).
     /// 未被探针命中的胡都木候选字形（含胡都木 `cmap`、胡都木字形名、或从纯胡都木码位经 `GSUB` 可达的变体）。
@@ -395,12 +446,12 @@ pub struct GidAuditEntry {
     /// Active rule kind (`None` means `ignore / unmapped`, excluded from JSON profile export) / 当前规则类别（`None` 表示忽略/未分配）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<RuleKind>,
-    /// Positioned written units when `kind == Some(RuleKind::Units)` / 字形单元序列。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub units: String,
-    /// Explicit joining override, if any / 显式连写属性覆盖。
+    /// 4-slot positioned written units when `kind == Some(RuleKind::Units)` / 四槽位字形单元映射。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub joining: Option<String>,
+    pub forms: Option<PositionalForms>,
+    /// Structural control unit when `kind == Some(RuleKind::Control)` / 结构控制单元名（`Mvs`/`Nirugu`/`Zwnj`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub control: String,
     /// Dynamic shaping probes hitting this exact GID / 命中该 GID 的动态塑形探针列表。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<ShapingProbe>,
@@ -656,47 +707,19 @@ fn generate_unicode_rules(
         if let Some(cps) = gid_to_cps.get(&gid) {
             for &cp in cps {
                 let direct_target = match cp {
-                    0x25CC => Some(SemanticTarget::from_parts(
-                        RuleKind::VisibleFvs,
-                        String::new(),
-                        None,
-                    )),
-                    0x180A => Some(SemanticTarget::from_parts(
-                        RuleKind::Units,
-                        "Nirugu".to_owned(),
-                        None,
-                    )),
-                    0x200C => Some(SemanticTarget::from_parts(
-                        RuleKind::Units,
-                        "Zwnj".to_owned(),
-                        None,
-                    )),
-                    0x200D => Some(SemanticTarget::from_parts(
-                        RuleKind::Silent,
-                        String::new(),
-                        None,
-                    )),
-                    0x180B..=0x180F => {
-                        let kind =
-                            if glyph_has_ink(font, GlyphId::new(u32::from(gid))) && cp != 0x180E {
-                                RuleKind::VisibleFvs
-                            } else if cp == 0x180E {
-                                RuleKind::Units
-                            } else {
-                                RuleKind::Silent
-                            };
-                        let units = if cp == 0x180E {
-                            "Mvs".to_owned()
+                    0x25CC => Some(ExactTarget::NonUnit(RuleKind::VisibleFvs)),
+                    0x180A => Some(ExactTarget::Control(WrittenUnit::Nirugu)),
+                    0x200C => Some(ExactTarget::Control(WrittenUnit::Zwnj)),
+                    0x200D => Some(ExactTarget::NonUnit(RuleKind::Silent)),
+                    0x180E | 0x202F => Some(ExactTarget::Control(WrittenUnit::Mvs)),
+                    0x180B..=0x180D | 0x180F => {
+                        let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
+                            RuleKind::VisibleFvs
                         } else {
-                            String::new()
+                            RuleKind::Silent
                         };
-                        Some(SemanticTarget::from_parts(kind, units, None))
+                        Some(ExactTarget::NonUnit(kind))
                     }
-                    0x202F => Some(SemanticTarget::from_parts(
-                        RuleKind::Units,
-                        "Mvs".to_owned(),
-                        None,
-                    )),
                     _ => None,
                 };
                 if let Some(t) = direct_target {
@@ -710,7 +733,7 @@ fn generate_unicode_rules(
     }
 
     // Pass 2: Run canonical shaping probes to attach portable `ShapingProbe`s AND infer vendor/nameless glyphs!
-    // 第二轮：运行内置标准蒙古文探针词库，为已有规则挂载便携 `probes`（通吃无名字形 `.otf`），并为蒙科立/奥云/德力海/Baiti 推断映射！
+    // 第二轮：运行内置标准蒙古文探针词库，为已有规则挂载便携 `probes`（通吃无名字形 `.otf`），并为蒙科立/奥云/德力海/Baiti 按槽位推断映射！
     let language = Language::new("mn");
     let shaper_font = ShaperFont::new(font);
 
@@ -720,14 +743,13 @@ fn generate_unicode_rules(
         if let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) {
             for (g_idx, &(gid, cluster)) in glyphs.iter().enumerate() {
                 if cluster == 1 && gid != 0 {
-                    let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-                        RuleKind::VisibleFvs
+                    let rank = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
+                        1u8 // VisibleFvs
                     } else {
-                        RuleKind::Silent
+                        0u8 // Silent
                     };
-                    let target = SemanticTarget::from_parts(kind, String::new(), None);
                     let entry = per_gid.entry(gid).or_default();
-                    *entry.probe_votes.entry(target).or_insert(0) += 1;
+                    *entry.non_unit_votes.entry(rank).or_insert(0) += 1;
                     push_gid_probe(
                         &mut entry.probes,
                         ShapingProbe {
@@ -765,10 +787,18 @@ fn generate_unicode_rules(
 
     // Consolidate per-GID inferences in strict ascending GID order (one rule per mapped GID, never hiding sibling GIDs!).
     // 按严格 GID 升序逐字形生成独立规则（一 GID 一规则，绝不合并隐藏同目标兄弟字形！）。
+    #[derive(Clone)]
+    enum ResolvedPayload {
+        Units(PositionalForms),
+        Control(WrittenUnit),
+        NonUnit(RuleKind),
+    }
+
     struct ResolvedGid {
         gid: u16,
-        target: SemanticTarget,
+        payload: ResolvedPayload,
         is_inferred: bool,
+        slot_conflict_notes: Vec<String>,
         base_cp: Option<u32>,
     }
 
@@ -776,49 +806,144 @@ fn generate_unicode_rules(
     sorted_gids.sort_unstable();
 
     let mut resolved: Vec<ResolvedGid> = Vec::with_capacity(sorted_gids.len());
-    let mut base_target_groups: HashMap<(u32, SemanticTarget), Vec<u16>> = HashMap::new();
+    let mut base_slot_groups: HashMap<(u32, usize, String), Vec<u16>> = HashMap::new();
 
     for gid in sorted_gids {
         if gid == 0 {
             continue;
         }
         let inf = &per_gid[&gid];
-        let (target, is_inferred) = if let Some(exact) = &inf.exact_target {
-            (exact.clone(), false)
-        } else if !inf.probe_votes.is_empty() {
-            let best = inf
-                .probe_votes
+        let mut slot_conflict_notes: Vec<String> = Vec::new();
+
+        let (payload, is_inferred) = if let Some(exact) = &inf.exact_target {
+            let p = match exact {
+                ExactTarget::Units(forms) => ResolvedPayload::Units(forms.clone()),
+                ExactTarget::Control(u) => ResolvedPayload::Control(*u),
+                ExactTarget::NonUnit(k) => ResolvedPayload::NonUnit(k.clone()),
+            };
+            (p, false)
+        } else if inf.slot_votes.iter().any(|m| !m.is_empty()) {
+            // Resolve per-slot winners `[isol, init, medi, fina]`.
+            let mut observed: [Option<(String, usize)>; 4] = [None, None, None, None];
+            for s in 0..4 {
+                if !inf.slot_votes[s].is_empty() {
+                    if inf.slot_votes[s].len() > 1 {
+                        let detail = inf.slot_votes[s]
+                            .iter()
+                            .map(|(u, c)| format!("{u}:{c}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        slot_conflict_notes.push(format!("{}({detail})", SLOT_NAMES[s]));
+                    }
+                    let best = inf.slot_votes[s]
+                        .iter()
+                        .max_by_key(|(_, &cnt)| cnt)
+                        .map(|(u, &cnt)| (u.clone(), cnt))
+                        .unwrap();
+                    observed[s] = Some(best);
+                }
+            }
+
+            // Pick the highest-vote observed slot as the propagation seed, then overlay all observed slots.
+            let seed_spec = observed
+                .iter()
+                .filter_map(|o| o.as_ref())
+                .max_by_key(|(_, cnt)| *cnt)
+                .map(|(u, _)| u.as_str())
+                .unwrap_or("A:isol");
+
+            let propagated = derive_positional_forms_from_str(seed_spec);
+            let expected_arr = [
+                &propagated.isol,
+                &propagated.init,
+                &propagated.medi,
+                &propagated.fina,
+            ];
+            for s in 0..4 {
+                if let Some((obs_u, _)) = &observed[s] {
+                    if obs_u != expected_arr[s] {
+                        slot_conflict_notes.push(format!(
+                            "cross-slot {}: '{}' vs propagated '{}'",
+                            SLOT_NAMES[s], obs_u, expected_arr[s]
+                        ));
+                    }
+                }
+            }
+
+            let forms = PositionalForms {
+                isol: observed[0]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.isol),
+                init: observed[1]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.init),
+                medi: observed[2]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.medi),
+                fina: observed[3]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.fina),
+            };
+            (ResolvedPayload::Units(forms), true)
+        } else if !inf.control_votes.is_empty() {
+            if inf.control_votes.len() > 1 {
+                slot_conflict_notes.push("multiple control votes".to_owned());
+            }
+            let best = *inf
+                .control_votes
                 .iter()
                 .max_by_key(|(_, &cnt)| cnt)
-                .map(|(t, _)| t.clone())
-                .unwrap();
-            (best, true)
+                .unwrap()
+                .0;
+            (ResolvedPayload::Control(best), true)
+        } else if !inf.non_unit_votes.is_empty() {
+            let best_rank = *inf
+                .non_unit_votes
+                .iter()
+                .max_by_key(|(_, &cnt)| cnt)
+                .unwrap()
+                .0;
+            let kind = if best_rank == 1 {
+                RuleKind::VisibleFvs
+            } else {
+                RuleKind::Silent
+            };
+            (ResolvedPayload::NonUnit(kind), true)
         } else {
             continue;
         };
 
-        let base_cp = if target.kind() == RuleKind::Units {
-            infer_base_hudum_letter_cp(gid, gid_to_name, gid_to_cps, &inf.probes)
+        let base_cp = if let ResolvedPayload::Units(forms) = &payload {
+            let cp = infer_base_hudum_letter_cp(gid, gid_to_name, gid_to_cps, &inf.probes);
+            if let Some(c) = cp {
+                let slot_strs = [&forms.isol, &forms.init, &forms.medi, &forms.fina];
+                for (s, slot_val) in slot_strs.iter().enumerate() {
+                    if !inf.slot_votes[s].is_empty() {
+                        base_slot_groups
+                            .entry((c, s, (*slot_val).clone()))
+                            .or_default()
+                            .push(gid);
+                    }
+                }
+            }
+            cp
         } else {
             None
         };
 
-        if let Some(cp) = base_cp {
-            base_target_groups
-                .entry((cp, target.clone()))
-                .or_default()
-                .push(gid);
-        }
-
         resolved.push(ResolvedGid {
             gid,
-            target,
+            payload,
             is_inferred,
+            slot_conflict_notes,
             base_cp,
         });
     }
 
-    // Identify which `(base_cp, target)` groups have >1 distinct GIDs where at least one was probe-inferred.
     let inferred_gids: HashSet<u16> = resolved
         .iter()
         .filter(|r| r.is_inferred)
@@ -830,16 +955,29 @@ fn generate_unicode_rules(
         let gid = item.gid;
         let inf = &per_gid[&gid];
 
-        let conflicting_votes = item.is_inferred && inf.probe_votes.len() > 1;
+        let conflicting_votes = item.is_inferred && !item.slot_conflict_notes.is_empty();
         let fvs_only = item.is_inferred && !inf.probes.is_empty() && !inf.reached_by_fvs_free_probe;
 
         let mut collision_siblings: Vec<u16> = Vec::new();
-        if let Some(cp) = item.base_cp {
-            if let Some(group) = base_target_groups.get(&(cp, item.target.clone())) {
-                if group.len() > 1 && group.iter().any(|g| inferred_gids.contains(g)) {
-                    collision_siblings = group.iter().copied().filter(|&g| g != gid).collect();
+        let mut collided_slots: Vec<String> = Vec::new();
+        if let (Some(cp), ResolvedPayload::Units(forms)) = (item.base_cp, &item.payload) {
+            let slot_strs = [&forms.isol, &forms.init, &forms.medi, &forms.fina];
+            let mut sib_set = std::collections::BTreeSet::new();
+            for (s, slot_val) in slot_strs.iter().enumerate() {
+                if !inf.slot_votes[s].is_empty() {
+                    if let Some(group) = base_slot_groups.get(&(cp, s, (*slot_val).clone())) {
+                        if group.len() > 1 && group.iter().any(|g| inferred_gids.contains(g)) {
+                            collided_slots.push(format!("{}={}", SLOT_NAMES[s], slot_val));
+                            for &sg in group {
+                                if sg != gid {
+                                    sib_set.insert(sg);
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            collision_siblings = sib_set.into_iter().collect();
         }
         let has_collision = !collision_siblings.is_empty();
         let needs_review = conflicting_votes || fvs_only || has_collision;
@@ -849,9 +987,6 @@ fn generate_unicode_rules(
             .map(|n| build_portable_glyph_names(n))
             .unwrap_or_default();
 
-        // Do NOT emit PUA (`U+E000..U+F8FF`) or nominal letter codepoints into Unicode GSUB rules.
-        // Only emit non-PUA control codepoints (`U+25CC`, `U+200C`, `U+200D`, `U+180A`, `U+202F`)
-        // when both `glyph_names` and `probes` are empty on a nameless font.
         let codepoints = if glyph_names.is_empty() && inf.probes.is_empty() {
             gid_to_cps
                 .get(&gid)
@@ -880,21 +1015,9 @@ fn generate_unicode_rules(
             reasons.push(format!("probe {}[{}]", p.text, p.glyph_index));
         }
         if conflicting_votes {
-            let votes_str = inf
-                .probe_votes
-                .iter()
-                .map(|(t, c)| {
-                    let lbl = if t.units.is_empty() {
-                        format!("{:?}", t.kind())
-                    } else {
-                        t.units.clone()
-                    };
-                    format!("{lbl}:{c}")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
             reasons.push(format!(
-                "conflicting probe votes ({votes_str}) / 探针投票分歧"
+                "within-slot probe conflict ({}) / 同槽位探针投票分歧",
+                item.slot_conflict_notes.join("; ")
             ));
         }
         if fvs_only {
@@ -917,8 +1040,8 @@ fn generate_unicode_rules(
             };
             let cp = item.base_cp.unwrap_or(0);
             reasons.push(format!(
-                "same-letter target collision on U+{cp:04X} -> '{}' with {sib_desc}{suffix} / 同字母多字形归入同一目标单元，请核对变体差异",
-                item.target.units
+                "same-letter slot collision on U+{cp:04X} ({}) with {sib_desc}{suffix} / 同字母多字形在同一位置槽位归入相同目标，请核对变体差异",
+                collided_slots.join(", ")
             ));
         }
 
@@ -928,10 +1051,16 @@ fn generate_unicode_rules(
             String::new()
         };
 
+        let (kind, forms, control) = match item.payload {
+            ResolvedPayload::Units(f) => (RuleKind::Units, Some(f), String::new()),
+            ResolvedPayload::Control(u) => (RuleKind::Control, None, u.as_str().to_owned()),
+            ResolvedPayload::NonUnit(k) => (k, None, String::new()),
+        };
+
         out_rules.push(GlyphRuleSpec {
-            kind: item.target.kind(),
-            units: item.target.units,
-            joining: item.target.joining,
+            kind,
+            forms,
+            control,
             glyph_names,
             codepoints,
             probes: inf.probes.clone(),
@@ -976,28 +1105,28 @@ fn generate_codepoint_rules(
                 .as_deref()
                 .is_some_and(|n| n.to_ascii_lowercase().contains("birga"));
 
-        let (kind, units, review, note) = if is_known_punct {
+        let (kind, forms, review, note) = if is_known_punct {
             (
                 RuleKind::Passthrough,
-                String::new(),
+                None,
                 true,
                 format!("PUA punctuation candidate U+{cp:04X} / 疑似标点码位，请核对"),
             )
         } else {
             (
                 RuleKind::Units,
-                "A:isol".to_owned(),
+                Some(PositionalForms::uniform("A:isol")),
                 true,
                 format!(
-                    "TODO: fill PositionedWrittenUnit for U+{cp:04X} (gid #{gid}) / 待填写该码位对应的字形单元"
+                    "TODO: fill 4-slot PositionedWrittenUnits for U+{cp:04X} (gid #{gid}) / 待填写该码位对应的四槽位字形单元"
                 ),
             )
         };
 
         rules.push(GlyphRuleSpec {
             kind,
-            units,
-            joining: None,
+            forms,
+            control: String::new(),
             glyph_names: gname_opt.into_iter().collect(),
             codepoints: vec![format!("U+{cp:04X}")],
             probes: Vec::new(),
@@ -1104,12 +1233,11 @@ fn align_probe_tokens_and_glyphs(
         if matches!(ch as u32, 0x180B..=0x180D | 0x180F | 0x200D)
             && !glyph_has_ink(font, GlyphId::new(u32::from(gid)))
         {
-            let target = SemanticTarget::from_parts(RuleKind::Silent, String::new(), None);
             let entry = per_gid.entry(gid).or_default();
             if !probe_has_fvs {
                 entry.reached_by_fvs_free_probe = true;
             }
-            *entry.probe_votes.entry(target).or_insert(0) += 1;
+            *entry.non_unit_votes.entry(0).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
                 ShapingProbe {
@@ -1132,12 +1260,11 @@ fn align_probe_tokens_and_glyphs(
                 || matches!(nch as u32, 0x180B..=0x180D | 0x180F | 0x200D))
                 && !glyph_has_ink(font, GlyphId::new(u32::from(ngid)));
             if is_zero_fvs {
-                let target = SemanticTarget::from_parts(RuleKind::Silent, String::new(), None);
                 let entry = per_gid.entry(ngid).or_default();
                 if !probe_has_fvs {
                     entry.reached_by_fvs_free_probe = true;
                 }
-                *entry.probe_votes.entry(target).or_insert(0) += 1;
+                *entry.non_unit_votes.entry(0).or_insert(0) += 1;
                 push_gid_probe(
                     &mut entry.probes,
                     ShapingProbe {
@@ -1166,12 +1293,24 @@ fn align_probe_tokens_and_glyphs(
                 .map(|&(_, _, t)| t)
                 .collect();
 
-            if let Some(target) = infer_target_from_covered_tokens(&covered, hud_inventory) {
+            if let Some(obs) = infer_probe_observation(&covered, hud_inventory) {
                 let entry = per_gid.entry(gid).or_default();
                 if !probe_has_fvs {
                     entry.reached_by_fvs_free_probe = true;
                 }
-                *entry.probe_votes.entry(target).or_insert(0) += 1;
+                match obs {
+                    ProbeObservation::SlotUnits(slot, units_str) => {
+                        *entry.slot_votes[slot_idx(slot)]
+                            .entry(units_str)
+                            .or_insert(0) += 1;
+                    }
+                    ProbeObservation::Control(ctrl) => {
+                        *entry.control_votes.entry(ctrl).or_insert(0) += 1;
+                    }
+                    ProbeObservation::Silent => {
+                        *entry.non_unit_votes.entry(0).or_insert(0) += 1;
+                    }
+                }
                 push_gid_probe(
                     &mut entry.probes,
                     ShapingProbe {
@@ -1185,13 +1324,11 @@ fn align_probe_tokens_and_glyphs(
         } else if c_end == c_start && matches!(ch, '\u{180E}' | '\u{202F}') {
             // Shared-cluster MVS + chachlag vowel (`[mvs.vert, U1820_MVS]` both at cluster `c_start`):
             // the leading glyph at `g_idx` is the `Mvs` separator glyph itself.
-            // 共享字符簇的 MVS + 隔音尾元音（如 `[mvs.vert, U1820_MVS]` 同属簇 `c_start`）：前导字形即为 `Mvs` 分隔字形。
-            let target = SemanticTarget::from_parts(RuleKind::Units, "Mvs".to_owned(), None);
             let entry = per_gid.entry(gid).or_default();
             if !probe_has_fvs {
                 entry.reached_by_fvs_free_probe = true;
             }
-            *entry.probe_votes.entry(target).or_insert(0) += 1;
+            *entry.control_votes.entry(WrittenUnit::Mvs).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
                 ShapingProbe {
@@ -1207,49 +1344,30 @@ fn align_probe_tokens_and_glyphs(
     }
 }
 
-fn infer_target_from_covered_tokens(
+enum ProbeObservation {
+    SlotUnits(Position, String),
+    Control(WrittenUnit),
+    Silent,
+}
+
+fn infer_probe_observation(
     covered: &[&TokenDetail],
     hud_inventory: &HashSet<(WrittenUnit, Position)>,
-) -> Option<SemanticTarget> {
+) -> Option<ProbeObservation> {
     if covered.is_empty() {
         return None;
     }
     if covered.len() == 1 {
         let tok = covered[0];
         match tok.cp {
-            '\u{180E}' | '\u{202F}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Units,
-                    "Mvs".to_owned(),
-                    None,
-                ))
-            }
-            '\u{180A}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Units,
-                    "Nirugu".to_owned(),
-                    None,
-                ))
-            }
-            '\u{200C}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Units,
-                    "Zwnj".to_owned(),
-                    None,
-                ))
-            }
-            '\u{200D}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Silent,
-                    String::new(),
-                    None,
-                ))
-            }
+            '\u{180E}' | '\u{202F}' => return Some(ProbeObservation::Control(WrittenUnit::Mvs)),
+            '\u{180A}' => return Some(ProbeObservation::Control(WrittenUnit::Nirugu)),
+            '\u{200C}' => return Some(ProbeObservation::Control(WrittenUnit::Zwnj)),
+            '\u{200D}' => return Some(ProbeObservation::Silent),
             _ => {}
         }
     }
 
-    // Filter to letter tokens with non-empty `written` units (ignoring ZWJ padding tokens).
     let letter_toks: Vec<&&TokenDetail> = covered
         .iter()
         .filter(|t| {
@@ -1270,16 +1388,15 @@ fn infer_target_from_covered_tokens(
         .collect();
     let first_pos = letter_toks[0].position;
     let last_pos = letter_toks[letter_toks.len() - 1].position;
-    let effective_joining = combine_token_positions(first_pos, last_pos);
+    let effective_slot = combine_token_positions(first_pos, last_pos);
     let first_cp = letter_toks[0].cp;
 
-    build_letter_semantic_target(
-        &units,
-        None,
-        effective_joining,
-        Some(first_cp),
-        hud_inventory,
-    )
+    let positioned =
+        build_positioned_letter_units(&units, None, effective_slot, Some(first_cp), hud_inventory)?;
+    Some(ProbeObservation::SlotUnits(
+        effective_slot,
+        format_positioned_unit_list(&positioned),
+    ))
 }
 
 fn combine_token_positions(first: Position, last: Position) -> Position {
@@ -1292,29 +1409,36 @@ fn combine_token_positions(first: Position, last: Position) -> Position {
     }
 }
 
-fn build_letter_semantic_target(
+fn build_positioned_letter_units(
     units: &[WrittenUnit],
     explicit_form: Option<Position>,
-    joining: Position,
+    slot: Position,
     source_cp: Option<char>,
     hud_inventory: &HashSet<(WrittenUnit, Position)>,
-) -> Option<SemanticTarget> {
+) -> Option<Vec<PositionedWrittenUnit>> {
     if units.is_empty() {
         return None;
     }
-    let positioned: Vec<PositionedWrittenUnit> = if units.len() == 1 {
+    if units.len() == 1 {
         let u = units[0];
         let form = if let Some(f) = explicit_form {
-            f
-        } else if joining == Position::Isol
+            if hud_inventory.contains(&(u, f)) {
+                f
+            } else if matches!(u, WrittenUnit::Zr | WrittenUnit::Cr)
+                && hud_inventory.contains(&(u, Position::Init))
+            {
+                Position::Init
+            } else {
+                return None;
+            }
+        } else if slot == Position::Isol
             && ((u == WrittenUnit::A
                 && source_cp.is_some_and(|c| !matches!(c, '\u{1820}' | '\u{1821}')))
                 || (u == WrittenUnit::I && source_cp.is_some_and(|c| c != '\u{1822}')))
         {
-            // Consonant borrowing single tooth `A:init` or `I:init` when isolated (e.g. `u1828.A.init._isol`, `u1835.I.init._isol`).
             Position::Init
-        } else if hud_inventory.contains(&(u, joining)) {
-            joining
+        } else if hud_inventory.contains(&(u, slot)) {
+            slot
         } else if hud_inventory.contains(&(u, Position::Init)) {
             Position::Init
         } else if hud_inventory.contains(&(u, Position::Medi)) {
@@ -1329,13 +1453,14 @@ fn build_letter_semantic_target(
         if !hud_inventory.contains(&(u, form)) {
             return None;
         }
-        vec![PositionedWrittenUnit::new(u, to_unit_position(form))]
+        Some(vec![PositionedWrittenUnit::new(u, to_unit_position(form))])
     } else {
-        let first_p = match joining {
+        let joined_pos = explicit_form.unwrap_or(slot);
+        let first_p = match joined_pos {
             Position::Isol | Position::Init => Position::Init,
             _ => Position::Medi,
         };
-        let last_p = match joining {
+        let last_p = match joined_pos {
             Position::Isol | Position::Fina => Position::Fina,
             _ => Position::Medi,
         };
@@ -1353,37 +1478,8 @@ fn build_letter_semantic_target(
             }
             out.push(PositionedWrittenUnit::new(u, to_unit_position(p)));
         }
-        out
-    };
-
-    let units_str = format_positioned_unit_list(&positioned);
-
-    // Check if default inferred joining span matches `joining`; only emit explicit `joining` when needed!
-    let default_joining = if positioned.len() == 1 {
-        positioned[0].position
-    } else {
-        match (
-            positioned[0].position,
-            positioned[positioned.len() - 1].position,
-        ) {
-            (UnitPosition::Init, UnitPosition::Fina) => UnitPosition::Isol,
-            (UnitPosition::Init, _) => UnitPosition::Init,
-            (_, UnitPosition::Fina) => UnitPosition::Fina,
-            _ => UnitPosition::Medi,
-        }
-    };
-    let target_unit_pos = to_unit_position(joining);
-    let joining_override = if default_joining != target_unit_pos {
-        Some(position_tag(joining).to_owned())
-    } else {
-        None
-    };
-
-    Some(SemanticTarget::from_parts(
-        RuleKind::Units,
-        units_str,
-        joining_override,
-    ))
+        Some(out)
+    }
 }
 
 fn to_unit_position(pos: Position) -> UnitPosition {
@@ -1392,15 +1488,6 @@ fn to_unit_position(pos: Position) -> UnitPosition {
         Position::Init => UnitPosition::Init,
         Position::Medi => UnitPosition::Medi,
         Position::Fina => UnitPosition::Fina,
-    }
-}
-
-fn position_tag(pos: Position) -> &'static str {
-    match pos {
-        Position::Isol => "isol",
-        Position::Init => "init",
-        Position::Medi => "medi",
-        Position::Fina => "fina",
     }
 }
 
@@ -1426,6 +1513,10 @@ fn build_hudum_unit_vocab() -> Vec<(&'static str, WrittenUnit)> {
         })
         .map(|u| (u.as_str(), u))
         .collect();
+    // Noto Hudum uses `L2`, `S3`, and `K2Vi` as stylistic glyph names for `L`, `S`, and `K2`.
+    v.push(("L2", WrittenUnit::L));
+    v.push(("S3", WrittenUnit::S));
+    v.push(("K2Vi", WrittenUnit::K2));
     v.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
     v
 }
@@ -1486,43 +1577,22 @@ fn parse_known_glyph_name(
     name: &str,
     vocab: &[(&'static str, WrittenUnit)],
     hud_inventory: &HashSet<(WrittenUnit, Position)>,
-) -> Option<SemanticTarget> {
+) -> Option<ExactTarget> {
     if name.starts_with('_') || name == ".notdef" {
         return None;
     }
 
     match name {
         "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "MVS"
-        | "MSC" | "MMSC" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Mvs".to_owned(),
-                None,
-            ))
-        }
+        | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
         "nirugu" | "nirugu.extend" | "NIRUGU" | "uni180A.nirugu" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Nirugu".to_owned(),
-                None,
-            ))
+            return Some(ExactTarget::Control(WrittenUnit::Nirugu))
         }
-        "zwnj" | "ZWNJ" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Zwnj".to_owned(),
-                None,
-            ))
-        }
-        "zwj" | "zwj.ignored" | "zwnj.ignored" | "nirugu.ignored" | "lvs.ignored" | "ZWJ"
-        | "zerowidth" | "masculine" | "feminine" | ".null" | "NUL" | "NULL"
-        | "nonmarkingreturn" | "fvs1.effective" | "fvs2.effective" | "fvs3.effective"
-        | "fvs4.effective" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Silent,
-                String::new(),
-                None,
-            ))
+        "zwnj" | "zwnj.ignored" | "ZWNJ" => return Some(ExactTarget::Control(WrittenUnit::Zwnj)),
+        "zwj" | "zwj.ignored" | "nirugu.ignored" | "lvs.ignored" | "ZWJ" | "zerowidth"
+        | "masculine" | "feminine" | ".null" | "NUL" | "NULL" | "nonmarkingreturn"
+        | "fvs1.effective" | "fvs2.effective" | "fvs3.effective" | "fvs4.effective" => {
+            return Some(ExactTarget::NonUnit(RuleKind::Silent))
         }
         "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "DZWJ" | "DZWNJ"
         | "DMVS" | "DMSC" | "fvs1.ignored" | "fvs2.ignored" | "fvs3.ignored" | "fvs4.ignored"
@@ -1532,28 +1602,19 @@ fn parse_known_glyph_name(
             } else {
                 RuleKind::Silent
             };
-            return Some(SemanticTarget::from_parts(kind, String::new(), None));
+            return Some(ExactTarget::NonUnit(kind));
         }
         "N.fina.mvs" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "N:fina".to_owned(),
-                None,
-            ))
+            return Some(ExactTarget::Units(PositionalForms::uniform("N:fina")));
         }
         "Hx.fina.mvs" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Hx:fina".to_owned(),
-                None,
-            ))
+            return Some(ExactTarget::Units(PositionalForms::uniform("Hx:fina")));
         }
         _ => {}
     }
 
     let parts: Vec<&str> = name.split('.').collect();
     if parts.len() >= 3 && (parts[0].starts_with("uni18") || parts[0].starts_with("u18")) {
-        // Filter out non-Hudum single codepoints (`U+1843..U+18AA` Todo/Sibe/Manchu/AliGali and `U+1807`).
         let first_hex = parts[0]
             .split('_')
             .next()
@@ -1567,7 +1628,7 @@ fn parse_known_glyph_name(
         }
         let units = segment_hudum_units(parts[1], vocab)?;
         let form = parse_pos_str(parts[2])?;
-        let joining = if parts.len() >= 4 {
+        let slot = if parts.len() >= 4 {
             parts[3]
                 .strip_prefix('_')
                 .and_then(parse_pos_str)
@@ -1575,13 +1636,17 @@ fn parse_known_glyph_name(
         } else {
             form
         };
-        return build_letter_semantic_target(&units, Some(form), joining, None, hud_inventory);
+        let positioned =
+            build_positioned_letter_units(&units, Some(form), slot, None, hud_inventory)?;
+        return Some(ExactTarget::Units(derive_positional_forms(&positioned)));
     }
 
     if parts.len() == 2 {
         let units = segment_hudum_units(parts[0], vocab)?;
         let form = parse_pos_str(parts[1])?;
-        return build_letter_semantic_target(&units, Some(form), form, None, hud_inventory);
+        let positioned =
+            build_positioned_letter_units(&units, Some(form), form, None, hud_inventory)?;
+        return Some(ExactTarget::Units(derive_positional_forms(&positioned)));
     }
 
     None
@@ -1786,8 +1851,8 @@ pub fn audit_font_gids(
     #[derive(Clone)]
     struct BoundRuleInfo {
         kind: RuleKind,
-        units: String,
-        joining: Option<String>,
+        forms: Option<PositionalForms>,
+        control: String,
         probes: Vec<ShapingProbe>,
         review: bool,
         note: String,
@@ -1876,8 +1941,8 @@ pub fn audit_font_gids(
                 gid,
                 BoundRuleInfo {
                     kind: effective_kind,
-                    units: spec.units.clone(),
-                    joining: spec.joining.clone(),
+                    forms: spec.forms.clone(),
+                    control: spec.control.clone(),
                     probes: specific_probes,
                     review: spec.review,
                     note: spec.note.clone(),
@@ -1929,8 +1994,8 @@ pub fn audit_font_gids(
                 has_ink,
                 in_hudum_gsub_closure: false,
                 kind: None,
-                units: String::new(),
-                joining: None,
+                forms: None,
+                control: String::new(),
                 probes: Vec::new(),
                 review: false,
                 note: ".notdef (GID #0) / 缺字占位符".to_owned(),
@@ -1952,8 +2017,8 @@ pub fn audit_font_gids(
                 has_ink,
                 in_hudum_gsub_closure: in_gsub,
                 kind: Some(bound.kind),
-                units: bound.units,
-                joining: bound.joining,
+                forms: bound.forms,
+                control: bound.control,
                 probes: bound.probes,
                 review: bound.review,
                 note: bound.note,
@@ -1969,9 +2034,9 @@ pub fn audit_font_gids(
         {
             unmapped_hudum_count += 1;
             let reason = if cps.iter().any(|&c| (0x1820..=0x1842).contains(&c)) {
-                "Unmapped Hudum: nominal base cmap glyph (normally substituted by GSUB isol/init/medi/fina) / 胡都木基础码位默认字形（正常由 GSUB 替换；若需无 GSUB 兜底可填孤立形）"
+                "Unmapped Hudum: nominal base cmap glyph (normally substituted by GSUB isol/init/medi/fina) / 胡都木基础码位默认字形（正常由 GSUB 替换；若需兜底可填四槽位单元）"
             } else if in_gsub {
-                "Unmapped Hudum: GSUB-reachable from pure Hudum inputs (missed by probe corpus — assign units or silent!) / 胡都木 GSUB 可达变体（探针未命中，请核对轮廓并分配单元！）"
+                "Unmapped Hudum: GSUB-reachable from pure Hudum inputs (missed by probe corpus — assign 4-slot units, control, or silent!) / 胡都木 GSUB 可达变体（探针未命中，请核对轮廓并填写四槽位单元！）"
             } else {
                 "Unmapped Hudum: Hudum glyph name but unreferenced in GSUB closure (orphan/unused variant?) / 胡都木命名但未在 GSUB 闭包中引用（疑似冗余字形）"
             };
@@ -1984,8 +2049,8 @@ pub fn audit_font_gids(
                 has_ink,
                 in_hudum_gsub_closure: in_gsub,
                 kind: None,
-                units: String::new(),
-                joining: None,
+                forms: None,
+                control: String::new(),
                 probes: Vec::new(),
                 review: true,
                 note: reason.to_owned(),
@@ -2007,8 +2072,8 @@ pub fn audit_font_gids(
                 has_ink,
                 in_hudum_gsub_closure: false,
                 kind: None,
-                units: String::new(),
-                joining: None,
+                forms: None,
+                control: String::new(),
                 probes: Vec::new(),
                 review: false,
                 note: "PUA-only glyph (deferred to standalone menk-pua profile) / 纯私用区字形（留待独立 menk-pua 配置）".to_owned(),
@@ -2050,8 +2115,8 @@ pub fn audit_font_gids(
             has_ink,
             in_hudum_gsub_closure: false,
             kind: None,
-            units: String::new(),
-            joining: None,
+            forms: None,
+            control: String::new(),
             probes: Vec::new(),
             review: false,
             note: other_note.to_owned(),
@@ -2231,10 +2296,9 @@ pub fn render_calibration_html(
         cps: Vec<String>,
         gsub: bool,
         kind: String,
+        forms: PositionalForms,
         #[serde(skip_serializing_if = "String::is_empty")]
-        units: String,
-        #[serde(skip_serializing_if = "String::is_empty")]
-        joining: String,
+        control: String,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         probes: Vec<ShapingProbe>,
         review: bool,
@@ -2256,6 +2320,7 @@ pub fn render_calibration_html(
 
         let kind_str = match &entry.kind {
             Some(RuleKind::Units) => "units",
+            Some(RuleKind::Control) => "control",
             Some(RuleKind::Silent) => "silent",
             Some(RuleKind::Passthrough) => "passthrough",
             Some(RuleKind::VisibleFvs) => "visible_fvs",
@@ -2272,8 +2337,8 @@ pub fn render_calibration_html(
             cps: entry.cmap_codepoints.clone(),
             gsub: entry.in_hudum_gsub_closure,
             kind: kind_str,
-            units: entry.units.clone(),
-            joining: entry.joining.clone().unwrap_or_default(),
+            forms: entry.forms.clone().unwrap_or_default(),
+            control: entry.control.clone(),
             probes: entry.probes.clone(),
             review: entry.review,
             note: entry.note.clone(),
@@ -2534,6 +2599,40 @@ pub fn render_calibration_html(
     border: 1px solid var(--m-border);
     border-radius: 4px;
   }}
+  .m-slots-grid {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px 7px;
+    padding: 6px;
+    background: var(--m-input);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+  }}
+  .m-slot-cell {{
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }}
+  .m-slot-lbl {{
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--m-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .m-slot-inp {{
+    width: 100%;
+    padding: 4px 6px;
+    font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--m-card);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 4px;
+  }}
+  .m-slot-inp.is-empty-slot {{
+    border-color: var(--m-danger);
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.35);
+  }}
   .m-check-row {{
     font-size: 11.5px;
     display: flex;
@@ -2691,18 +2790,49 @@ function matchesQuery(c, q) {{
   if (!q) return true;
   const gidTag = '#' + c.gid;
   if (gidTag === q || String(c.gid) === q) return true;
+  const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
   const hay = [
     gidTag,
     c.gname || '',
     ...(c.rnames || []),
     ...(c.cps || []),
     c.kind || '',
-    c.units || '',
-    c.joining || '',
+    c.control || '',
+    f.isol || '',
+    f.init || '',
+    f.medi || '',
+    f.fina || '',
     c.note || '',
     ...(c.probes || []).map(p => p.text)
   ].join(' ').toLowerCase();
   return hay.includes(q);
+}}
+
+// Deterministic UTN #57 crownless visual-equivalence 4-slot helper when typing into an empty unmapped card.
+function derivePositionalFormsJs(spec) {{
+  const tokens = spec.trim().split(/[\s,]+/).filter(Boolean);
+  if (tokens.length === 0) return {{ isol: '', init: '', medi: '', fina: '' }};
+  const firstParts = tokens[0].split(':');
+  const u = firstParts[0];
+  const p = firstParts[1] || '';
+  if (tokens.length === 1) {{
+    if ((u === 'Aa' || u === 'I' || u === 'U') && (p === 'isol' || p === 'fina')) {{
+      return {{ isol: u + ':isol', init: u + ':isol', medi: u + ':fina', fina: u + ':fina' }};
+    }}
+    if ((u === 'O' || u === 'I' || u === 'Y' || u === 'W') && (p === 'init' || p === 'medi')) {{
+      return {{ isol: u + ':init', init: u + ':init', medi: u + ':medi', fina: u + ':medi' }};
+    }}
+    const s = tokens.join(' ');
+    return {{ isol: s, init: s, medi: s, fina: s }};
+  }}
+  if ((u === 'O' || u === 'I' || u === 'Y' || u === 'W') && (p === 'init' || p === 'medi')) {{
+    const rest = tokens.slice(1).join(' ');
+    const initS = u + ':init ' + rest;
+    const mediS = u + ':medi ' + rest;
+    return {{ isol: initS, init: initS, medi: mediS, fina: mediS }};
+  }}
+  const s = tokens.join(' ');
+  return {{ isol: s, init: s, medi: s, fina: s }};
 }}
 
 function syncCardAppearance(cardEl, badgeWrap, c) {{
@@ -2742,6 +2872,7 @@ function syncCardAppearance(cardEl, badgeWrap, c) {{
 }}
 
 function buildCardElement(c) {{
+  if (!c.forms) c.forms = {{ isol: '', init: '', medi: '', fina: '' }};
   const card = document.createElement('div');
   card.id = 'gid-card-' + c.gid;
 
@@ -2805,7 +2936,8 @@ function buildCardElement(c) {{
   const kindSel = document.createElement('select');
   const kindOptions = [
     ['ignore', 'ignore / unmapped (不导出)'],
-    ['units', 'units (字形单元)'],
+    ['units', 'units (四槽位字形单元)'],
+    ['control', 'control (控制符 Mvs/Nirugu/Zwnj)'],
     ['silent', 'silent (静默零宽)'],
     ['passthrough', 'passthrough (原样透传)'],
     ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
@@ -2822,31 +2954,61 @@ function buildCardElement(c) {{
   kindRow.appendChild(kindSel);
   card.appendChild(kindRow);
 
-  // Units input
-  const unitsRow = document.createElement('div');
-  unitsRow.className = 'm-field';
-  const unitsLbl = document.createElement('label');
-  unitsLbl.textContent = 'Units/单元';
-  const unitsInp = document.createElement('input');
-  unitsInp.type = 'text';
-  unitsInp.value = c.units || '';
-  unitsInp.placeholder = 'e.g. Na:medi or B:init A:medi';
-  unitsRow.appendChild(unitsLbl);
-  unitsRow.appendChild(unitsInp);
-  card.appendChild(unitsRow);
+  // 4-slot PositionalForms 2x2 grid (`isol`, `init`, `medi`, `fina`)
+  const slotsGrid = document.createElement('div');
+  slotsGrid.className = 'm-slots-grid';
+  const slotDefs = [
+    ['isol', 'isol (孤立)'],
+    ['init', 'init (词首)'],
+    ['medi', 'medi (词中)'],
+    ['fina', 'fina (词尾)']
+  ];
+  const slotInputs = {{}};
+  for (const [sKey, sLabel] of slotDefs) {{
+    const cell = document.createElement('div');
+    cell.className = 'm-slot-cell';
+    const lbl = document.createElement('span');
+    lbl.className = 'm-slot-lbl';
+    lbl.textContent = sLabel;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'm-slot-inp';
+    inp.value = c.forms[sKey] || '';
+    inp.placeholder = 'e.g. O:' + (sKey === 'isol' ? 'init' : (sKey === 'fina' ? 'medi' : sKey));
+    slotInputs[sKey] = inp;
+    cell.appendChild(lbl);
+    cell.appendChild(inp);
+    slotsGrid.appendChild(cell);
+  }}
+  card.appendChild(slotsGrid);
 
-  // Joining input
-  const joinRow = document.createElement('div');
-  joinRow.className = 'm-field';
-  const joinLbl = document.createElement('label');
-  joinLbl.textContent = 'Join/连写';
-  const joinInp = document.createElement('input');
-  joinInp.type = 'text';
-  joinInp.value = c.joining || '';
-  joinInp.placeholder = 'auto (isol|init|medi|fina|control|complete)';
-  joinRow.appendChild(joinLbl);
-  joinRow.appendChild(joinInp);
-  card.appendChild(joinRow);
+  // Control unit selector (`Mvs`, `Nirugu`, `Zwnj`)
+  const ctrlRow = document.createElement('div');
+  ctrlRow.className = 'm-field';
+  const ctrlLbl = document.createElement('label');
+  ctrlLbl.textContent = 'Control';
+  const ctrlSel = document.createElement('select');
+  for (const cu of ['Mvs', 'Nirugu', 'Zwnj']) {{
+    const opt = document.createElement('option');
+    opt.value = cu;
+    opt.textContent = cu;
+    if ((c.control || 'Mvs') === cu) opt.selected = true;
+    ctrlSel.appendChild(opt);
+  }}
+  ctrlRow.appendChild(ctrlLbl);
+  ctrlRow.appendChild(ctrlSel);
+  card.appendChild(ctrlRow);
+
+  function syncModeVisibility() {{
+    const showSlots = (c.kind === 'units' || c.kind === 'ignore');
+    slotsGrid.style.display = showSlots ? 'grid' : 'none';
+    ctrlRow.style.display = (c.kind === 'control') ? 'flex' : 'none';
+    for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+      const isEmpty = !(c.forms[sKey] && c.forms[sKey].trim());
+      slotInputs[sKey].className = 'm-slot-inp' + ((c.kind === 'units' && isEmpty) ? ' is-empty-slot' : '');
+    }}
+  }}
+  syncModeVisibility();
 
   // Note input
   const noteRow = document.createElement('div');
@@ -2880,24 +3042,44 @@ function buildCardElement(c) {{
 
   kindSel.addEventListener('change', () => {{
     c.kind = kindSel.value;
-    setStatusError('');
-    syncCardAppearance(card, badgeWrap, c);
-    updateLedger();
-  }});
-
-  unitsInp.addEventListener('change', () => {{
-    c.units = unitsInp.value.trim();
-    if (c.units && c.kind === 'ignore') {{
-      c.kind = 'units';
-      kindSel.value = 'units';
+    if (c.kind === 'control' && !c.control) {{
+      c.control = ctrlSel.value || 'Mvs';
     }}
     setStatusError('');
+    syncModeVisibility();
     syncCardAppearance(card, badgeWrap, c);
     updateLedger();
   }});
 
-  joinInp.addEventListener('change', () => {{
-    c.joining = joinInp.value.trim();
+  for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+    slotInputs[sKey].addEventListener('change', () => {{
+      const v = slotInputs[sKey].value.trim();
+      const othersEmpty = ['isol', 'init', 'medi', 'fina']
+        .filter(k => k !== sKey)
+        .every(k => !(c.forms[k] && c.forms[k].trim()));
+      c.forms[sKey] = v;
+      if (v && othersEmpty) {{
+        const autoForms = derivePositionalFormsJs(v);
+        for (const k of ['isol', 'init', 'medi', 'fina']) {{
+          if (!c.forms[k]) {{
+            c.forms[k] = autoForms[k];
+            slotInputs[k].value = autoForms[k];
+          }}
+        }}
+      }}
+      if (v && c.kind === 'ignore') {{
+        c.kind = 'units';
+        kindSel.value = 'units';
+      }}
+      setStatusError('');
+      syncModeVisibility();
+      syncCardAppearance(card, badgeWrap, c);
+      updateLedger();
+    }});
+  }}
+
+  ctrlSel.addEventListener('change', () => {{
+    c.control = ctrlSel.value;
   }});
 
   noteInp.addEventListener('change', () => {{
@@ -2946,8 +3128,10 @@ function recomputeAndRender() {{
   filteredList = CARDS.filter(c => matchesFilter(c, mode) && matchesQuery(c, q));
   if (sort === 'by_unit') {{
     filteredList.sort((a, b) => {{
-      const ua = a.units || ('~' + a.kind);
-      const ub = b.units || ('~' + b.kind);
+      const fa = a.forms || {{}};
+      const fb = b.forms || {{}};
+      const ua = fa.medi || fa.init || fa.isol || fa.fina || a.control || ('~' + a.kind);
+      const ub = fb.medi || fb.init || fb.isol || fb.fina || b.control || ('~' + b.kind);
       if (ua < ub) return -1;
       if (ua > ub) return 1;
       return a.gid - b.gid;
@@ -3008,13 +3192,18 @@ document.getElementById('exportBtn').addEventListener('click', () => {{
   const ordered = [...CARDS].sort((a, b) => a.gid - b.gid);
   for (const c of ordered) {{
     if (!c.kind || c.kind === 'ignore') continue;
-    if (c.kind === 'units' && !c.units.trim()) {{
-      setStatusError('Export blocked: GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has Kind="units" but empty Units! Fill Units or set Kind to "ignore". / 导出失败：GID #' + c.gid + ' 类别为 units 但未填写字形单元！');
-      filterMode.value = 'all_gids';
-      searchBox.value = '#' + c.gid;
-      currentPage = 0;
-      recomputeAndRender();
-      return;
+    const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+    if (c.kind === 'units') {{
+      for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+        if (!(f[sKey] && f[sKey].trim())) {{
+          setStatusError('Export blocked: GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has Kind="units" but empty "' + sKey + '" slot! All 4 slots (isol/init/medi/fina) must be filled. / 导出失败：GID #' + c.gid + ' 的 "' + sKey + '" 槽位为空，四槽位均须填写！');
+          filterMode.value = 'all_gids';
+          searchBox.value = '#' + c.gid;
+          currentPage = 0;
+          recomputeAndRender();
+          return;
+        }}
+      }}
     }}
 
     const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
@@ -3030,11 +3219,15 @@ document.getElementById('exportBtn').addEventListener('click', () => {{
     }}
 
     const rule = {{ kind: c.kind }};
-    if (c.kind === 'units' && c.units.trim()) {{
-      rule.units = c.units.trim();
-    }}
-    if (c.joining && c.joining.trim()) {{
-      rule.joining = c.joining.trim();
+    if (c.kind === 'units') {{
+      rule.forms = {{
+        isol: f.isol.trim(),
+        init: f.init.trim(),
+        medi: f.medi.trim(),
+        fina: f.fina.trim()
+      }};
+    }} else if (c.kind === 'control') {{
+      rule.control = (c.control && c.control.trim()) ? c.control.trim() : 'Mvs';
     }}
     if (rnames.length > 0) {{
       rule.glyph_names = rnames;
@@ -3122,6 +3315,57 @@ mod tests {
         assert!(!s.contains("</script>"));
         assert!(!s.contains("<!--"));
         assert!(s.contains("<\\/script>"));
+    }
+
+    #[test]
+    fn four_slot_visual_equivalence_propagation() {
+        // Crownless open-bottom O (`U1824_MEDI`) -> `isol: O:init, init: O:init, medi: O:medi, fina: O:medi`
+        assert_eq!(
+            derive_positional_forms_from_str("O:medi"),
+            PositionalForms::new("O:init", "O:init", "O:medi", "O:medi")
+        );
+        // Crownless tail U / I / Aa -> `isol/init: :isol, medi/fina: :fina`
+        assert_eq!(
+            derive_positional_forms_from_str("U:fina"),
+            PositionalForms::new("U:isol", "U:isol", "U:fina", "U:fina")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("I:fina"),
+            PositionalForms::new("I:isol", "I:isol", "I:fina", "I:fina")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("Aa:isol"),
+            PositionalForms::new("Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina")
+        );
+        // Crownless shin I -> `isol/init: I:init, medi/fina: I:medi`
+        assert_eq!(
+            derive_positional_forms_from_str("I:medi"),
+            PositionalForms::new("I:init", "I:init", "I:medi", "I:medi")
+        );
+        // Crowned `A:init` must NOT cross-map to crownless `A:medi`!
+        assert_eq!(
+            derive_positional_forms_from_str("A:init"),
+            PositionalForms::uniform("A:init")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("A:medi"),
+            PositionalForms::uniform("A:medi")
+        );
+        // Bowed ligature `B:init A:fina` stays uniform across all 4 slots.
+        assert_eq!(
+            derive_positional_forms_from_str("B:init A:fina"),
+            PositionalForms::uniform("B:init A:fina")
+        );
+        // Multi-unit crownless `O:medi I:medi` (`OI.medi`) adapts leading `O` at `isol/init`.
+        assert_eq!(
+            derive_positional_forms_from_str("O:medi I:medi"),
+            PositionalForms::new(
+                "O:init I:medi",
+                "O:init I:medi",
+                "O:medi I:medi",
+                "O:medi I:medi"
+            )
+        );
     }
 
     #[test]

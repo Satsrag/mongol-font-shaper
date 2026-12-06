@@ -47,14 +47,75 @@ pub enum EncodingClass {
     LatinMapped,
 }
 
+/// Four non-empty UTN #57 `PositionedWrittenUnit` sequence slots for a `RuleKind::Units` glyph,
+/// selected dynamically by [`FontShaper`](crate::FontShaper) according to where the glyph sits
+/// inside its connected Mongolian subchain (`isol`, `init`, `medi`, `fina`).
+///
+/// 单个 `units` 字母/合字字形在四个词内连写槽位（`isol` 孤立、`init` 词首、`medi` 词中、`fina` 词尾）
+/// 对应的非空标准 UTN #57 带位置字形单元序列。
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct PositionalForms {
+    /// Emitted when `(!connects_left, !connects_right)` / 孤立槽位（上下均不连写）。
+    pub isol: String,
+    /// Emitted when `(!connects_left, connects_right)` / 词首槽位（仅向下/右连写）。
+    pub init: String,
+    /// Emitted when `(connects_left, connects_right)` / 词中槽位（上下均连写）。
+    pub medi: String,
+    /// Emitted when `(connects_left, !connects_right)` / 词尾槽位（仅向上/左连写）。
+    pub fina: String,
+}
+
+impl PositionalForms {
+    /// Construct explicit 4-slot positional forms.
+    /// 使用显式的四个槽位字符串构造 [`PositionalForms`]。
+    pub fn new(
+        isol: impl Into<String>,
+        init: impl Into<String>,
+        medi: impl Into<String>,
+        fina: impl Into<String>,
+    ) -> Self {
+        Self {
+            isol: isol.into(),
+            init: init.into(),
+            medi: medi.into(),
+            fina: fina.into(),
+        }
+    }
+
+    /// Construct uniform 4-slot forms where all 4 slots emit the same positioned unit sequence.
+    /// 构造四槽位一致的 [`PositionalForms`]（如带字冠的 `A:init` 或弯头合字 `B:init A:fina`）。
+    pub fn uniform(spec: impl Into<String>) -> Self {
+        let s = spec.into();
+        Self {
+            isol: s.clone(),
+            init: s.clone(),
+            medi: s.clone(),
+            fina: s,
+        }
+    }
+
+    /// Returns `true` when all 4 slots (`isol`, `init`, `medi`, `fina`) are non-empty after trimming.
+    /// 判断全部四个槽位是否均已填写非空内容。
+    pub fn is_all_non_empty(&self) -> bool {
+        !self.isol.trim().is_empty()
+            && !self.init.trim().is_empty()
+            && !self.medi.trim().is_empty()
+            && !self.fina.trim().is_empty()
+    }
+}
+
 /// How a single glyph contributes to the shaped stream.
 /// 单个 Glyph 在塑形结果流中的语义动作。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
-    /// Emits one or more [`PositionedWrittenUnit`] records (e.g. `["B:init"]` or ligature `["B:init", "A:medi"]`).
-    /// 产出一个或多个带位置字形单元（例如单字形 `["B:init"]`，或合字 `["B:init", "A:medi"]`）。
+    /// Letter or ligature glyph with 4 non-empty [`PositionalForms`] slots (`isol`, `init`, `medi`, `fina`).
+    /// 产出带位置蒙古文字形单元的字母/合字字形（具备完整的 `isol`/`init`/`medi`/`fina` 四槽位非空映射）。
     Units,
+
+    /// Non-positional structural Mongolian control glyph (`Mvs`, `Nirugu`, or `Zwnj`).
+    /// 非位置性的蒙古文结构控制字形（`Mvs`、`Nirugu` 或 `Zwnj`）。
+    Control,
 
     /// Zero-ink / consumed helper glyph (e.g. effective zero-width `FVS1` in Oyun/Menk2023, consumed joiner).
     /// 已被正常消费的零宽辅助字形（如 Oyun/Menk2023 中合法生效后保留的零宽 `FVS1`、内部静默标记等）。
@@ -104,19 +165,17 @@ pub struct GlyphRuleSpec {
     /// Action kind for matched glyph(s) / 匹配字形的语义类别。
     pub kind: RuleKind,
 
-    /// Space- or comma-separated `PositionedWrittenUnit` specs when `kind == RuleKind::Units`
-    /// (for example `"B:init A:medi"` or `"N:fina Mvs Aa:isol"`).
+    /// Four non-empty `PositionedWrittenUnit` sequence slots (`isol`, `init`, `medi`, `fina`)
+    /// required when `kind == RuleKind::Units` (e.g. `isol: "O:init", init: "O:init", medi: "O:medi", fina: "O:medi"`).
     ///
-    /// 当 `kind == RuleKind::Units` 时的目标字形单元序列（以空格分隔，如 `"B:init A:medi"` 或 `"N:fina Mvs Aa:isol"`）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub units: String,
-
-    /// Optional explicit joining span `(entry_pos, exit_pos)` override when a glyph's visual tooth
-    /// differs from its unit inventory slot (e.g. isolated consonant borrowing `init` form: `"isol"`).
-    ///
-    /// 可选的连写上下文位置声明（如孤立辅音借用词首字形 `"B:init"` 时，标记实际连接环境为 `"isol"`，避免连写检查误判）。
+    /// 当 `kind == RuleKind::Units` 时必填的四槽位（`isol`/`init`/`medi`/`fina`）非空带位置字形单元映射。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub joining: Option<String>,
+    pub forms: Option<PositionalForms>,
+
+    /// Structural control unit name (`"Mvs"`, `"Nirugu"`, or `"Zwnj"`) required when `kind == RuleKind::Control`.
+    /// 当 `kind == RuleKind::Control` 时必填的控制单元名称（`"Mvs"`、`"Nirugu"` 或 `"Zwnj"`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub control: String,
 
     /// Candidate `post` / `CFF` glyph names (e.g. `["uni1820.Aa.fina", "u1820.Aa.fina"]`).
     /// 候选 `post` 或 `CFF` 字形名列表（同家族字体共享）。
@@ -255,42 +314,25 @@ impl FontProfile {
     }
 }
 
-/// Joining behavior of a compiled glyph entry for positional continuity verification.
-/// 编译后单个字形的实际连接位置属性，用于检测词首/词中/词尾连写断裂。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum JoiningSpan {
-    /// Non-letter or control (`Mvs`, `Nirugu`, `Zwnj`).
-    /// 控制符或非字母字形。
-    Control,
-    /// Isolated word form (neither joins left nor right).
-    /// 独立形（左右均不连写）。
-    Isol,
-    /// Initial form (joins right, starts a chain).
-    /// 词首形（向后连写）。
-    Init,
-    /// Medial form (joins both left and right).
-    /// 词中形（前后均连写）。
-    Medi,
-    /// Final form (joins left, ends a chain).
-    /// 词尾形（向前连写）。
-    Fina,
-    /// Complete multi-unit chain ending at `fina` / `isol` (e.g. `Hx:fina Mvs Aa:isol`).
-    /// 自包含完整词段或跨 MVS 组合段。
-    CompleteRun,
-}
-
 /// O(1) runtime entry indexed by `GlyphId` after binding a [`FontProfile`] to a [`Font`].
 /// 将 [`FontProfile`] 绑定到具体 [`Font`] 后生成的按 `GlyphId` 下标 O(1) 访问的运行时条目。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledGlyph {
-    /// Emits positioned written units.
-    /// 产出带位置的蒙古文字形单元序列。
+    /// Emits positioned written units selected from 4 non-empty subchain slots (`isol`, `init`, `medi`, `fina`).
+    /// 按词内连写位置槽位（`isol`/`init`/`medi`/`fina`）择一产出非空的蒙古文字形单元序列。
     Units {
-        /// Positioned UTN #57 written units drawn by this glyph / 该字形对应的带位置字形单元序列。
-        units: Box<[PositionedWrittenUnit]>,
-        /// Effective joining span in the word / 该字形在词串中的实际连接位置角色。
-        joining: JoiningSpan,
+        /// Emitted at standalone slot `(!connects_left, !connects_right)` / 孤立槽位字形单元序列。
+        isol: Box<[PositionedWrittenUnit]>,
+        /// Emitted at initial slot `(!connects_left, connects_right)` / 词首槽位字形单元序列。
+        init: Box<[PositionedWrittenUnit]>,
+        /// Emitted at medial slot `(connects_left, connects_right)` / 词中槽位字形单元序列。
+        medi: Box<[PositionedWrittenUnit]>,
+        /// Emitted at final slot `(connects_left, !connects_right)` / 词尾槽位字形单元序列。
+        fina: Box<[PositionedWrittenUnit]>,
     },
+    /// Non-positional structural Mongolian control (`Mvs`, `Nirugu`, or `Zwnj`).
+    /// 结构控制符字形（`Mvs`、`Nirugu` 或 `Zwnj`）。
+    Control(WrittenUnit),
     /// Consumed silent helper glyph.
     /// 已被正常消化的静默零宽辅助字形。
     Silent,
@@ -417,42 +459,48 @@ pub fn parse_codepoint_str(text: &str) -> Result<u32, Error> {
     })
 }
 
-fn infer_joining_span(
-    units: &[PositionedWrittenUnit],
-    explicit: Option<&str>,
-) -> Result<JoiningSpan, Error> {
-    if let Some(tag) = explicit {
-        return match tag.trim() {
-            "isol" => Ok(JoiningSpan::Isol),
-            "init" => Ok(JoiningSpan::Init),
-            "medi" => Ok(JoiningSpan::Medi),
-            "fina" => Ok(JoiningSpan::Fina),
-            "control" => Ok(JoiningSpan::Control),
-            "complete" => Ok(JoiningSpan::CompleteRun),
-            other => Err(Error::InvalidUnitToken {
-                token: other.to_owned(),
-                reason: "joining must be isol|init|medi|fina|control|complete / 非法的连接属性"
-                    .to_owned(),
-            }),
-        };
+/// Parse a non-empty letter-only positioned unit sequence for one slot (`isol` / `init` / `medi` / `fina`).
+/// 解析单个位置槽位（`isol`/`init`/`medi`/`fina`）的非空字母字形单元序列（拒绝在槽位中混入控制符）。
+pub fn parse_letter_slot_units(
+    spec: &str,
+    slot_name: &str,
+) -> Result<Box<[PositionedWrittenUnit]>, Error> {
+    let list = parse_positioned_unit_list(spec).map_err(|_| Error::InvalidUnitToken {
+        token: spec.to_owned(),
+        reason: format!(
+            "slot '{slot_name}' in RuleKind::Units must be non-empty / Units 规则的 '{slot_name}' 槽位不能为空"
+        ),
+    })?;
+    for u in &list {
+        if u.position == UnitPosition::Control {
+            return Err(Error::InvalidUnitToken {
+                token: spec.to_owned(),
+                reason: format!(
+                    "control unit '{}' belongs in RuleKind::Control, not letter slot '{slot_name}' / 控制单元 '{}' 请使用 kind=\"control\" 规则",
+                    u.unit.as_str(),
+                    u.unit.as_str()
+                ),
+            });
+        }
     }
+    Ok(list.into_boxed_slice())
+}
 
-    if units.iter().all(|u| u.position == UnitPosition::Control) {
-        return Ok(JoiningSpan::Control);
+/// Parse a structural control unit name (`"Mvs"`, `"Nirugu"`, or `"Zwnj"`).
+/// 解析结构控制符单元名（`"Mvs"`、`"Nirugu"` 或 `"Zwnj"`）。
+pub fn parse_control_unit_token(spec: &str) -> Result<WrittenUnit, Error> {
+    let trimmed = spec.trim();
+    let unit = parse_unit_name(trimmed, spec)?;
+    match unit {
+        WrittenUnit::Mvs | WrittenUnit::Nirugu | WrittenUnit::Zwnj => Ok(unit),
+        other => Err(Error::InvalidUnitToken {
+            token: spec.to_owned(),
+            reason: format!(
+                "RuleKind::Control expects Mvs, Nirugu, or Zwnj, got '{}' / Control 规则仅允许 Mvs、Nirugu 或 Zwnj",
+                other.as_str()
+            ),
+        }),
     }
-    if units.iter().any(|u| u.position == UnitPosition::Control) {
-        return Ok(JoiningSpan::CompleteRun);
-    }
-    let first = units[0].position;
-    let last = units[units.len() - 1].position;
-    let span = match (first, last) {
-        (UnitPosition::Isol, UnitPosition::Isol) => JoiningSpan::Isol,
-        (UnitPosition::Init, UnitPosition::Fina) => JoiningSpan::Isol,
-        (UnitPosition::Init, _) => JoiningSpan::Init,
-        (_, UnitPosition::Fina) => JoiningSpan::Fina,
-        _ => JoiningSpan::Medi,
-    };
-    Ok(span)
 }
 
 /// Extract a human-readable font identifier (PostScript name preferred, then full/family name).
@@ -619,12 +667,20 @@ pub fn compile_profile_for_font(
 fn build_compiled_glyph(spec: &GlyphRuleSpec) -> Result<CompiledGlyph, Error> {
     match spec.kind {
         RuleKind::Units => {
-            let units = parse_positioned_unit_list(&spec.units)?;
-            let joining = infer_joining_span(&units, spec.joining.as_deref())?;
+            let forms = spec.forms.as_ref().ok_or_else(|| Error::InvalidUnitToken {
+                token: String::new(),
+                reason: "RuleKind::Units requires 4-slot 'forms' {isol, init, medi, fina} / Units 规则必须包含四槽位 forms {isol, init, medi, fina}".to_owned(),
+            })?;
             Ok(CompiledGlyph::Units {
-                units: units.into_boxed_slice(),
-                joining,
+                isol: parse_letter_slot_units(&forms.isol, "isol")?,
+                init: parse_letter_slot_units(&forms.init, "init")?,
+                medi: parse_letter_slot_units(&forms.medi, "medi")?,
+                fina: parse_letter_slot_units(&forms.fina, "fina")?,
             })
+        }
+        RuleKind::Control => {
+            let unit = parse_control_unit_token(&spec.control)?;
+            Ok(CompiledGlyph::Control(unit))
         }
         RuleKind::Silent => Ok(CompiledGlyph::Silent),
         RuleKind::Passthrough => Ok(CompiledGlyph::Passthrough),

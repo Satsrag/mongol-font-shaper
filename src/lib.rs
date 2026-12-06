@@ -50,7 +50,7 @@ pub use pool::{
     SingleDetectionResult,
 };
 pub use profile::{
-    EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, JoiningSpan, RuleKind,
+    EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind,
     ShapingProbe, PROFILE_SCHEMA_V1,
 };
 pub use shaper::{utn57_shaper, FontShaper, ShapedGlyphRecord, ShapedOutput};

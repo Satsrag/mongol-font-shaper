@@ -12,8 +12,8 @@ use std::io::Cursor;
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
     inspect_font, render_calibration_html, utn57_shaper, DetectionStatus, EncodingClass, FontPool,
-    FontProfile, FontShaper, GidBucket, GlyphRuleSpec, PositionedWrittenUnit, RuleKind,
-    UnitPosition, WrittenUnit,
+    FontProfile, FontShaper, GidBucket, GlyphRuleSpec, PositionalForms, PositionedWrittenUnit,
+    RuleKind, UnitPosition, WrittenUnit,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -144,7 +144,7 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
     for rule in &mut nameless_profile.rules {
         if matches!(
             rule.kind,
-            RuleKind::Units | RuleKind::Silent | RuleKind::VisibleFvs
+            RuleKind::Units | RuleKind::Control | RuleKind::Silent | RuleKind::VisibleFvs
         ) && !rule.probes.is_empty()
         {
             rule.glyph_names.clear();
@@ -193,8 +193,7 @@ fn defect_diagnostics_catch_visible_fvs_and_chain_position_break() {
     let mut broken_profile = FontProfile::builtin_utn57();
     for rule in &mut broken_profile.rules {
         if rule.glyph_names.iter().any(|n| n == "uni182F.L.fina") {
-            rule.units = "L:medi".to_owned();
-            rule.joining = Some("medi".to_owned());
+            rule.forms = Some(PositionalForms::uniform("L:medi"));
         }
     }
     let broken_shaper = FontShaper::from_bytes(bytes, 0, &broken_profile).unwrap();
@@ -225,13 +224,12 @@ fn font_pool_single_detection_and_corpus_voting() {
     profile_b.id = "alt-yin".to_owned();
     for rule in &mut profile_b.rules {
         if rule.glyph_names.iter().any(|n| n == "uni1836.I.init") {
-            rule.units = "Y:init".to_owned();
+            rule.forms = Some(PositionalForms::new("Y:init", "Y:init", "Y:medi", "Y:medi"));
         }
         if rule.glyph_names.iter().any(|n| n == "uni1837.R.fina") {
             // Simulate a joining defect whenever a word ends in `R` (`ᠭᠡᠷ`).
             // 模拟在以 `R` 结尾的词（如 `ᠭᠡᠷ`）上发生词尾断连错码。
-            rule.units = "R:medi".to_owned();
-            rule.joining = Some("medi".to_owned());
+            rule.forms = Some(PositionalForms::uniform("R:medi"));
         }
     }
 
@@ -242,8 +240,8 @@ fn font_pool_single_detection_and_corpus_voting() {
     let mut profile_c = FontProfile::new("danzan-ascii", EncodingClass::LatinMapped);
     profile_c.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
-        units: "A:isol".to_owned(),
-        joining: None,
+        forms: Some(PositionalForms::uniform("A:isol")),
+        control: String::new(),
         glyph_names: Vec::new(),
         codepoints: vec!["U+00B7".to_owned()],
         probes: Vec::new(),
@@ -335,6 +333,11 @@ fn init_map_and_calibration_html_generation() {
     assert!(!html.contains("--background:"));
     assert!(!html.contains("100vh"));
     assert!(!html.contains(".innerHTML"));
+    assert!(html.contains("\"isol\""));
+    assert!(html.contains("\"init\""));
+    assert!(html.contains("\"medi\""));
+    assert!(html.contains("\"fina\""));
+    assert!(!html.contains("连写"));
 
     // 4. Verify 100% full-font GID accounting & strict ascending GID order.
     let audit = audit_font_gids(&bytes, 0, &parsed).unwrap();
@@ -460,4 +463,160 @@ fn cli_subcommands_and_bilingual_output() {
     .unwrap();
     let inspect_json = String::from_utf8(stdout).unwrap();
     assert!(inspect_json.contains("\"inferred_encoding_class\": \"unicode\""));
+}
+
+/// Test the 4-slot positional mapping model (`isol`, `init`, `medi`, `fina`) end-to-end:
+/// - Menk 2010 `U1824_MEDI`-style crownless open-bottom glyph `{isol: "O:init", init: "O:init", medi: "O:medi", fina: "O:medi"}`
+///   resolves cleanly in `isol` (`ᠤ᠋‍`), `init` (` ᠤᠨ`), and `medi` (`ᠤᠯᠤᠰ`), while triggering `ChainPositionBreak`
+///   if left unjoined at `fina` without trailing `ZWJ`;
+/// - Crownless closed-tail `U1822_FINA`-style glyph `{isol: "I:isol", init: "I:isol", medi: "I:fina", fina: "I:fina"}`
+///   resolves cleanly in `isol` and `fina`, while triggering `ChainPositionBreak` if forced into `init` or `medi`;
+/// - Empty slots in `PositionalForms` are strictly rejected at profile compilation time.
+///
+/// 端到端测试四槽位位置映射模型（`isol`、`init`、`medi`、`fina`）：
+/// - 验证嘎日迪 `U1824_MEDI` 型无冠敞底字形 `{isol: "O:init", init: "O:init", medi: "O:medi", fina: "O:medi"}`
+///   在独立、词首（如 ` ᠤᠨ`）、词中零缺陷归一，而在未闭合词尾触发 `ChainPositionBreak`；
+/// - 验证 `U1822_FINA` 型无冠收尾字形在独立与词尾零缺陷归一，而在词首或词中触发 `ChainPositionBreak`；
+/// - 验证任一槽位为空时严格拒绝编译。
+#[test]
+fn four_slot_positional_forms_and_chain_break_semantics() {
+    let bytes = noto_bytes();
+
+    // 1. Simulate Menk 2010's shared `U1824_MEDI` glyph across all 4 positional contexts.
+    let mut menk_like = FontProfile::builtin_utn57();
+    menk_like.id = "four-slot-u1824-medi".to_owned();
+    let u1824_medi_forms = PositionalForms::new("O:init", "O:init", "O:medi", "O:medi");
+    for rule in &mut menk_like.rules {
+        if rule.glyph_names.iter().any(|n| {
+            matches!(
+                n.as_str(),
+                "uni1824.U.isol"
+                    | "uni1824.O.init"
+                    | "uni1824.O.medi"
+                    | "uni1824.U.fina"
+                    | "uni1824.O.fina"
+            )
+        }) {
+            rule.forms = Some(u1824_medi_forms.clone());
+        }
+    }
+    let shaper = FontShaper::from_bytes(bytes.clone(), 0, &menk_like).unwrap();
+
+    // Slot `isol`: single borrowed `O:init` in isolation (`"ᠤ᠋"` -> `uni1824.U.isol`) -> `[O:init]` -> `"ᠤ\u{180B}\u{200D}"` cleanly.
+    let isol_pos = shaper.shape_positioned("ᠤ\u{180B}").unwrap();
+    assert!(
+        isol_pos.diagnostics.is_clean(),
+        "{:?}",
+        isol_pos.diagnostics
+    );
+    assert_eq!(
+        isol_pos.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::O,
+            UnitPosition::Init
+        )]
+    );
+    let isol_norm = shaper.normalize_text("ᠤ\u{180B}").unwrap();
+    assert!(isol_norm.diagnostics.is_clean());
+    assert_eq!(isol_norm.value, "ᠤ\u{180B}\u{200D}");
+
+    // Slot `init`: genitive suffix `\u{202F}ᠤᠨ` -> selects `O:init` cleanly (0 defects, identical WrittenUnits to UTN #57!).
+    let init_norm = shaper.normalize_text("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ").unwrap();
+    assert!(
+        init_norm.diagnostics.is_clean(),
+        "{:?}",
+        init_norm.diagnostics
+    );
+    assert_eq!(
+        utn57_shaper().shape(&init_norm.value).unwrap(),
+        utn57_shaper().shape("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ").unwrap()
+    );
+
+    // Slot `medi`: medial `O:medi` inside `ᠤᠯᠤᠰ` -> selects `O:init` at index 0 and `O:medi` at index 2 cleanly!
+    let medi_norm = shaper.normalize_text("ᠤᠯᠤᠰ").unwrap();
+    assert!(
+        medi_norm.diagnostics.is_clean(),
+        "{:?}",
+        medi_norm.diagnostics
+    );
+
+    // Slot `fina`: word ending in unjoined `U1824_MEDI` (`"ᠰᠤ"`) selects `fina: "O:medi"`
+    // and flags `ChainPositionBreak` when `!joined_right`.
+    let fina_pos = shaper.shape_positioned("ᠰᠤ").unwrap();
+    assert_eq!(
+        fina_pos.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::S, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::O, UnitPosition::Medi),
+        ]
+    );
+    let fina_broken = shaper.normalize_text("ᠰᠤ").unwrap();
+    assert_eq!(fina_broken.diagnostics.chain_break_count, 1);
+
+    // Explicit trailing ZWJ (`"ᠰᠤ\u{200D}"`) joins rightward intentionally -> 0 defects!
+    let fina_zwj = shaper.normalize_text("ᠰᠤ\u{200D}").unwrap();
+    assert!(
+        fina_zwj.diagnostics.is_clean(),
+        "{:?}",
+        fina_zwj.diagnostics
+    );
+
+    // 2. Simulate `U1822_FINA` (`{isol: "I:isol", init: "I:isol", medi: "I:fina", fina: "I:fina"}`)
+    //    erroneously appearing at word-initial or word-medial position -> must flag `ChainPositionBreak`.
+    let mut closed_tail = FontProfile::builtin_utn57();
+    let i_fina_forms = PositionalForms::new("I:isol", "I:isol", "I:fina", "I:fina");
+    for rule in &mut closed_tail.rules {
+        if rule.glyph_names.iter().any(|n| {
+            matches!(
+                n.as_str(),
+                "uni1822.I.isol" | "uni1822.I.init" | "uni1822.I.medi" | "uni1822.I.fina"
+            )
+        }) {
+            rule.forms = Some(i_fina_forms.clone());
+        }
+    }
+    let closed_shaper = FontShaper::from_bytes(bytes.clone(), 0, &closed_tail).unwrap();
+    assert!(closed_shaper
+        .normalize_text("ᠢ\u{180B}")
+        .unwrap()
+        .diagnostics
+        .is_clean());
+    assert!(closed_shaper
+        .normalize_text("ᠰᠠᠢ")
+        .unwrap()
+        .diagnostics
+        .is_clean());
+    assert!(
+        closed_shaper
+            .normalize_text("ᠢ\u{180B}ᠨ")
+            .unwrap()
+            .diagnostics
+            .chain_break_count
+            >= 1,
+        "I:isol at multi-glyph subchain start must flag ChainPositionBreak"
+    );
+    assert!(
+        closed_shaper
+            .normalize_text("ᠪᠢᠴᠢᠭ")
+            .unwrap()
+            .diagnostics
+            .chain_break_count
+            >= 1,
+        "I:fina in subchain interior must flag ChainPositionBreak"
+    );
+
+    // 3. Reject any empty slot in `PositionalForms`.
+    let mut invalid_profile = FontProfile::new("bad-empty-slot", EncodingClass::Unicode);
+    invalid_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("A:isol", "A:init", "", "A:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni1820.A.isol".to_owned()],
+        codepoints: Vec::new(),
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    assert!(FontShaper::from_bytes(bytes, 0, &invalid_profile).is_err());
 }
