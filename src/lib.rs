@@ -41,7 +41,8 @@ pub mod shaper;
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
 pub use init_map::{
-    generate_draft_profile, inspect_font, render_calibration_html, FontInspectionReport,
+    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
+    FontGidAuditReport, FontInspectionReport, GidAuditEntry, GidBucket,
 };
 pub use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 pub use pool::{

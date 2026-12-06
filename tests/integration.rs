@@ -10,9 +10,10 @@
 use std::io::Cursor;
 
 use mongol_font_shaper::{
-    cli::run_with_io, format_positioned_unit, generate_draft_profile, inspect_font,
-    render_calibration_html, utn57_shaper, DetectionStatus, EncodingClass, FontPool, FontProfile,
-    FontShaper, GlyphRuleSpec, PositionedWrittenUnit, RuleKind, UnitPosition, WrittenUnit,
+    audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
+    inspect_font, render_calibration_html, utn57_shaper, DetectionStatus, EncodingClass, FontPool,
+    FontProfile, FontShaper, GidBucket, GlyphRuleSpec, PositionedWrittenUnit, RuleKind,
+    UnitPosition, WrittenUnit,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -41,20 +42,20 @@ fn three_canonical_outputs_and_mongol_norm_parity() {
     // diphthongs, MVS chachlag (`-a/-e`), NNBSP (`U+202F`) case suffixes, Nirugu, and ZWNJ.
     // 典型蒙古文测试词表：涵盖弯头辅音合字、NG+G 舌根音连写、双元音、MVS 隔音尾、U+202F 格后缀、Nirugu 与 ZWNJ。
     let words = [
-        "ᠮᠣᠩᠭᠣᠯ",               // monggol
-        "ᠪᠢᠴᠢᠭ",                // bicig
-        "ᠦᠨᠳᠦᠰᠦᠨ",              // uenduesuen
-        "ᠪᠠᠶᠢᠨ᠎ᠠ",              // bain-a (MVS chachlag)
-        "ᠰᠢᠨ᠎ᠡ",                // sin-e
-        "ᠠᠬ᠎ᠠ",                 // aq-a
-        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ",      // monggol-un (NNBSP genitive)
-        "ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ",      // aq-a-yin (MVS + NNBSP + yin)
-        "ᠤᠯᠤᠰ\u{202F}ᠲᠤ",       // ulus-tu (NNBSP dative)
-        "ᠭᠠᠵᠠᠷ\u{202F}ᠠᠴᠠ",     // gajar-aca (NNBSP ablative)
-        "ᠰᠠᠶᠢᠨ",                // sayin
-        "ᠪᠣᠯᠪᠠᠰᠤᠷᠠᠯ",           // bolbasural (bowed BO + BA ligatures)
-        "ᠰ\u{180A}ᠠ",           // nirugu
-        "ᠪ\u{200C}ᠠ",           // zwnj
+        "ᠮᠣᠩᠭᠣᠯ",           // monggol
+        "ᠪᠢᠴᠢᠭ",            // bicig
+        "ᠦᠨᠳᠦᠰᠦᠨ",          // uenduesuen
+        "ᠪᠠᠶᠢᠨ᠎ᠠ",           // bain-a (MVS chachlag)
+        "ᠰᠢᠨ᠎ᠡ",             // sin-e
+        "ᠠᠬ᠎ᠠ",              // aq-a
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", // monggol-un (NNBSP genitive)
+        "ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ",   // aq-a-yin (MVS + NNBSP + yin)
+        "ᠤᠯᠤᠰ\u{202F}ᠲᠤ",   // ulus-tu (NNBSP dative)
+        "ᠭᠠᠵᠠᠷ\u{202F}ᠠᠴᠠ", // gajar-aca (NNBSP ablative)
+        "ᠰᠠᠶᠢᠨ",            // sayin
+        "ᠪᠣᠯᠪᠠᠰᠤᠷᠠᠯ",       // bolbasural (bowed BO + BA ligatures)
+        "ᠰ\u{180A}ᠠ",       // nirugu
+        "ᠪ\u{200C}ᠠ",       // zwnj
     ];
 
     for word in words {
@@ -141,8 +142,10 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
     let mut nameless_profile = named_profile.clone();
     nameless_profile.id = "utn57-nameless-probe-only".to_owned();
     for rule in &mut nameless_profile.rules {
-        if matches!(rule.kind, RuleKind::Units | RuleKind::Silent | RuleKind::VisibleFvs)
-            && !rule.probes.is_empty()
+        if matches!(
+            rule.kind,
+            RuleKind::Units | RuleKind::Silent | RuleKind::VisibleFvs
+        ) && !rule.probes.is_empty()
         {
             rule.glyph_names.clear();
             rule.codepoints.clear();
@@ -153,8 +156,7 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
     let shaper_named = FontShaper::from_bytes(bytes.clone(), 0, &named_profile).unwrap();
     let shaper_nameless = FontShaper::from_bytes(bytes, 0, &nameless_profile).unwrap();
 
-    let sentence =
-        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠳᠦᠰᠦᠨ ᠪᠠᠶᠢᠨ᠎ᠠ ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ ᠰᠠᠶᠢᠨ ᠤᠯᠤᠰ\u{202F}ᠲᠤ ᠪᠣᠯᠪᠠᠰᠤᠷᠠᠯ";
+    let sentence = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠦᠨᠳᠦᠰᠦᠨ ᠪᠠᠶᠢᠨ᠎ᠠ ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ ᠰᠠᠶᠢᠨ ᠤᠯᠤᠰ\u{202F}ᠲᠤ ᠪᠣᠯᠪᠠᠰᠤᠷᠠᠯ";
     let out_named = shaper_named.normalize_text(sentence).unwrap();
     let out_nameless = shaper_nameless.normalize_text(sentence).unwrap();
 
@@ -323,12 +325,62 @@ fn init_map_and_calibration_html_generation() {
     let out = shaper.normalize_text("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ").unwrap();
     assert!(out.diagnostics.is_clean());
 
-    // 3. Render local calibration HTML in memory and verify bilingual notice + SVG paths.
+    // 3. Render local calibration HTML in memory and verify bilingual notice + SVG paths + CSS/DOM hygiene.
     let html = render_calibration_html(&bytes, 0, &parsed).unwrap();
     assert!(html.contains("<svg"));
     assert!(html.contains("<path"));
     assert!(html.contains("Copyright"));
     assert!(html.contains("版权"));
+    assert!(html.contains("--m-bg:"));
+    assert!(!html.contains("--background:"));
+    assert!(!html.contains("100vh"));
+    assert!(!html.contains(".innerHTML"));
+
+    // 4. Verify 100% full-font GID accounting & strict ascending GID order.
+    let audit = audit_font_gids(&bytes, 0, &parsed).unwrap();
+    assert_eq!(audit.num_glyphs, report.num_glyphs as usize);
+    assert_eq!(audit.entries.len(), audit.num_glyphs);
+    assert_eq!(
+        audit.mapped_hudum_count
+            + audit.unmapped_hudum_count
+            + audit.pua_only_count
+            + audit.excluded_other_count,
+        audit.num_glyphs,
+        "4 mutually-exclusive GID buckets must sum to 100% of font glyphs"
+    );
+    for (idx, entry) in audit.entries.iter().enumerate() {
+        assert_eq!(
+            usize::from(entry.gid),
+            idx,
+            "entries must be strictly sorted by GID"
+        );
+    }
+    assert_eq!(audit.entries[0].bucket, GidBucket::ExcludedOther);
+
+    // Verify dropping a rule moves its GID cleanly from `MappedHudum` into `UnmappedHudum` with `review: true`.
+    let mut partial = parsed.clone();
+    let removed = partial
+        .rules
+        .iter()
+        .position(|r| r.glyph_names.iter().any(|n| n == "uni1820.A.isol"))
+        .expect("Noto draft must include uni1820.A.isol");
+    partial.rules.remove(removed);
+    let partial_audit = audit_font_gids(&bytes, 0, &partial).unwrap();
+    assert_eq!(
+        partial_audit.mapped_hudum_count + 1,
+        audit.mapped_hudum_count
+    );
+    assert_eq!(
+        partial_audit.unmapped_hudum_count,
+        audit.unmapped_hudum_count + 1
+    );
+    let missed = partial_audit
+        .entries
+        .iter()
+        .find(|e| e.glyph_name.as_deref() == Some("uni1820.A.isol"))
+        .unwrap();
+    assert_eq!(missed.bucket, GidBucket::UnmappedHudum);
+    assert!(missed.review);
 
     // Also verify `format_positioned_unit` helper.
     let pu = PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol);
@@ -370,10 +422,7 @@ fn cli_subcommands_and_bilingual_output() {
         &mut stderr,
     )
     .unwrap();
-    assert_eq!(
-        String::from_utf8(stdout).unwrap().trim(),
-        "M+O+A+G+N+N+O+L"
-    );
+    assert_eq!(String::from_utf8(stdout).unwrap().trim(), "M+O+A+G+N+N+O+L");
     assert!(stderr.is_empty());
 
     // 3. `detect --json` with built-in UTN #57 pool entry.

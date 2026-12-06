@@ -364,7 +364,9 @@ fn parse_unit_name(unit_str: &str, full_token: &str) -> Result<WrittenUnit, Erro
         .parse::<WrittenUnit>()
         .map_err(|_| Error::InvalidUnitToken {
             token: full_token.to_owned(),
-            reason: format!("unknown UTN #57 WrittenUnit '{unit_str}' / 未知的字形单元名 '{unit_str}'"),
+            reason: format!(
+                "unknown UTN #57 WrittenUnit '{unit_str}' / 未知的字形单元名 '{unit_str}'"
+            ),
         })
 }
 
@@ -410,7 +412,8 @@ pub fn parse_codepoint_str(text: &str) -> Result<u32, Error> {
         .unwrap_or(s);
     u32::from_str_radix(hex, 16).map_err(|_| Error::InvalidUnitToken {
         token: text.to_owned(),
-        reason: "expected hex codepoint like 'U+E264' / 需要形如 'U+E264' 的十六进制码位".to_owned(),
+        reason: "expected hex codepoint like 'U+E264' / 需要形如 'U+E264' 的十六进制码位"
+            .to_owned(),
     })
 }
 
@@ -630,7 +633,7 @@ fn build_compiled_glyph(spec: &GlyphRuleSpec) -> Result<CompiledGlyph, Error> {
     }
 }
 
-fn run_single_probe(
+pub(crate) fn run_single_probe(
     font: &Font,
     shaper_font: &ShaperFont<'_, '_>,
     language: Option<&Language>,

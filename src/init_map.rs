@@ -11,6 +11,7 @@ use harfrust::{
     ShaperFont,
 };
 use mongol_norm::{Position, PositionedWrittenUnit, TokenDetail, UnitPosition, WrittenUnit};
+use read_fonts::collections::IntSet;
 use read_fonts::model::glyph::outline::OutlinePen;
 use read_fonts::ps::cff::CffFontRef;
 use read_fonts::tables::glyf::outline::{Outline, OutlineTables, PathContourStart, Unscaled};
@@ -137,9 +138,7 @@ pub fn inspect_font(font_bytes: &[u8], face_index: u32) -> Result<FontInspection
         }
     }
 
-    let has_dynamic_layout = layout_tables
-        .iter()
-        .any(|t| t == "GSUB" || t == "morx");
+    let has_dynamic_layout = layout_tables.iter().any(|t| t == "GSUB" || t == "morx");
 
     let inferred_encoding_class = infer_encoding_class(
         &font_name,
@@ -221,9 +220,8 @@ pub fn generate_draft_profile(
     profile_id_opt: Option<&str>,
 ) -> Result<FontProfile, Error> {
     let report = inspect_font(font_bytes, face_index)?;
-    let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
-        Error::InvalidFont("failed to load font / 无法加载字体".to_owned())
-    })?;
+    let font = Font::new(font_bytes.to_vec(), face_index)
+        .ok_or_else(|| Error::InvalidFont("failed to load font / 无法加载字体".to_owned()))?;
 
     let profile_id = profile_id_opt
         .map(str::to_owned)
@@ -258,7 +256,9 @@ pub fn generate_draft_profile(
     }
 
     let rules = match report.inferred_encoding_class {
-        EncodingClass::Unicode => generate_unicode_rules(&font, num_glyphs, &gid_to_name, &gid_to_cps)?,
+        EncodingClass::Unicode => {
+            generate_unicode_rules(&font, num_glyphs, &gid_to_name, &gid_to_cps)?
+        }
         EncodingClass::Pua | EncodingClass::Z52 | EncodingClass::LatinMapped => {
             generate_codepoint_rules(
                 &font,
@@ -349,6 +349,283 @@ struct GidInference {
     exact_target: Option<SemanticTarget>,
     probe_votes: BTreeMap<SemanticTarget, usize>,
     probes: Vec<ShapingProbe>,
+    reached_by_fvs_free_probe: bool,
+}
+
+/// Partition bucket for full-font `0 .. num_glyphs` GID accounting.
+/// 全字体 `0 .. num_glyphs` 完整字形审计的四分类互斥分桶。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GidBucket {
+    /// Mapped to active shaping rules (`units` / `silent` / `visible_fvs` / `passthrough` / `not_def`).
+    /// 已映射为胡都木有效塑形规则（`units` / `silent` / `visible_fvs` 等）。
+    MappedHudum,
+    /// Unmapped Hudum candidate (Hudum `cmap`, Hudum glyph name, or `GSUB`-reachable from pure Hudum inputs).
+    /// 未被探针命中的胡都木候选字形（含胡都木 `cmap`、胡都木字形名、或从纯胡都木码位经 `GSUB` 可达的变体）。
+    UnmappedHudum,
+    /// Mapped exclusively via Private Use Area `U+E000..=U+F8FF` on a `Unicode` font (deferred to standalone PUA profile).
+    /// 在 `Unicode` 字体中仅绑定了私用区 `U+E000..=U+F8FF` 码位、与 Unicode 胡都木塑形无关的字形（留待独立 `menk-pua` 配置处理）。
+    PuaOnly,
+    /// `.notdef` (`GID #0`), whitespace, punctuation/digits, Latin/CJK, or Extended Mongolian (`U+1843..U+18AA`).
+    /// `.notdef`（`GID #0`）、空白、标点数字、拉丁/汉字，或非纯胡都木可达的托忒/锡伯/满/阿礼嘎礼扩展字形。
+    ExcludedOther,
+}
+
+/// Per-GID audit and calibration record covering a single glyph (`0 .. num_glyphs - 1`).
+/// 单个 `GID`（`0 .. num_glyphs - 1`）的完整审计与标定元数据记录。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GidAuditEntry {
+    /// Glyph ID (`0 .. num_glyphs - 1`) / 字形编号。
+    pub gid: u16,
+    /// Full-font accounting bucket / 所属四分类审计分桶。
+    pub bucket: GidBucket,
+    /// Non-synthesized `post` / `CFF` glyph name, if present / 非合成真实字形名（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph_name: Option<String>,
+    /// Candidate `glyph_names` to emit on export (includes `u18..` <-> `uni18..` alias when applicable) / 导出规则使用的字形名锚点列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_glyph_names: Vec<String>,
+    /// All `cmap` Unicode/PUA codepoints mapped to this GID formatted as `"U+XXXX"` / 该 GID 在 `cmap` 中映射的全部码位。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cmap_codepoints: Vec<String>,
+    /// Whether this glyph draws visible ink outlines / 是否包含可见笔墨轮廓。
+    pub has_ink: bool,
+    /// Whether this GID is reachable in `GSUB` from pure Hudum base/control codepoints / 是否可从纯胡都木码位经 `GSUB` 派生。
+    pub in_hudum_gsub_closure: bool,
+    /// Active rule kind (`None` means `ignore / unmapped`, excluded from JSON profile export) / 当前规则类别（`None` 表示忽略/未分配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RuleKind>,
+    /// Positioned written units when `kind == Some(RuleKind::Units)` / 字形单元序列。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub units: String,
+    /// Explicit joining override, if any / 显式连写属性覆盖。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joining: Option<String>,
+    /// Dynamic shaping probes hitting this exact GID / 命中该 GID 的动态塑形探针列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<ShapingProbe>,
+    /// Flagged `true` when human verification or unit assignment is needed / 是否需要人工复核或分配单元。
+    pub review: bool,
+    /// Diagnostic / probe / collision / unmapped explanation note / 探针来源、同字母冲突或未映射原因说明。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// Complete `0 .. num_glyphs` accounting report for a font against a [`FontProfile`].
+/// 字体全量 `0 .. num_glyphs` GID 四分类完整对账报告。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontGidAuditReport {
+    /// Internal PostScript or family name / 字体内部标识名称。
+    pub font_name: String,
+    /// Profile encoding class / 配置编码流派类别。
+    pub encoding_class: EncodingClass,
+    /// Total glyph count (`entries.len()`) / 字体总字形数。
+    pub num_glyphs: usize,
+    /// Count of GIDs in [`GidBucket::MappedHudum`] / 已映射胡都木字形数。
+    pub mapped_hudum_count: usize,
+    /// Count of [`GidBucket::MappedHudum`] GIDs flagged `review == true` / 已映射但需人工复核的字形数。
+    pub review_mapped_count: usize,
+    /// Count of GIDs in [`GidBucket::UnmappedHudum`] / 未映射胡都木候选字形数。
+    pub unmapped_hudum_count: usize,
+    /// Count of GIDs in [`GidBucket::PuaOnly`] / 纯私用区字形数。
+    pub pua_only_count: usize,
+    /// Count of GIDs in [`GidBucket::ExcludedOther`] / 其他非胡都木排除字形数。
+    pub excluded_other_count: usize,
+    /// Per-GID entries in strict ascending order `0 .. num_glyphs - 1` / 按 GID 严格升序排列的全量条目。
+    pub entries: Vec<GidAuditEntry>,
+}
+
+fn is_hudum_unicode_cp(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x180A..=0x180F | 0x1820..=0x1842 | 0x200C..=0x200D | 0x202F | 0x25CC
+    )
+}
+
+/// Extract all 4-hex-digit `18XX` codepoints embedded after `uni` / `U` / `u` prefixes in a glyph name
+/// (including concatenated ligatures such as `uni18201843` -> `[0x1820, 0x1843]`).
+fn extract_18xx_codepoints_from_name(name: &str) -> Vec<u32> {
+    let bytes = name.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let prefix_len = if bytes[i..].starts_with(b"uni18")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            Some(3usize)
+        } else if (bytes[i..].starts_with(b"U18") || bytes[i..].starts_with(b"u18"))
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            Some(1usize)
+        } else {
+            None
+        };
+
+        if let Some(plen) = prefix_len {
+            let mut cur = i + plen;
+            let mut parsed_any = false;
+            while cur + 4 <= bytes.len() && &bytes[cur..cur + 2] == b"18" {
+                if let Ok(hex_str) = std::str::from_utf8(&bytes[cur..cur + 4]) {
+                    if hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        if let Ok(cp) = u32::from_str_radix(hex_str, 16) {
+                            out.push(cp);
+                            parsed_any = true;
+                            cur += 4;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            if parsed_any {
+                i = cur;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Returns `true` if `name` is a real (non-component, non-synthetic) pure Hudum glyph name,
+/// excluding Extended Mongolian (`U+1843..U+18AA`, `_LVS` Todo long vowel sign, `U+1807` Sibe)
+/// and punctuation/digits (`U+1800..U+1809`, `U+1810..U+1819`).
+fn is_pure_hudum_glyph_name(name: &str) -> bool {
+    if name.is_empty() || name == ".notdef" || name.starts_with('_') {
+        return false;
+    }
+    if let Some(digits) = name.strip_prefix("glyph") {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let upper = name.to_ascii_uppercase();
+    // Exclude Todo Long Vowel Sign (`U+1843`, `LVS`) contextual glyphs unless GSUB-reachable from pure Hudum.
+    if upper.ends_with("_LVS") || upper.contains("_LVS_") || upper.contains(".LVS") {
+        return false;
+    }
+    let cps = extract_18xx_codepoints_from_name(name);
+    if !cps.is_empty() {
+        return cps
+            .iter()
+            .all(|&cp| (0x180A..=0x180F).contains(&cp) || (0x1820..=0x1842).contains(&cp));
+    }
+    [
+        "FVS1", "FVS2", "FVS3", "FVS4", "UFVS1", "UFVS2", "UFVS3", "UFVS4", "DFVS1", "DFVS2",
+        "DFVS3", "DFVS4", "MVS", "UMVS", "DMVS", "MSC", "MMSC", "DMSC", "NNBSP", "NIRUGU", "ZWJ",
+        "ZWNJ", "DZWJ", "DZWNJ", "U200C", "U200D", "U202F",
+    ]
+    .iter()
+    .any(|tok| {
+        upper == *tok
+            || upper.starts_with(&format!("{tok}."))
+            || upper.starts_with(&format!("{tok}_"))
+    })
+}
+
+/// Compute the transitive `GSUB` glyph closure starting from pure Hudum base & control `cmap` GIDs
+/// (`U+180A..=U+180F`, `U+1820..=U+1842`, `U+200C..=U+200D`, `U+202F`, `U+25CC`), covering
+/// `SingleSubst`, `MultipleSubst`, `AlternateSubst`, `LigatureSubst`, `Context`, `ChainedContext`,
+/// `ReverseChainSingleSubst`, and `Extension` subtables.
+fn compute_hudum_gsub_closure(
+    font_ref: &FontRef<'_>,
+    gid_to_cps: &HashMap<u16, Vec<u32>>,
+) -> HashSet<u16> {
+    let mut seeds: IntSet<GlyphId> = IntSet::empty();
+    for (&gid, cps) in gid_to_cps {
+        if gid != 0 && cps.iter().any(|&cp| is_hudum_unicode_cp(cp)) {
+            seeds.insert(GlyphId::new(u32::from(gid)));
+        }
+    }
+    if seeds.is_empty() {
+        return HashSet::new();
+    }
+
+    if let Ok(gsub) = font_ref.gsub() {
+        // Start strictly from top-level feature lookups (`collect_lookups(&IntSet::all())`) so nested
+        // contextual child lookups (e.g. Todo `U+1843` LVS lookahead rules) only fire when their
+        // parent `Context`/`ChainedContext` backtrack/input/lookahead conditions match `seeds`.
+        let mut lookups = gsub
+            .collect_lookups(&IntSet::all())
+            .unwrap_or_else(|_| IntSet::empty());
+        if lookups.is_empty() {
+            if let Ok(lookup_list) = gsub.lookup_list() {
+                let count = lookup_list.lookup_count();
+                if count > 0 {
+                    lookups.insert_range(0..=count - 1);
+                }
+            }
+        }
+        if gsub.closure_glyphs(&lookups, &mut seeds).is_err() {
+            // Fault-tolerant per-lookup fallback if a single malformed lookup errors out.
+            if let Ok(lookup_list) = gsub.lookup_list() {
+                let count = lookup_list.lookup_count();
+                for _stage in 0..8 {
+                    let prev_len = seeds.len();
+                    for idx in 0..count {
+                        let mut one = IntSet::empty();
+                        one.insert(idx);
+                        let _ = gsub.closure_glyphs(&one, &mut seeds);
+                    }
+                    if seeds.len() == prev_len {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    seeds
+        .iter()
+        .filter_map(|gid| u16::try_from(gid.to_u32()).ok())
+        .filter(|&g| g != 0)
+        .collect()
+}
+
+fn build_portable_glyph_names(gname: &str) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    names.insert(gname.to_owned());
+    // Add `mongfontbuilder` <-> Noto alias (`uni18XX.` <-> `u18XX.`) when applicable.
+    if let Some(rest) = gname.strip_prefix("uni18") {
+        if rest.len() >= 3 && rest.as_bytes()[2] == b'.' {
+            names.insert(format!("u18{rest}"));
+        }
+    } else if let Some(rest) = gname.strip_prefix("u18") {
+        if rest.len() >= 3 && rest.as_bytes()[2] == b'.' {
+            names.insert(format!("uni18{rest}"));
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn infer_base_hudum_letter_cp(
+    gid: u16,
+    gid_to_name: &HashMap<u16, String>,
+    gid_to_cps: &HashMap<u16, Vec<u32>>,
+    probes: &[ShapingProbe],
+) -> Option<u32> {
+    if let Some(name) = gid_to_name.get(&gid) {
+        if let Some(&first_cp) = extract_18xx_codepoints_from_name(name).first() {
+            if (0x1820..=0x1842).contains(&first_cp) {
+                return Some(first_cp);
+            }
+        }
+    }
+    if let Some(cps) = gid_to_cps.get(&gid) {
+        if let Some(&cp) = cps.iter().find(|&&c| (0x1820..=0x1842).contains(&c)) {
+            return Some(cp);
+        }
+    }
+    if let Some(p) = probes.first() {
+        let idx = p.cluster.unwrap_or(0);
+        if let Some(ch) = p.text.chars().nth(idx) {
+            let cp = ch as u32;
+            if (0x1820..=0x1842).contains(&cp) {
+                return Some(cp);
+            }
+        }
+    }
+    None
 }
 
 fn generate_unicode_rules(
@@ -369,7 +646,8 @@ fn generate_unicode_rules(
     // 第一轮：直接解析明确的 `post` / `CFF` 字形名称（如 Noto / `mongfontbuilder` 标准名及通用控制符名）。
     for gid in 1..(num_glyphs.min(u16::MAX as usize) as u16) {
         if let Some(name) = gid_to_name.get(&gid) {
-            if let Some(target) = parse_known_glyph_name(font, gid, name, &hudum_vocab, &hud_inventory)
+            if let Some(target) =
+                parse_known_glyph_name(font, gid, name, &hudum_vocab, &hud_inventory)
             {
                 per_gid.entry(gid).or_default().exact_target = Some(target);
             }
@@ -399,15 +677,14 @@ fn generate_unicode_rules(
                         None,
                     )),
                     0x180B..=0x180F => {
-                        let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid)))
-                            && cp != 0x180E
-                        {
-                            RuleKind::VisibleFvs
-                        } else if cp == 0x180E {
-                            RuleKind::Units
-                        } else {
-                            RuleKind::Silent
-                        };
+                        let kind =
+                            if glyph_has_ink(font, GlyphId::new(u32::from(gid))) && cp != 0x180E {
+                                RuleKind::VisibleFvs
+                            } else if cp == 0x180E {
+                                RuleKind::Units
+                            } else {
+                                RuleKind::Silent
+                            };
                         let units = if cp == 0x180E {
                             "Mvs".to_owned()
                         } else {
@@ -486,100 +763,180 @@ fn generate_unicode_rules(
         );
     }
 
-    // Consolidate per-GID inferences into portable family-level `GlyphRuleSpec` rules.
-    // Keep 1 clean representative probe per distinct GID so nameless `post v3.0` fonts bind 100% of variant GIDs!
-    // 将单字形推断结果归并为家族级规则，并为每个不同的 GID 保留 1 条最优探针，确保 `post v3.0` 无名黑盒字体 100% 命中全部变体字形！
-    #[derive(Default)]
-    struct MergedRule {
-        glyph_names: BTreeSet<String>,
-        probes: Vec<ShapingProbe>,
-        fallback_gids: Vec<u16>,
-        review: bool,
-        sample_notes: Vec<String>,
+    // Consolidate per-GID inferences in strict ascending GID order (one rule per mapped GID, never hiding sibling GIDs!).
+    // 按严格 GID 升序逐字形生成独立规则（一 GID 一规则，绝不合并隐藏同目标兄弟字形！）。
+    struct ResolvedGid {
+        gid: u16,
+        target: SemanticTarget,
+        is_inferred: bool,
+        base_cp: Option<u32>,
     }
-
-    let mut merged: BTreeMap<SemanticTarget, MergedRule> = BTreeMap::new();
 
     let mut sorted_gids: Vec<u16> = per_gid.keys().copied().collect();
     sorted_gids.sort_unstable();
 
+    let mut resolved: Vec<ResolvedGid> = Vec::with_capacity(sorted_gids.len());
+    let mut base_target_groups: HashMap<(u32, SemanticTarget), Vec<u16>> = HashMap::new();
+
     for gid in sorted_gids {
+        if gid == 0 {
+            continue;
+        }
         let inf = &per_gid[&gid];
-        let (target, needs_review) = if let Some(exact) = &inf.exact_target {
+        let (target, is_inferred) = if let Some(exact) = &inf.exact_target {
             (exact.clone(), false)
         } else if !inf.probe_votes.is_empty() {
-            let total_distinct = inf.probe_votes.len();
             let best = inf
                 .probe_votes
                 .iter()
                 .max_by_key(|(_, &cnt)| cnt)
                 .map(|(t, _)| t.clone())
                 .unwrap();
-            (best, total_distinct > 1)
+            (best, true)
         } else {
             continue;
         };
 
-        let bucket = merged.entry(target).or_default();
-        if needs_review {
-            bucket.review = true;
-        }
-        if let Some(gname) = gid_to_name.get(&gid) {
-            bucket.glyph_names.insert(gname.clone());
-            // Also add mongfontbuilder <-> Noto alias (`uniXXXX.` <-> `uXXXX.`) when applicable!
-            // 自动补充 Noto 与 `mongfontbuilder` 常见命名前缀同义词（`uni1820.` <-> `u1820.`），增强跨字体兼容性！
-            if let Some(rest) = gname.strip_prefix("uni18") {
-                bucket.glyph_names.insert(format!("u18{rest}"));
-            } else if let Some(rest) = gname.strip_prefix("u18") {
-                if rest.len() >= 3 && rest.as_bytes()[2] == b'.' {
-                    bucket.glyph_names.insert(format!("uni18{rest}"));
-                }
-            }
-        }
-        if let Some(best_probe) = inf.probes.first() {
-            if !bucket
-                .probes
-                .iter()
-                .any(|p| p.text == best_probe.text && p.glyph_index == best_probe.glyph_index)
-            {
-                bucket.probes.push(best_probe.clone());
-            }
-            if bucket.sample_notes.len() < 2 {
-                let sample = format!("{}[{}]", best_probe.text, best_probe.glyph_index);
-                if !bucket.sample_notes.contains(&sample) {
-                    bucket.sample_notes.push(sample);
-                }
-            }
-        }
-        if !gid_to_name.contains_key(&gid) && inf.probes.is_empty() {
-            bucket.fallback_gids.push(gid);
-        }
-    }
-
-    let mut out_rules = Vec::with_capacity(merged.len());
-    for (target, item) in merged {
-        let gid = if item.glyph_names.is_empty() && item.probes.is_empty() {
-            item.fallback_gids.first().copied()
+        let base_cp = if target.kind() == RuleKind::Units {
+            infer_base_hudum_letter_cp(gid, gid_to_name, gid_to_cps, &inf.probes)
         } else {
             None
         };
-        let note = if item.review && !item.sample_notes.is_empty() {
-            format!(
-                "inferred from probes ({}) / 由探针自动推断，建议核对",
-                item.sample_notes.join(", ")
-            )
+
+        if let Some(cp) = base_cp {
+            base_target_groups
+                .entry((cp, target.clone()))
+                .or_default()
+                .push(gid);
+        }
+
+        resolved.push(ResolvedGid {
+            gid,
+            target,
+            is_inferred,
+            base_cp,
+        });
+    }
+
+    // Identify which `(base_cp, target)` groups have >1 distinct GIDs where at least one was probe-inferred.
+    let inferred_gids: HashSet<u16> = resolved
+        .iter()
+        .filter(|r| r.is_inferred)
+        .map(|r| r.gid)
+        .collect();
+
+    let mut out_rules = Vec::with_capacity(resolved.len());
+    for item in resolved {
+        let gid = item.gid;
+        let inf = &per_gid[&gid];
+
+        let conflicting_votes = item.is_inferred && inf.probe_votes.len() > 1;
+        let fvs_only = item.is_inferred && !inf.probes.is_empty() && !inf.reached_by_fvs_free_probe;
+
+        let mut collision_siblings: Vec<u16> = Vec::new();
+        if let Some(cp) = item.base_cp {
+            if let Some(group) = base_target_groups.get(&(cp, item.target.clone())) {
+                if group.len() > 1 && group.iter().any(|g| inferred_gids.contains(g)) {
+                    collision_siblings = group.iter().copied().filter(|&g| g != gid).collect();
+                }
+            }
+        }
+        let has_collision = !collision_siblings.is_empty();
+        let needs_review = conflicting_votes || fvs_only || has_collision;
+
+        let glyph_names = gid_to_name
+            .get(&gid)
+            .map(|n| build_portable_glyph_names(n))
+            .unwrap_or_default();
+
+        // Do NOT emit PUA (`U+E000..U+F8FF`) or nominal letter codepoints into Unicode GSUB rules.
+        // Only emit non-PUA control codepoints (`U+25CC`, `U+200C`, `U+200D`, `U+180A`, `U+202F`)
+        // when both `glyph_names` and `probes` are empty on a nameless font.
+        let codepoints = if glyph_names.is_empty() && inf.probes.is_empty() {
+            gid_to_cps
+                .get(&gid)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&cp| {
+                    !(0xE000..=0xF8FF).contains(&cp)
+                        && matches!(cp, 0x180A..=0x180F | 0x200C..=0x200D | 0x202F | 0x25CC)
+                })
+                .map(|cp| format!("U+{cp:04X}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let fallback_gid =
+            if glyph_names.is_empty() && codepoints.is_empty() && inf.probes.is_empty() {
+                Some(gid)
+            } else {
+                None
+            };
+
+        let mut reasons: Vec<String> = Vec::new();
+        if let Some(p) = inf.probes.first() {
+            reasons.push(format!("probe {}[{}]", p.text, p.glyph_index));
+        }
+        if conflicting_votes {
+            let votes_str = inf
+                .probe_votes
+                .iter()
+                .map(|(t, c)| {
+                    let lbl = if t.units.is_empty() {
+                        format!("{:?}", t.kind())
+                    } else {
+                        t.units.clone()
+                    };
+                    format!("{lbl}:{c}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            reasons.push(format!(
+                "conflicting probe votes ({votes_str}) / 探针投票分歧"
+            ));
+        }
+        if fvs_only {
+            reasons.push("only reached via explicit FVS probe / 仅由显式 FVS 探针触发".to_owned());
+        }
+        if has_collision {
+            let sib_desc = collision_siblings
+                .iter()
+                .take(5)
+                .map(|&sg| match gid_to_name.get(&sg) {
+                    Some(n) => format!("#{sg}({n})"),
+                    None => format!("#{sg}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let suffix = if collision_siblings.len() > 5 {
+                format!(", +{} more", collision_siblings.len() - 5)
+            } else {
+                String::new()
+            };
+            let cp = item.base_cp.unwrap_or(0);
+            reasons.push(format!(
+                "same-letter target collision on U+{cp:04X} -> '{}' with {sib_desc}{suffix} / 同字母多字形归入同一目标单元，请核对变体差异",
+                item.target.units
+            ));
+        }
+
+        let note = if needs_review {
+            format!("GID #{gid}: {}", reasons.join("; "))
         } else {
             String::new()
         };
+
         out_rules.push(GlyphRuleSpec {
-            kind: target.kind(),
-            units: target.units,
-            joining: target.joining,
-            glyph_names: item.glyph_names.into_iter().collect(),
-            codepoints: Vec::new(),
-            probes: item.probes,
-            gid,
-            review: item.review,
+            kind: item.target.kind(),
+            units: item.target.units,
+            joining: item.target.joining,
+            glyph_names,
+            codepoints,
+            probes: inf.probes.clone(),
+            gid: fallback_gid,
+            review: needs_review,
             note,
         });
     }
@@ -598,7 +955,9 @@ fn generate_codepoint_rules(
         for &cp in cps {
             let include = match encoding_class {
                 EncodingClass::Pua => (0xE000..=0xF8FF).contains(&cp),
-                EncodingClass::Z52 => (0x1820..=0x18AA).contains(&cp) || (0xE000..=0xF8FF).contains(&cp),
+                EncodingClass::Z52 => {
+                    (0x1820..=0x18AA).contains(&cp) || (0xE000..=0xF8FF).contains(&cp)
+                }
                 EncodingClass::LatinMapped => (0x0021..=0x007E).contains(&cp),
                 EncodingClass::Unicode => false,
             };
@@ -734,6 +1093,7 @@ fn align_probe_tokens_and_glyphs(
         token_spans.push((start, cursor, tok));
     }
 
+    let probe_has_fvs = has_fvs_char(probe_str);
     // Group output glyphs into non-silent primary glyphs + zero-ink trailing FVS/helper glyphs.
     let mut g_idx = 0usize;
     while g_idx < glyphs.len() {
@@ -746,6 +1106,9 @@ fn align_probe_tokens_and_glyphs(
         {
             let target = SemanticTarget::from_parts(RuleKind::Silent, String::new(), None);
             let entry = per_gid.entry(gid).or_default();
+            if !probe_has_fvs {
+                entry.reached_by_fvs_free_probe = true;
+            }
             *entry.probe_votes.entry(target).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
@@ -771,6 +1134,9 @@ fn align_probe_tokens_and_glyphs(
             if is_zero_fvs {
                 let target = SemanticTarget::from_parts(RuleKind::Silent, String::new(), None);
                 let entry = per_gid.entry(ngid).or_default();
+                if !probe_has_fvs {
+                    entry.reached_by_fvs_free_probe = true;
+                }
                 *entry.probe_votes.entry(target).or_insert(0) += 1;
                 push_gid_probe(
                     &mut entry.probes,
@@ -802,6 +1168,9 @@ fn align_probe_tokens_and_glyphs(
 
             if let Some(target) = infer_target_from_covered_tokens(&covered, hud_inventory) {
                 let entry = per_gid.entry(gid).or_default();
+                if !probe_has_fvs {
+                    entry.reached_by_fvs_free_probe = true;
+                }
                 *entry.probe_votes.entry(target).or_insert(0) += 1;
                 push_gid_probe(
                     &mut entry.probes,
@@ -819,6 +1188,9 @@ fn align_probe_tokens_and_glyphs(
             // 共享字符簇的 MVS + 隔音尾元音（如 `[mvs.vert, U1820_MVS]` 同属簇 `c_start`）：前导字形即为 `Mvs` 分隔字形。
             let target = SemanticTarget::from_parts(RuleKind::Units, "Mvs".to_owned(), None);
             let entry = per_gid.entry(gid).or_default();
+            if !probe_has_fvs {
+                entry.reached_by_fvs_free_probe = true;
+            }
             *entry.probe_votes.entry(target).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
@@ -880,7 +1252,13 @@ fn infer_target_from_covered_tokens(
     // Filter to letter tokens with non-empty `written` units (ignoring ZWJ padding tokens).
     let letter_toks: Vec<&&TokenDetail> = covered
         .iter()
-        .filter(|t| !t.written.is_empty() && !matches!(t.cp, '\u{200D}' | '\u{200C}' | '\u{180E}' | '\u{202F}' | '\u{180A}'))
+        .filter(|t| {
+            !t.written.is_empty()
+                && !matches!(
+                    t.cp,
+                    '\u{200D}' | '\u{200C}' | '\u{180E}' | '\u{202F}' | '\u{180A}'
+                )
+        })
         .collect();
     if letter_toks.is_empty() {
         return None;
@@ -895,7 +1273,13 @@ fn infer_target_from_covered_tokens(
     let effective_joining = combine_token_positions(first_pos, last_pos);
     let first_cp = letter_toks[0].cp;
 
-    build_letter_semantic_target(&units, None, effective_joining, Some(first_cp), hud_inventory)
+    build_letter_semantic_target(
+        &units,
+        None,
+        effective_joining,
+        Some(first_cp),
+        hud_inventory,
+    )
 }
 
 fn combine_token_positions(first: Position, last: Position) -> Position {
@@ -923,7 +1307,8 @@ fn build_letter_semantic_target(
         let form = if let Some(f) = explicit_form {
             f
         } else if joining == Position::Isol
-            && ((u == WrittenUnit::A && source_cp.is_some_and(|c| !matches!(c, '\u{1820}' | '\u{1821}')))
+            && ((u == WrittenUnit::A
+                && source_cp.is_some_and(|c| !matches!(c, '\u{1820}' | '\u{1821}')))
                 || (u == WrittenUnit::I && source_cp.is_some_and(|c| c != '\u{1822}')))
         {
             // Consonant borrowing single tooth `A:init` or `I:init` when isolated (e.g. `u1828.A.init._isol`, `u1835.I.init._isol`).
@@ -977,7 +1362,10 @@ fn build_letter_semantic_target(
     let default_joining = if positioned.len() == 1 {
         positioned[0].position
     } else {
-        match (positioned[0].position, positioned[positioned.len() - 1].position) {
+        match (
+            positioned[0].position,
+            positioned[positioned.len() - 1].position,
+        ) {
             (UnitPosition::Init, UnitPosition::Fina) => UnitPosition::Isol,
             (UnitPosition::Init, _) => UnitPosition::Init,
             (_, UnitPosition::Fina) => UnitPosition::Fina,
@@ -1211,9 +1599,7 @@ fn parse_known_glyph_name(
 fn build_canonical_probe_words() -> Vec<String> {
     let mut probes = Vec::with_capacity(640);
 
-    let hudum_letters: Vec<char> = (0x1820u32..=0x1842u32)
-        .filter_map(char::from_u32)
-        .collect();
+    let hudum_letters: Vec<char> = (0x1820u32..=0x1842u32).filter_map(char::from_u32).collect();
 
     // 1. Bare letters in isolated, initial, medial (pre-vocalic & pre-consonantal), and final contexts.
     // 1. 无变体选择符的基础字母（孤立、词首、元音前/辅音前词中、词尾语境）。
@@ -1252,39 +1638,39 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{1824}\u{1822}",                                 // ui
             "\u{1825}\u{1822}",                                 // oei
             "\u{1826}\u{1822}",                                 // uei
-            "\u{1830}\u{1820}\u{1822}\u{1828}",                 // sain (medi double-shin I / 词中双齿 I)
-            "\u{1832}\u{1821}\u{1822}\u{1828}",                 // tein (medi fem double-shin I / 阴性词中双齿 I)
-            "\u{1830}\u{1820}\u{1822}",                         // sai (fina double-shin I / 词尾双元音)
-            "\u{1832}\u{1821}\u{1822}",                         // tei
-            "\u{1829}",                                         // ng isol
-            "\u{1829}\u{1820}",                                 // nga
-            "\u{1820}\u{1829}\u{182D}\u{180E}\u{1820}",         // angg-a
-            "\u{1821}\u{1829}\u{182D}\u{180E}\u{1821}",         // engg-e
+            "\u{1830}\u{1820}\u{1822}\u{1828}", // sain (medi double-shin I / 词中双齿 I)
+            "\u{1832}\u{1821}\u{1822}\u{1828}", // tein (medi fem double-shin I / 阴性词中双齿 I)
+            "\u{1830}\u{1820}\u{1822}",         // sai (fina double-shin I / 词尾双元音)
+            "\u{1832}\u{1821}\u{1822}",         // tei
+            "\u{1829}",                         // ng isol
+            "\u{1829}\u{1820}",                 // nga
+            "\u{1820}\u{1829}\u{182D}\u{180E}\u{1820}", // angg-a
+            "\u{1821}\u{1829}\u{182D}\u{180E}\u{1821}", // engg-e
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}", // monggol
-            "\u{1830}\u{1822}\u{1828}\u{180E}\u{1820}",         // sin-a (N.fina.mvs + mvs + Aa.isol)
+            "\u{1830}\u{1822}\u{1828}\u{180E}\u{1820}", // sin-a (N.fina.mvs + mvs + Aa.isol)
             "\u{182A}\u{1820}\u{1822}\u{1828}\u{180E}\u{1820}", // bain-a
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}", // monggol-i
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}\u{180B}", // monggol-i(FVS1)
-            "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1824}", // monggol-u
+            "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1824}",         // monggol-u
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1824}\u{1828}", // monggol-un
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1826}\u{1828}", // ger-uen
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1826}\u{1828}",                         // ger-uen
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}\u{1828}", // monggol-in
-            "\u{1820}\u{182C}\u{1820}\u{202F}\u{1836}\u{1822}\u{1828}", // aqa-yin
-            "\u{1821}\u{182C}\u{1821}\u{202F}\u{1836}\u{1822}\u{1828}", // eke-yin
-            "\u{1824}\u{182F}\u{1824}\u{1830}\u{202F}\u{1832}\u{1824}", // ulus-tu
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1832}\u{1826}", // ger-tue
+            "\u{1820}\u{182C}\u{1820}\u{202F}\u{1836}\u{1822}\u{1828}",                 // aqa-yin
+            "\u{1821}\u{182C}\u{1821}\u{202F}\u{1836}\u{1822}\u{1828}",                 // eke-yin
+            "\u{1824}\u{182F}\u{1824}\u{1830}\u{202F}\u{1832}\u{1824}",                 // ulus-tu
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1832}\u{1826}",                         // ger-tue
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1833}\u{1824}", // monggol-du
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1833}\u{1826}", // ger-due
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1833}\u{1826}",                         // ger-due
             "\u{182D}\u{1820}\u{1836}\u{1820}\u{1837}\u{202F}\u{1820}\u{1834}\u{1820}", // gayar-aca
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1821}\u{1834}\u{1821}", // ger-ece
-            "\u{182D}\u{1820}\u{1837}\u{202F}\u{182A}\u{1820}\u{1837}", // gar-bar
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{182A}\u{1821}\u{1837}", // ger-ber
-            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1822}\u{1836}\u{1820}\u{1837}", // gar-iyar
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}", // ger-iyer
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1821}\u{1834}\u{1821}",                 // ger-ece
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{182A}\u{1820}\u{1837}",                 // gar-bar
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{182A}\u{1821}\u{1837}",                 // ger-ber
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1822}\u{1836}\u{1820}\u{1837}",         // gar-iyar
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}",         // ger-iyer
             "\u{182D}\u{1820}\u{1837}\u{202F}\u{182F}\u{1824}\u{182D}\u{180E}\u{1820}", // gar-lug-a
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{182F}\u{1826}\u{182D}\u{180E}\u{1821}", // ger-lueg-e
-            "\u{1830}\u{180A}\u{1820}",                         // nirugu
-            "\u{182A}\u{200C}\u{1820}",                         // zwnj
+            "\u{1830}\u{180A}\u{1820}",                                                 // nirugu
+            "\u{182A}\u{200C}\u{1820}",                                                 // zwnj
         ]
         .into_iter()
         .map(str::to_owned),
@@ -1348,6 +1734,348 @@ fn build_canonical_probe_words() -> Vec<String> {
     probes
 }
 
+/// Audit every glyph (`0 .. num_glyphs - 1`) of a font against `profile`, partitioning 100% of GIDs
+/// into 4 mutually-exclusive buckets (`mapped_hudum`, `unmapped_hudum`, `pua_only`, `excluded_other`).
+///
+/// 对字体的全部字形（`0 .. num_glyphs - 1`）执行 100% 完整对账审计，按互斥四分类归入
+/// `mapped_hudum`（已映射胡都木）、`unmapped_hudum`（未映射胡都木候选）、`pua_only`（纯私用区）、`excluded_other`（其他非胡都木）。
+pub fn audit_font_gids(
+    font_bytes: &[u8],
+    face_index: u32,
+    profile: &FontProfile,
+) -> Result<FontGidAuditReport, Error> {
+    let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
+        Error::InvalidFont(
+            "failed to parse font for GID audit / 无法解析字体以执行全字形审计".to_owned(),
+        )
+    })?;
+    let font_ref = FontRef::from_index(font_bytes, face_index)
+        .map_err(|e| Error::InvalidFont(format!("FontRef error: {e}")))?;
+
+    let font_name = extract_font_identity_name(&font);
+    let num_glyphs = font.num_glyphs() as usize;
+
+    let mut gid_to_name: HashMap<u16, String> = HashMap::new();
+    let mut name_to_gids: HashMap<String, Vec<u16>> = HashMap::new();
+    for (gid, gname) in font.glyph_names() {
+        if !gname.is_synthesized() {
+            if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                let s = gname.as_str().to_owned();
+                gid_to_name.insert(id16, s.clone());
+                name_to_gids.entry(s).or_default().push(id16);
+            }
+        }
+    }
+
+    let charmap = font.charmap();
+    let mut gid_to_cps: HashMap<u16, Vec<u32>> = HashMap::new();
+    for (cp, gid) in charmap.iter_unicodes() {
+        if let Ok(id16) = u16::try_from(gid.to_u32()) {
+            if id16 != 0 {
+                gid_to_cps.entry(id16).or_default().push(cp);
+            }
+        }
+    }
+    for cps in gid_to_cps.values_mut() {
+        cps.sort_unstable();
+        cps.dedup();
+    }
+
+    let hudum_gsub_closure = compute_hudum_gsub_closure(&font_ref, &gid_to_cps);
+
+    #[derive(Clone)]
+    struct BoundRuleInfo {
+        kind: RuleKind,
+        units: String,
+        joining: Option<String>,
+        probes: Vec<ShapingProbe>,
+        review: bool,
+        note: String,
+    }
+
+    let language = Language::new(&profile.language);
+    let shaper_font = ShaperFont::new(&font);
+    let mut bound_by_gid: HashMap<u16, BoundRuleInfo> = HashMap::new();
+
+    let mut bind_rule = |spec: &GlyphRuleSpec, is_override: bool| -> Result<(), Error> {
+        let mut matched_gids: Vec<u16> = Vec::new();
+        let mut from_probe = false;
+
+        for gname in &spec.glyph_names {
+            if let Some(gids) = name_to_gids.get(gname) {
+                matched_gids.extend(gids.iter().copied());
+            }
+        }
+        if matched_gids.is_empty() {
+            for cp_s in &spec.codepoints {
+                let cp = crate::profile::parse_codepoint_str(cp_s)?;
+                if let Some(gid) = charmap.map_unicode(cp) {
+                    if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                        if (id16 as usize) < num_glyphs && id16 != 0 {
+                            matched_gids.push(id16);
+                        }
+                    }
+                }
+            }
+        }
+        if matched_gids.is_empty() {
+            from_probe = true;
+            for p in &spec.probes {
+                if let Some(gid) =
+                    crate::profile::run_single_probe(&font, &shaper_font, language.as_ref(), p)
+                {
+                    if (gid as usize) < num_glyphs && gid != 0 {
+                        matched_gids.push(gid);
+                    }
+                }
+            }
+        }
+        if matched_gids.is_empty()
+            && spec.glyph_names.is_empty()
+            && spec.codepoints.is_empty()
+            && spec.probes.is_empty()
+        {
+            if let Some(gid) = spec.gid {
+                if (gid as usize) < num_glyphs && gid != 0 {
+                    matched_gids.push(gid);
+                }
+            }
+        }
+
+        matched_gids.sort_unstable();
+        matched_gids.dedup();
+        let multi_gid_rule = matched_gids.len() > 1;
+
+        for gid in matched_gids {
+            if from_probe && !is_override && bound_by_gid.contains_key(&gid) {
+                continue;
+            }
+            let effective_kind = if spec.kind == RuleKind::VisibleFvs
+                && !glyph_has_ink(&font, GlyphId::new(u32::from(gid)))
+            {
+                RuleKind::Silent
+            } else {
+                spec.kind.clone()
+            };
+
+            // Isolate probes that specifically produce `gid` when expanding a multi-GID rule.
+            let specific_probes = if multi_gid_rule && !spec.probes.is_empty() {
+                spec.probes
+                    .iter()
+                    .filter(|p| {
+                        crate::profile::run_single_probe(&font, &shaper_font, language.as_ref(), p)
+                            == Some(gid)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                spec.probes.clone()
+            };
+
+            bound_by_gid.insert(
+                gid,
+                BoundRuleInfo {
+                    kind: effective_kind,
+                    units: spec.units.clone(),
+                    joining: spec.joining.clone(),
+                    probes: specific_probes,
+                    review: spec.review,
+                    note: spec.note.clone(),
+                },
+            );
+        }
+        Ok(())
+    };
+
+    for rule in &profile.rules {
+        bind_rule(rule, false)?;
+    }
+    let font_ident = font_name.to_ascii_lowercase();
+    for ov in &profile.overrides {
+        if font_ident.contains(&ov.font_name_contains.to_ascii_lowercase()) {
+            for rule in &ov.rules {
+                bind_rule(rule, true)?;
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(num_glyphs);
+    let mut mapped_hudum_count = 0usize;
+    let mut review_mapped_count = 0usize;
+    let mut unmapped_hudum_count = 0usize;
+    let mut pua_only_count = 0usize;
+    let mut excluded_other_count = 0usize;
+
+    for gid_usize in 0..num_glyphs {
+        let gid = u16::try_from(gid_usize).unwrap_or(u16::MAX);
+        let has_ink = gid_usize != 0 && glyph_has_ink(&font, GlyphId::new(gid_usize as u32));
+        let in_gsub = hudum_gsub_closure.contains(&gid);
+        let glyph_name = gid_to_name.get(&gid).cloned();
+        let rule_glyph_names = glyph_name
+            .as_deref()
+            .map(build_portable_glyph_names)
+            .unwrap_or_default();
+        let cps = gid_to_cps.get(&gid).cloned().unwrap_or_default();
+        let cmap_codepoints: Vec<String> = cps.iter().map(|c| format!("U+{c:04X}")).collect();
+
+        if gid_usize == 0 {
+            excluded_other_count += 1;
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::ExcludedOther,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: false,
+                kind: None,
+                units: String::new(),
+                joining: None,
+                probes: Vec::new(),
+                review: false,
+                note: ".notdef (GID #0) / 缺字占位符".to_owned(),
+            });
+            continue;
+        }
+
+        if let Some(bound) = bound_by_gid.remove(&gid) {
+            mapped_hudum_count += 1;
+            if bound.review {
+                review_mapped_count += 1;
+            }
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::MappedHudum,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: in_gsub,
+                kind: Some(bound.kind),
+                units: bound.units,
+                joining: bound.joining,
+                probes: bound.probes,
+                review: bound.review,
+                note: bound.note,
+            });
+            continue;
+        }
+
+        let has_hudum_cmap = cps.iter().any(|&c| is_hudum_unicode_cp(c));
+        let has_hudum_name = glyph_name.as_deref().is_some_and(is_pure_hudum_glyph_name);
+
+        if profile.encoding_class == EncodingClass::Unicode
+            && (has_hudum_cmap || in_gsub || has_hudum_name)
+        {
+            unmapped_hudum_count += 1;
+            let reason = if cps.iter().any(|&c| (0x1820..=0x1842).contains(&c)) {
+                "Unmapped Hudum: nominal base cmap glyph (normally substituted by GSUB isol/init/medi/fina) / 胡都木基础码位默认字形（正常由 GSUB 替换；若需无 GSUB 兜底可填孤立形）"
+            } else if in_gsub {
+                "Unmapped Hudum: GSUB-reachable from pure Hudum inputs (missed by probe corpus — assign units or silent!) / 胡都木 GSUB 可达变体（探针未命中，请核对轮廓并分配单元！）"
+            } else {
+                "Unmapped Hudum: Hudum glyph name but unreferenced in GSUB closure (orphan/unused variant?) / 胡都木命名但未在 GSUB 闭包中引用（疑似冗余字形）"
+            };
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::UnmappedHudum,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: in_gsub,
+                kind: None,
+                units: String::new(),
+                joining: None,
+                probes: Vec::new(),
+                review: true,
+                note: reason.to_owned(),
+            });
+            continue;
+        }
+
+        if profile.encoding_class == EncodingClass::Unicode
+            && !cps.is_empty()
+            && cps.iter().all(|&c| (0xE000..=0xF8FF).contains(&c))
+        {
+            pua_only_count += 1;
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::PuaOnly,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: false,
+                kind: None,
+                units: String::new(),
+                joining: None,
+                probes: Vec::new(),
+                review: false,
+                note: "PUA-only glyph (deferred to standalone menk-pua profile) / 纯私用区字形（留待独立 menk-pua 配置）".to_owned(),
+            });
+            continue;
+        }
+
+        excluded_other_count += 1;
+        let name_cps = glyph_name
+            .as_deref()
+            .map(extract_18xx_codepoints_from_name)
+            .unwrap_or_default();
+        let is_ext_mong = cps
+            .iter()
+            .chain(name_cps.iter())
+            .any(|&c| (0x1843..=0x18AA).contains(&c) || c == 0x1807)
+            || glyph_name
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_uppercase().contains("LVS"));
+        let is_mong_punct_digit = cps
+            .iter()
+            .chain(name_cps.iter())
+            .any(|&c| (0x1800..=0x1809).contains(&c) || (0x1810..=0x1819).contains(&c));
+
+        let other_note = if is_ext_mong {
+            "Excluded: Extended Mongolian (Todo/Sibe/Manchu/AliGali) / 托忒/锡伯/满/阿礼嘎礼扩展字形"
+        } else if is_mong_punct_digit {
+            "Excluded: Mongolian punctuation or digit (passthrough) / 蒙古文标点或数字（原样透传）"
+        } else {
+            "Excluded: Non-Hudum punctuation / Latin / CJK / helper / 非胡都木符号、外文或底层组件"
+        };
+
+        entries.push(GidAuditEntry {
+            gid,
+            bucket: GidBucket::ExcludedOther,
+            glyph_name,
+            rule_glyph_names,
+            cmap_codepoints,
+            has_ink,
+            in_hudum_gsub_closure: false,
+            kind: None,
+            units: String::new(),
+            joining: None,
+            probes: Vec::new(),
+            review: false,
+            note: other_note.to_owned(),
+        });
+    }
+
+    debug_assert_eq!(
+        mapped_hudum_count + unmapped_hudum_count + pua_only_count + excluded_other_count,
+        num_glyphs
+    );
+
+    Ok(FontGidAuditReport {
+        font_name,
+        encoding_class: profile.encoding_class,
+        num_glyphs,
+        mapped_hudum_count,
+        review_mapped_count,
+        unmapped_hudum_count,
+        pua_only_count,
+        excluded_other_count,
+        entries,
+    })
+}
+
 // ============================================================================
 // Local Offline Interactive HTML/SVG Calibration Page Generator
 // 本地离线交互式 HTML/SVG 字形轮廓标定工作台生成器（绝不提交至公开仓库）
@@ -1384,20 +2112,20 @@ impl OutlinePen for FlipYSvgPen {
     fn move_to(&mut self, x: f32, y: f32) {
         let (sx, sy) = (x, -y);
         self.record(sx, sy);
-        let _ = write!(self.path, "M{sx:.1} {sy:.1}");
+        let _ = write!(self.path, "M{sx:.0} {sy:.0}");
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
         let (sx, sy) = (x, -y);
         self.record(sx, sy);
-        let _ = write!(self.path, "L{sx:.1} {sy:.1}");
+        let _ = write!(self.path, "L{sx:.0} {sy:.0}");
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
         let (scx, scy, sx, sy) = (cx0, -cy0, x, -y);
         self.record(scx, scy);
         self.record(sx, sy);
-        let _ = write!(self.path, "Q{scx:.1} {scy:.1} {sx:.1} {sy:.1}");
+        let _ = write!(self.path, "Q{scx:.0} {scy:.0} {sx:.0} {sy:.0}");
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
@@ -1407,7 +2135,7 @@ impl OutlinePen for FlipYSvgPen {
         self.record(sx, sy);
         let _ = write!(
             self.path,
-            "C{scx0:.1} {scy0:.1} {scx1:.1} {scy1:.1} {sx:.1} {sy:.1}"
+            "C{scx0:.0} {scy0:.0} {scx1:.0} {scy1:.0} {sx:.0} {sy:.0}"
         );
     }
 
@@ -1416,7 +2144,11 @@ impl OutlinePen for FlipYSvgPen {
     }
 }
 
-fn extract_glyph_svg(font_ref: &FontRef<'_>, upem: u16, gid: GlyphId) -> Option<(String, [f32; 4])> {
+fn extract_glyph_svg(
+    font_ref: &FontRef<'_>,
+    upem: u16,
+    gid: GlyphId,
+) -> Option<(String, [i32; 4])> {
     let mut pen = FlipYSvgPen::new();
     if let Ok(tables) = OutlineTables::new(font_ref) {
         let mut outline = Outline::<Unscaled>::new();
@@ -1439,18 +2171,27 @@ fn extract_glyph_svg(font_ref: &FontRef<'_>, upem: u16, gid: GlyphId) -> Option<
         return None;
     }
     let pad = f32::from(upem) * 0.08;
-    let w = (pen.max_x - pen.min_x).max(1.0) + pad * 2.0;
-    let h = (pen.max_y - pen.min_y).max(1.0) + pad * 2.0;
-    Some((pen.path, [pen.min_x - pad, pen.min_y - pad, w, h]))
+    let bx = (pen.min_x - pad).floor() as i32;
+    let by = (pen.min_y - pad).floor() as i32;
+    let bw = ((pen.max_x - pen.min_x).max(1.0) + pad * 2.0).ceil() as i32;
+    let bh = ((pen.max_y - pen.min_y).max(1.0) + pad * 2.0).ceil() as i32;
+    Some((pen.path, [bx, by, bw, bh]))
+}
+
+/// Serialize a value to JSON safely for embedding inside an HTML `<script>` block
+/// (preventing `</script>` or `<!--` breakout from untrusted font metadata strings).
+fn safe_script_json<T: Serialize>(value: &T) -> Result<String, Error> {
+    let raw = serde_json::to_string(value)?;
+    Ok(raw.replace("</", "<\\/").replace("<!--", "<\\!--"))
 }
 
 /// Render a local offline interactive HTML/SVG calibration page for human verification and editing
-/// of a [`FontProfile`].
+/// of a [`FontProfile`], featuring strict per-GID ascending cards and 100% full-font GID accounting.
 ///
 /// **Copyright Notice**: Because this HTML embeds vector glyph previews extracted from `font_bytes`,
 /// save it only to a gitignored local scratch path (such as `var/calibration/`). Never commit it!
 ///
-/// 生成本地离线交互式 HTML/SVG 字形标定网页，供人工直观核对竖排字形轮廓并一键导出修改后的 JSON。
+/// 生成按 `GID` 严格升序排列且覆盖 100% 全量字形对账的本地离线 HTML/SVG 可视化人工标定工作台。
 /// **版权提示**：该网页包含从本地字体提取的矢量预览路径，请仅保存在被 `.gitignore` 忽略的本地目录（如 `var/calibration/`），切勿提交至公开仓库！
 pub fn render_calibration_html(
     font_bytes: &[u8],
@@ -1458,210 +2199,884 @@ pub fn render_calibration_html(
     profile: &FontProfile,
 ) -> Result<String, Error> {
     let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
-        Error::InvalidFont("failed to parse font for HTML calibration / 无法解析字体以生成标定页".to_owned())
+        Error::InvalidFont(
+            "failed to parse font for HTML calibration / 无法解析字体以生成标定页".to_owned(),
+        )
     })?;
     let font_ref = FontRef::from_index(font_bytes, face_index)
         .map_err(|e| Error::InvalidFont(format!("FontRef error: {e}")))?;
 
-    let font_name = extract_font_identity_name(&font);
     let upem = font.units_per_em();
-
-    let mut name_to_gid: HashMap<String, u16> = HashMap::new();
-    for (gid, gname) in font.glyph_names() {
-        if !gname.is_synthesized() {
-            if let Ok(id16) = u16::try_from(gid.to_u32()) {
-                name_to_gid.entry(gname.as_str().to_owned()).or_insert(id16);
-            }
-        }
-    }
-    let charmap = font.charmap();
-    let language = Language::new(&profile.language);
-    let shaper_font = ShaperFont::new(&font);
+    let audit = audit_font_gids(font_bytes, face_index, profile)?;
 
     #[derive(Serialize)]
-    struct CardPreview {
-        rule_index: usize,
-        gid: Option<u16>,
-        svg_path: String,
-        bbox: [f32; 4],
+    struct ProfileMeta<'a> {
+        schema: &'a str,
+        id: &'a str,
+        description: &'a str,
+        encoding_class: EncodingClass,
+        language: &'a str,
+        overrides: &'a [crate::profile::FontOverrideSpec],
     }
 
-    let mut previews = Vec::with_capacity(profile.rules.len());
-    for (r_idx, rule) in profile.rules.iter().enumerate() {
-        let mut rep_gid: Option<u16> = rule
-            .glyph_names
-            .iter()
-            .find_map(|n| name_to_gid.get(n).copied());
-        if rep_gid.is_none() {
-            rep_gid = rule.codepoints.iter().find_map(|cp_s| {
-                crate::profile::parse_codepoint_str(cp_s)
-                    .ok()
-                    .and_then(|cp| charmap.map_unicode(cp))
-                    .and_then(|g| u16::try_from(g.to_u32()).ok())
-            });
-        }
-        if rep_gid.is_none() {
-            rep_gid = rule.probes.iter().find_map(|p| {
-                shape_probe_raw(&shaper_font, language.as_ref(), &p.text)
-                    .and_then(|gs| gs.get(p.glyph_index).map(|&(gid, _)| gid))
-            });
-        }
-        if rep_gid.is_none() {
-            rep_gid = rule.gid;
-        }
+    #[derive(Serialize)]
+    struct HtmlGidCard {
+        gid: u16,
+        bucket: GidBucket,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gname: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        rnames: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        cps: Vec<String>,
+        gsub: bool,
+        kind: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        units: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        joining: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        probes: Vec<ShapingProbe>,
+        review: bool,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        svg: String,
+        bbox: [i32; 4],
+    }
 
-        let (svg_path, bbox) = rep_gid
-            .and_then(|gid| extract_glyph_svg(&font_ref, upem, GlyphId::new(u32::from(gid))))
-            .unwrap_or_else(|| (String::new(), [0.0, 0.0, 100.0, 100.0]));
+    let mut cards = Vec::with_capacity(audit.entries.len());
+    for entry in &audit.entries {
+        let (svg, bbox) = if entry.has_ink {
+            extract_glyph_svg(&font_ref, upem, GlyphId::new(u32::from(entry.gid)))
+                .unwrap_or_else(|| (String::new(), [0, 0, 100, 100]))
+        } else {
+            (String::new(), [0, 0, 100, 100])
+        };
 
-        previews.push(CardPreview {
-            rule_index: r_idx,
-            gid: rep_gid,
-            svg_path,
+        let kind_str = match &entry.kind {
+            Some(RuleKind::Units) => "units",
+            Some(RuleKind::Silent) => "silent",
+            Some(RuleKind::Passthrough) => "passthrough",
+            Some(RuleKind::VisibleFvs) => "visible_fvs",
+            Some(RuleKind::NotDef) => "not_def",
+            None => "ignore",
+        }
+        .to_owned();
+
+        cards.push(HtmlGidCard {
+            gid: entry.gid,
+            bucket: entry.bucket,
+            gname: entry.glyph_name.clone(),
+            rnames: entry.rule_glyph_names.clone(),
+            cps: entry.cmap_codepoints.clone(),
+            gsub: entry.in_hudum_gsub_closure,
+            kind: kind_str,
+            units: entry.units.clone(),
+            joining: entry.joining.clone().unwrap_or_default(),
+            probes: entry.probes.clone(),
+            review: entry.review,
+            note: entry.note.clone(),
+            svg,
             bbox,
         });
     }
 
-    let profile_json = serde_json::to_string(profile)?;
-    let previews_json = serde_json::to_string(&previews)?;
-    let escaped_font_name = html_escape(&font_name);
-    let escaped_profile_id = html_escape(&profile.id);
+    let meta = ProfileMeta {
+        schema: &profile.schema,
+        id: &profile.id,
+        description: &profile.description,
+        encoding_class: profile.encoding_class,
+        language: &profile.language,
+        overrides: &profile.overrides,
+    };
 
+    let meta_json = safe_script_json(&meta)?;
+    let cards_json = safe_script_json(&cards)?;
+    let escaped_font_name = html_escape(&audit.font_name);
+    let escaped_profile_id = html_escape(&profile.id);
+    let total_gids = audit.num_glyphs;
+
+    // TODO(security): Standalone offline local calibration HTML (`file://`) requires an inline `<script>`
+    // so it runs zero-dependency without a local web server. All untrusted font strings are script-safe
+    // JSON-escaped (`<\/`) and rendered strictly via DOM `textContent` / `createElementNS` (zero `innerHTML`).
     Ok(format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Mongol Font Profile Calibration / 蒙古文字体映射标定台 — {escaped_profile_id}</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mongol Font Profile Calibration / 蒙古文字体全字形标定台 — {escaped_profile_id}</title>
 <style>
-  :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --warn:#f59e0b; }}
+  :root {{
+    --m-bg: #0f172a;
+    --m-panel: #1e293b;
+    --m-card: #1e293b;
+    --m-input: #0b1120;
+    --m-border: #334155;
+    --m-text: #f8fafc;
+    --m-muted: #94a3b8;
+    --m-accent: #38bdf8;
+    --m-warn: #f59e0b;
+    --m-danger: #f87171;
+    --m-ok: #34d399;
+    --m-pua: #a78bfa;
+    --m-svg-bg: #020617;
+    --m-svg-fill: #f1f5f9;
+  }}
+  @media (prefers-color-scheme: light) {{
+    :root {{
+      --m-bg: #f8fafc;
+      --m-panel: #ffffff;
+      --m-card: #ffffff;
+      --m-input: #f1f5f9;
+      --m-border: #cbd5e1;
+      --m-text: #0f172a;
+      --m-muted: #475569;
+      --m-accent: #0284c7;
+      --m-warn: #d97706;
+      --m-danger: #dc2626;
+      --m-ok: #059669;
+      --m-pua: #7c3aed;
+      --m-svg-bg: #f1f5f9;
+      --m-svg-fill: #0f172a;
+    }}
+  }}
   * {{ box-sizing: border-box; }}
-  body {{ margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); padding:20px; }}
-  header {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px 20px; margin-bottom:16px; }}
-  h1 {{ margin:0 0 6px 0; font-size:18px; }}
-  .warn-banner {{ color:var(--warn); font-size:13px; margin-top:6px; }}
-  .toolbar {{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px; }}
-  button, select, input[type="search"] {{ background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; }}
-  button.primary {{ background:var(--accent); color:#0f172a; font-weight:600; border:none; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:12px; }}
-  .card {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }}
-  .card.review {{ border-color:var(--warn); }}
-  .svg-box {{ height:120px; background:#020617; border-radius:6px; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
-  svg {{ width:100px; height:100px; fill:#e2e8f0; transition:transform 0.15s ease; }}
-  body.vertical svg {{ transform: rotate(90deg); }}
-  .meta {{ font-size:11px; color:var(--muted); word-break:break-all; }}
-  .field {{ display:flex; gap:6px; align-items:center; font-size:12px; }}
-  .field input[type="text"], .field select {{ flex:1; padding:4px 6px; font-size:12px; background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:4px; }}
+  body {{
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: var(--m-bg);
+    color: var(--m-text);
+    padding: 16px 20px 32px;
+    line-height: 1.45;
+  }}
+  header {{
+    background: var(--m-panel);
+    border: 1px solid var(--m-border);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin-bottom: 14px;
+  }}
+  .m-title-row {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }}
+  .m-brand-icon {{
+    width: 20px;
+    height: 20px;
+    fill: var(--m-accent);
+    flex-shrink: 0;
+  }}
+  h1 {{ margin: 0; font-size: 17px; font-weight: 650; }}
+  .m-warn-banner {{ color: var(--m-warn); font-size: 12.5px; margin-top: 6px; }}
+  .m-ledger {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--m-input);
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-pill-btn {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--m-border);
+    background: var(--m-panel);
+    color: var(--m-text);
+    font-size: 12px;
+    cursor: pointer;
+  }}
+  .m-pill-btn:hover {{ border-color: var(--m-accent); }}
+  .m-pill-mapped {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-pill-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
+  .m-pill-unmapped {{ border-color: var(--m-danger); color: var(--m-danger); font-weight: 600; }}
+  .m-pill-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
+  .m-toolbar {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-top: 12px;
+  }}
+  button, select, input[type="search"] {{
+    background: var(--m-input);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }}
+  input[type="search"] {{ cursor: text; min-width: 240px; flex: 1; }}
+  button.m-primary {{
+    background: var(--m-accent);
+    color: #ffffff;
+    font-weight: 600;
+    border-color: transparent;
+  }}
+  .m-status-msg {{
+    display: none;
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    border: 1px solid var(--m-danger);
+    color: var(--m-danger);
+    background: var(--m-input);
+  }}
+  .m-pager {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+    color: var(--m-muted);
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-pager-btns {{ display: flex; gap: 6px; align-items: center; }}
+  .m-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+    gap: 12px;
+  }}
+  .m-card {{
+    background: var(--m-card);
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }}
+  .m-card.is-review {{ border-color: var(--m-warn); box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.2); }}
+  .m-card.is-unmapped {{ border-color: var(--m-danger); box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.25); }}
+  .m-card-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }}
+  .m-gid-tag {{ font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }}
+  .m-badges {{ display: flex; gap: 4px; flex-wrap: wrap; }}
+  .m-badge {{
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--m-border);
+    color: var(--m-muted);
+  }}
+  .m-badge.b-mapped {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-badge.b-unmapped {{ border-color: var(--m-danger); color: var(--m-danger); font-weight: 600; }}
+  .m-badge.b-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
+  .m-badge.b-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
+  .m-badge.b-gsub {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-svg-box {{
+    height: 116px;
+    background: var(--m-svg-bg);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }}
+  .m-glyph-svg {{
+    width: 96px;
+    height: 96px;
+    fill: var(--m-svg-fill);
+    transition: transform 0.15s ease;
+  }}
+  body.vertical .m-glyph-svg {{ transform: rotate(90deg); }}
+  .m-zero-ink {{ font-size: 11.5px; color: var(--m-muted); }}
+  .m-meta-line {{
+    font-size: 11.5px;
+    color: var(--m-muted);
+    word-break: break-word;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .m-probe-line {{
+    font-size: 13px;
+    color: var(--m-text);
+    background: var(--m-input);
+    border-radius: 4px;
+    padding: 4px 7px;
+    word-break: break-word;
+    font-family: "Noto Sans Mongolian", "Menk Qagan Tig", "Mongolian Baiti", sans-serif;
+  }}
+  .m-note-box {{
+    font-size: 11px;
+    color: var(--m-warn);
+    word-break: break-word;
+  }}
+  .m-field {{ display: flex; gap: 6px; align-items: center; font-size: 11.5px; }}
+  .m-field label {{ width: 58px; color: var(--m-muted); flex-shrink: 0; }}
+  .m-field input[type="text"], .m-field select {{
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    font-size: 12px;
+    background: var(--m-input);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 4px;
+  }}
+  .m-check-row {{
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    color: var(--m-muted);
+    margin-top: 2px;
+  }}
 </style>
 </head>
 <body class="vertical">
 <header>
-  <h1>Mongol Font Shaper Calibration Studio / 蒙古文字体字形映射人工标定台 — <code>{escaped_profile_id}</code> ({escaped_font_name})</h1>
-  <div class="warn-banner">⚠️ Local Calibration Only (Copyright Notice): This HTML embeds local font outline previews — do NOT commit to public Git (export pure JSON profile instead). / 仅供本地标定核对（版权提示）：此 HTML 含有本地字体轮廓预览，请勿提交到公开 Git 仓库（导出纯 JSON 配置文件即可安全提交）。</div>
-  <div class="toolbar">
-    <button id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
-    <select id="filterMode">
-      <option value="all">Show All Rules / 显示全部规则</option>
-      <option value="review">Needs Review Only / 仅看需复核项 (review=true)</option>
-      <option value="units">Units Only / 仅看字形单元</option>
-    </select>
-    <input type="search" id="searchBox" placeholder="Search unit, glyph name, U+XXXX / 搜索字形名或单元..." />
-    <span id="statsLabel" style="font-size:12px;color:var(--muted)"></span>
-    <button class="primary" id="exportBtn">Export Profile JSON / 导出修改后的 JSON 配置</button>
+  <div class="m-title-row">
+    <svg class="m-brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v2h-4v14h4v2H7v-2h4V5H7V3z"/></svg>
+    <h1>Mongol Font Shaper Calibration Studio / 蒙古文字体全字形标定台 — <code>{escaped_profile_id}</code> ({escaped_font_name})</h1>
   </div>
+  <div class="m-warn-banner">⚠️ Local Calibration Only (Copyright Notice): This HTML embeds local font outline previews — do NOT commit to public Git (export pure JSON profile instead). / 仅供本地标定核对（版权提示）：此 HTML 含有本地字体矢量轮廓预览，请勿提交到公开 Git 仓库（导出纯 JSON 配置文件即可安全提交）。</div>
+  <div class="m-ledger" id="ledgerBar"></div>
+  <div class="m-toolbar">
+    <button type="button" id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
+    <select id="filterMode" aria-label="Filter GIDs">
+      <option value="hudum_all" selected>All Hudum (Mapped + 🚨 Unmapped) / 全部胡都木字形</option>
+      <option value="review_unmapped">Needs Review + 🚨 Unmapped Only / 仅看需复核与未映射</option>
+      <option value="unmapped_only">🚨 Unmapped Hudum Only / 仅看未映射胡都木候选</option>
+      <option value="mapped_only">Mapped Hudum Only / 仅看已映射胡都木</option>
+      <option value="pua_only">PUA-Only (Deferred to menk-pua) / 仅看纯私用区字形</option>
+      <option value="excluded_other">Excluded / Non-Hudum / 其他非胡都木字形</option>
+      <option value="all_gids">All {total_gids} GIDs (0 .. N-1) / 全字体总表</option>
+    </select>
+    <select id="sortMode" aria-label="Sort order">
+      <option value="gid_asc" selected>Sort: GID Ascending (Default) / 按 GID 升序</option>
+      <option value="by_unit">Sort: By Unit -> GID / 按字形单元排序</option>
+    </select>
+    <select id="pageSizeSel" aria-label="Cards per page">
+      <option value="120" selected>120 / page</option>
+      <option value="250">250 / page</option>
+      <option value="400">400 / page</option>
+    </select>
+    <input type="search" id="searchBox" placeholder="Search #GID, glyph name, unit, U+XXXX, probe / 搜索编号、字形名、单元..." />
+    <button type="button" class="m-primary" id="exportBtn">Export Profile JSON / 导出 JSON 配置</button>
+  </div>
+  <div class="m-status-msg" id="statusMsg"></div>
 </header>
-<div class="grid" id="cardGrid"></div>
-<script>
-const PROFILE = {profile_json};
-const PREVIEWS = {previews_json};
 
+<div class="m-pager">
+  <span id="pagerInfo"></span>
+  <div class="m-pager-btns">
+    <button type="button" id="prevPageBtn">&larr; Prev</button>
+    <span id="pageIndicator"></span>
+    <button type="button" id="nextPageBtn">Next &rarr;</button>
+  </div>
+</div>
+
+<div class="m-grid" id="cardGrid"></div>
+
+<script>
+const PROFILE_META = {meta_json};
+const CARDS = {cards_json};
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const ledgerBar = document.getElementById('ledgerBar');
 const grid = document.getElementById('cardGrid');
 const filterMode = document.getElementById('filterMode');
+const sortMode = document.getElementById('sortMode');
+const pageSizeSel = document.getElementById('pageSizeSel');
 const searchBox = document.getElementById('searchBox');
-const statsLabel = document.getElementById('statsLabel');
+const pagerInfo = document.getElementById('pagerInfo');
+const pageIndicator = document.getElementById('pageIndicator');
+const prevPageBtn = document.getElementById('prevPageBtn');
+const nextPageBtn = document.getElementById('nextPageBtn');
+const statusMsg = document.getElementById('statusMsg');
 
-function renderCards() {{
-  const mode = filterMode.value;
-  const q = searchBox.value.trim().toLowerCase();
-  grid.innerHTML = '';
-  let shown = 0, reviewCount = 0;
-  PROFILE.rules.forEach((r, idx) => {{
-    if (r.review) reviewCount++;
-    if (mode === 'review' && !r.review) return;
-    if (mode === 'units' && r.kind !== 'units') return;
-    const hay = [r.units || '', ...(r.glyph_names || []), ...(r.codepoints || []), r.note || ''].join(' ').toLowerCase();
-    if (q && !hay.includes(q)) return;
-    shown++;
-    const pv = PREVIEWS[idx] || {{ bbox:[0,0,100,100], svg_path:'' }};
-    const [bx, by, bw, bh] = pv.bbox;
-    const card = document.createElement('div');
-    card.className = 'card' + (r.review ? ' review' : '');
-    const anchors = [
-      pv.gid != null ? ('GID #' + pv.gid) : '',
-      (r.glyph_names || []).slice(0, 2).join(', '),
-      (r.codepoints || []).join(', ')
-    ].filter(Boolean).join(' · ');
-    card.innerHTML = `
-      <div class="svg-box">
-        ${{pv.svg_path ? `<svg viewBox="${{bx}} ${{by}} ${{bw}} ${{bh}}"><path d="${{pv.svg_path}}"/></svg>` : `<span style="color:#64748b;font-size:12px">(Zero-ink / 无轮廓)</span>`}}
-      </div>
-      <div class="meta">${{anchors}}</div>
-      <div class="field"><label>Kind/类别</label>
-        <select data-idx="${{idx}}" data-key="kind">
-          ${{['units','silent','passthrough','visible_fvs','not_def'].map(k => `<option value="${{k}}" ${{r.kind===k?'selected':''}}>${{k}}</option>`).join('')}}
-        </select>
-      </div>
-      <div class="field"><label>Units/单元</label>
-        <input type="text" data-idx="${{idx}}" data-key="units" value="${{(r.units || '').replace(/"/g, '&quot;')}}" placeholder="e.g. B:init A:medi" />
-      </div>
-      <div class="field"><label>Join/连写</label>
-        <input type="text" data-idx="${{idx}}" data-key="joining" value="${{(r.joining || '').replace(/"/g, '&quot;')}}" placeholder="auto (or isol|init|medi|fina)" />
-      </div>
-      <label style="font-size:12px;display:flex;align-items:center;gap:6px;color:#cbd5e1">
-        <input type="checkbox" data-idx="${{idx}}" data-key="review" ${{r.review ? 'checked' : ''}} />
-        Needs Review / 待复核
-      </label>
-    `;
-    grid.appendChild(card);
-  }});
-  statsLabel.textContent = `Showing ${{shown}} / ${{PROFILE.rules.length}} rules (Pending review / 待复核: ${{reviewCount}})`;
+let currentPage = 0;
+let filteredList = [];
+
+function effectiveBucket(c) {{
+  if (c.kind !== 'ignore') return 'mapped_hudum';
+  if (c.bucket === 'mapped_hudum') return 'unmapped_hudum';
+  return c.bucket;
 }}
 
-grid.addEventListener('change', (e) => {{
-  const t = e.target;
-  const idx = Number(t.dataset.idx);
-  const key = t.dataset.key;
-  if (Number.isNaN(idx) || !key) return;
-  const rule = PROFILE.rules[idx];
-  if (key === 'review') {{
-    rule.review = t.checked;
-  }} else if (key === 'joining') {{
-    const v = t.value.trim();
-    if (v) rule.joining = v; else delete rule.joining;
+function setStatusError(msg) {{
+  if (!msg) {{
+    statusMsg.style.display = 'none';
+    statusMsg.textContent = '';
   }} else {{
-    rule[key] = t.value.trim();
+    statusMsg.style.display = 'block';
+    statusMsg.textContent = msg;
   }}
-  renderCards();
-}});
+}}
+
+function makePill(label, cls, targetFilter) {{
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'm-pill-btn ' + (cls || '');
+  btn.textContent = label;
+  btn.addEventListener('click', () => {{
+    filterMode.value = targetFilter;
+    currentPage = 0;
+    recomputeAndRender();
+  }});
+  return btn;
+}}
+
+function updateLedger() {{
+  let mapped = 0, reviewMapped = 0, unmapped = 0, pua = 0, other = 0;
+  for (let i = 0; i < CARDS.length; i++) {{
+    const c = CARDS[i];
+    const b = effectiveBucket(c);
+    if (b === 'mapped_hudum') {{
+      mapped++;
+      if (c.review) reviewMapped++;
+    }} else if (b === 'unmapped_hudum') {{
+      unmapped++;
+    }} else if (b === 'pua_only') {{
+      pua++;
+    }} else {{
+      other++;
+    }}
+  }}
+  ledgerBar.replaceChildren();
+  ledgerBar.appendChild(makePill('Total GIDs: ' + CARDS.length, '', 'all_gids'));
+  const eq = document.createElement('span');
+  eq.textContent = '=';
+  ledgerBar.appendChild(eq);
+  ledgerBar.appendChild(makePill('Hudum Mapped: ' + mapped, 'm-pill-mapped', 'mapped_only'));
+  ledgerBar.appendChild(makePill('Review: ' + reviewMapped + ' (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
+  const p1 = document.createElement('span');
+  p1.textContent = '+';
+  ledgerBar.appendChild(p1);
+  ledgerBar.appendChild(makePill('🚨 Unmapped Hudum: ' + unmapped, 'm-pill-unmapped', 'unmapped_only'));
+  const p2 = document.createElement('span');
+  p2.textContent = '+';
+  ledgerBar.appendChild(p2);
+  ledgerBar.appendChild(makePill('PUA-only: ' + pua, 'm-pill-pua', 'pua_only'));
+  const p3 = document.createElement('span');
+  p3.textContent = '+';
+  ledgerBar.appendChild(p3);
+  ledgerBar.appendChild(makePill('Non-Hudum/Other: ' + other, '', 'excluded_other'));
+}}
+
+function matchesFilter(c, mode) {{
+  const b = effectiveBucket(c);
+  if (mode === 'hudum_all') return b === 'mapped_hudum' || b === 'unmapped_hudum';
+  if (mode === 'review_unmapped') return b === 'unmapped_hudum' || (b === 'mapped_hudum' && c.review);
+  if (mode === 'unmapped_only') return b === 'unmapped_hudum';
+  if (mode === 'mapped_only') return b === 'mapped_hudum';
+  if (mode === 'pua_only') return b === 'pua_only';
+  if (mode === 'excluded_other') return b === 'excluded_other';
+  return true;
+}}
+
+function matchesQuery(c, q) {{
+  if (!q) return true;
+  const gidTag = '#' + c.gid;
+  if (gidTag === q || String(c.gid) === q) return true;
+  const hay = [
+    gidTag,
+    c.gname || '',
+    ...(c.rnames || []),
+    ...(c.cps || []),
+    c.kind || '',
+    c.units || '',
+    c.joining || '',
+    c.note || '',
+    ...(c.probes || []).map(p => p.text)
+  ].join(' ').toLowerCase();
+  return hay.includes(q);
+}}
+
+function syncCardAppearance(cardEl, badgeWrap, c) {{
+  const b = effectiveBucket(c);
+  cardEl.className = 'm-card'
+    + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
+  badgeWrap.replaceChildren();
+
+  const bSpan = document.createElement('span');
+  if (b === 'mapped_hudum') {{
+    bSpan.className = 'm-badge b-mapped';
+    bSpan.textContent = 'Mapped';
+  }} else if (b === 'unmapped_hudum') {{
+    bSpan.className = 'm-badge b-unmapped';
+    bSpan.textContent = '🚨 Unmapped Hudum';
+  }} else if (b === 'pua_only') {{
+    bSpan.className = 'm-badge b-pua';
+    bSpan.textContent = 'PUA-only';
+  }} else {{
+    bSpan.className = 'm-badge';
+    bSpan.textContent = 'Excluded';
+  }}
+  badgeWrap.appendChild(bSpan);
+
+  if (c.gsub) {{
+    const gSpan = document.createElement('span');
+    gSpan.className = 'm-badge b-gsub';
+    gSpan.textContent = 'GSUB';
+    badgeWrap.appendChild(gSpan);
+  }}
+  if (c.review) {{
+    const rSpan = document.createElement('span');
+    rSpan.className = 'm-badge b-review';
+    rSpan.textContent = 'Review';
+    badgeWrap.appendChild(rSpan);
+  }}
+}}
+
+function buildCardElement(c) {{
+  const card = document.createElement('div');
+  card.id = 'gid-card-' + c.gid;
+
+  const head = document.createElement('div');
+  head.className = 'm-card-head';
+  const gidSpan = document.createElement('span');
+  gidSpan.className = 'm-gid-tag';
+  gidSpan.textContent = 'GID #' + c.gid;
+  const badgeWrap = document.createElement('div');
+  badgeWrap.className = 'm-badges';
+  head.appendChild(gidSpan);
+  head.appendChild(badgeWrap);
+  card.appendChild(head);
+
+  syncCardAppearance(card, badgeWrap, c);
+
+  const svgBox = document.createElement('div');
+  svgBox.className = 'm-svg-box';
+  if (c.svg) {{
+    const svgEl = document.createElementNS(SVG_NS, 'svg');
+    svgEl.setAttribute('class', 'm-glyph-svg');
+    svgEl.setAttribute('viewBox', c.bbox.join(' '));
+    const pathEl = document.createElementNS(SVG_NS, 'path');
+    pathEl.setAttribute('d', c.svg);
+    svgEl.appendChild(pathEl);
+    svgBox.appendChild(svgEl);
+  }} else {{
+    const zero = document.createElement('span');
+    zero.className = 'm-zero-ink';
+    zero.textContent = '(Zero-ink / 无可见轮廓)';
+    svgBox.appendChild(zero);
+  }}
+  card.appendChild(svgBox);
+
+  const meta = document.createElement('div');
+  meta.className = 'm-meta-line';
+  const namePart = c.gname ? c.gname : '(nameless)';
+  const cpPart = (c.cps && c.cps.length) ? (' · cmap: ' + c.cps.join(', ')) : '';
+  meta.textContent = namePart + cpPart;
+  card.appendChild(meta);
+
+  if (c.probes && c.probes.length > 0) {{
+    const pDiv = document.createElement('div');
+    pDiv.className = 'm-probe-line';
+    pDiv.textContent = 'Probes: ' + c.probes.map(p => p.text + '[' + p.glyph_index + ']').join('  ·  ');
+    card.appendChild(pDiv);
+  }}
+
+  if (c.note) {{
+    const nDiv = document.createElement('div');
+    nDiv.className = 'm-note-box';
+    nDiv.textContent = c.note;
+    card.appendChild(nDiv);
+  }}
+
+  // Kind / Status selector
+  const kindRow = document.createElement('div');
+  kindRow.className = 'm-field';
+  const kindLbl = document.createElement('label');
+  kindLbl.textContent = 'Kind/状态';
+  const kindSel = document.createElement('select');
+  const kindOptions = [
+    ['ignore', 'ignore / unmapped (不导出)'],
+    ['units', 'units (字形单元)'],
+    ['silent', 'silent (静默零宽)'],
+    ['passthrough', 'passthrough (原样透传)'],
+    ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
+    ['not_def', 'not_def (缺字报错)']
+  ];
+  for (const [val, text] of kindOptions) {{
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    if (c.kind === val) opt.selected = true;
+    kindSel.appendChild(opt);
+  }}
+  kindRow.appendChild(kindLbl);
+  kindRow.appendChild(kindSel);
+  card.appendChild(kindRow);
+
+  // Units input
+  const unitsRow = document.createElement('div');
+  unitsRow.className = 'm-field';
+  const unitsLbl = document.createElement('label');
+  unitsLbl.textContent = 'Units/单元';
+  const unitsInp = document.createElement('input');
+  unitsInp.type = 'text';
+  unitsInp.value = c.units || '';
+  unitsInp.placeholder = 'e.g. Na:medi or B:init A:medi';
+  unitsRow.appendChild(unitsLbl);
+  unitsRow.appendChild(unitsInp);
+  card.appendChild(unitsRow);
+
+  // Joining input
+  const joinRow = document.createElement('div');
+  joinRow.className = 'm-field';
+  const joinLbl = document.createElement('label');
+  joinLbl.textContent = 'Join/连写';
+  const joinInp = document.createElement('input');
+  joinInp.type = 'text';
+  joinInp.value = c.joining || '';
+  joinInp.placeholder = 'auto (isol|init|medi|fina|control|complete)';
+  joinRow.appendChild(joinLbl);
+  joinRow.appendChild(joinInp);
+  card.appendChild(joinRow);
+
+  // Note input
+  const noteRow = document.createElement('div');
+  noteRow.className = 'm-field';
+  const noteLbl = document.createElement('label');
+  noteLbl.textContent = 'Note/备注';
+  const noteInp = document.createElement('input');
+  noteInp.type = 'text';
+  noteInp.value = c.note || '';
+  noteInp.placeholder = 'Optional note / 人工标定备注';
+  noteRow.appendChild(noteLbl);
+  noteRow.appendChild(noteInp);
+  card.appendChild(noteRow);
+
+  // Review checkbox
+  const chkRow = document.createElement('label');
+  chkRow.className = 'm-check-row';
+  const chkLeft = document.createElement('span');
+  chkLeft.style.display = 'inline-flex';
+  chkLeft.style.alignItems = 'center';
+  chkLeft.style.gap = '6px';
+  const chk = document.createElement('input');
+  chk.type = 'checkbox';
+  chk.checked = !!c.review;
+  const chkTxt = document.createElement('span');
+  chkTxt.textContent = 'Needs Review / 待复核';
+  chkLeft.appendChild(chk);
+  chkLeft.appendChild(chkTxt);
+  chkRow.appendChild(chkLeft);
+  card.appendChild(chkRow);
+
+  kindSel.addEventListener('change', () => {{
+    c.kind = kindSel.value;
+    setStatusError('');
+    syncCardAppearance(card, badgeWrap, c);
+    updateLedger();
+  }});
+
+  unitsInp.addEventListener('change', () => {{
+    c.units = unitsInp.value.trim();
+    if (c.units && c.kind === 'ignore') {{
+      c.kind = 'units';
+      kindSel.value = 'units';
+    }}
+    setStatusError('');
+    syncCardAppearance(card, badgeWrap, c);
+    updateLedger();
+  }});
+
+  joinInp.addEventListener('change', () => {{
+    c.joining = joinInp.value.trim();
+  }});
+
+  noteInp.addEventListener('change', () => {{
+    c.note = noteInp.value.trim();
+  }});
+
+  chk.addEventListener('change', () => {{
+    c.review = chk.checked;
+    syncCardAppearance(card, badgeWrap, c);
+    updateLedger();
+  }});
+
+  return card;
+}}
+
+function renderPage() {{
+  const pageSize = Number(pageSizeSel.value) || 120;
+  const total = filteredList.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (currentPage >= totalPages) currentPage = totalPages - 1;
+  if (currentPage < 0) currentPage = 0;
+
+  const start = currentPage * pageSize;
+  const end = Math.min(total, start + pageSize);
+
+  grid.replaceChildren();
+  const frag = document.createDocumentFragment();
+  for (let i = start; i < end; i++) {{
+    frag.appendChild(buildCardElement(filteredList[i]));
+  }}
+  grid.appendChild(frag);
+
+  pagerInfo.textContent = total === 0
+    ? 'Showing 0 matching GIDs / 无匹配字形'
+    : ('Showing ' + (start + 1) + '–' + end + ' of ' + total + ' matching GIDs (Strict per-GID cards)');
+  pageIndicator.textContent = 'Page ' + (currentPage + 1) + ' / ' + totalPages;
+  prevPageBtn.disabled = currentPage <= 0;
+  nextPageBtn.disabled = currentPage + 1 >= totalPages;
+}}
+
+function recomputeAndRender() {{
+  const mode = filterMode.value;
+  const sort = sortMode.value;
+  const q = searchBox.value.trim().toLowerCase();
+
+  filteredList = CARDS.filter(c => matchesFilter(c, mode) && matchesQuery(c, q));
+  if (sort === 'by_unit') {{
+    filteredList.sort((a, b) => {{
+      const ua = a.units || ('~' + a.kind);
+      const ub = b.units || ('~' + b.kind);
+      if (ua < ub) return -1;
+      if (ua > ub) return 1;
+      return a.gid - b.gid;
+    }});
+  }} else {{
+    filteredList.sort((a, b) => a.gid - b.gid);
+  }}
+
+  updateLedger();
+  renderPage();
+}}
 
 document.getElementById('toggleOrient').addEventListener('click', (e) => {{
   document.body.classList.toggle('vertical');
   const isV = document.body.classList.contains('vertical');
-  e.target.textContent = isV ? 'Orientation: Vertical (90° CW) / 方向：竖排蒙文' : 'Orientation: Horizontal / 方向：横排原始坐标';
+  e.currentTarget.textContent = isV
+    ? 'Orientation: Vertical (90° CW) / 方向：竖排蒙文'
+    : 'Orientation: Horizontal / 方向：横排原始坐标';
 }});
 
-filterMode.addEventListener('change', renderCards);
-searchBox.addEventListener('input', renderCards);
+filterMode.addEventListener('change', () => {{ currentPage = 0; recomputeAndRender(); }});
+sortMode.addEventListener('change', () => {{ currentPage = 0; recomputeAndRender(); }});
+pageSizeSel.addEventListener('change', () => {{ currentPage = 0; renderPage(); }});
+searchBox.addEventListener('input', () => {{ currentPage = 0; recomputeAndRender(); }});
+
+prevPageBtn.addEventListener('click', () => {{
+  if (currentPage > 0) {{
+    currentPage--;
+    renderPage();
+    window.scrollTo({{ top: 0, behavior: 'smooth' }});
+  }}
+}});
+
+nextPageBtn.addEventListener('click', () => {{
+  currentPage++;
+  renderPage();
+  window.scrollTo({{ top: 0, behavior: 'smooth' }});
+}});
+
+function isPuaCodepointStr(s) {{
+  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
+  const cp = parseInt(hex, 16);
+  return !Number.isNaN(cp) && cp >= 0xE000 && cp <= 0xF8FF;
+}}
+
+function isHudumControlCpStr(s) {{
+  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
+  const cp = parseInt(hex, 16);
+  return !Number.isNaN(cp) && (
+    (cp >= 0x180A && cp <= 0x180F) || cp === 0x200C || cp === 0x200D || cp === 0x202F || cp === 0x25CC
+  );
+}}
 
 document.getElementById('exportBtn').addEventListener('click', () => {{
-  const blob = new Blob([JSON.stringify(PROFILE, null, 2) + '\n'], {{ type: 'application/json' }});
+  setStatusError('');
+  const exportedRules = [];
+  // Iterate strictly in ascending GID order (`0 .. N-1`), preserving per-GID distinct rules.
+  const ordered = [...CARDS].sort((a, b) => a.gid - b.gid);
+  for (const c of ordered) {{
+    if (!c.kind || c.kind === 'ignore') continue;
+    if (c.kind === 'units' && !c.units.trim()) {{
+      setStatusError('Export blocked: GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has Kind="units" but empty Units! Fill Units or set Kind to "ignore". / 导出失败：GID #' + c.gid + ' 类别为 units 但未填写字形单元！');
+      filterMode.value = 'all_gids';
+      searchBox.value = '#' + c.gid;
+      currentPage = 0;
+      recomputeAndRender();
+      return;
+    }}
+
+    const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
+    const probes = Array.isArray(c.probes) ? [...c.probes] : [];
+    let codepoints = [];
+    if (PROFILE_META.encoding_class === 'unicode') {{
+      // Never emit PUA codepoints into a Unicode profile!
+      if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
+        codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
+      }}
+    }} else if (Array.isArray(c.cps)) {{
+      codepoints = [...c.cps];
+    }}
+
+    const rule = {{ kind: c.kind }};
+    if (c.kind === 'units' && c.units.trim()) {{
+      rule.units = c.units.trim();
+    }}
+    if (c.joining && c.joining.trim()) {{
+      rule.joining = c.joining.trim();
+    }}
+    if (rnames.length > 0) {{
+      rule.glyph_names = rnames;
+    }}
+    if (codepoints.length > 0) {{
+      rule.codepoints = codepoints;
+    }}
+    if (probes.length > 0) {{
+      rule.probes = probes;
+    }}
+    if (rnames.length === 0 && codepoints.length === 0 && probes.length === 0) {{
+      rule.gid = c.gid;
+    }}
+    if (c.review) {{
+      rule.review = true;
+    }}
+    if (c.note && c.note.trim()) {{
+      rule.note = c.note.trim();
+    }}
+    exportedRules.push(rule);
+  }}
+
+  const outProfile = {{
+    schema: PROFILE_META.schema || 'mongol-font-shaper-profile-v1',
+    id: PROFILE_META.id || 'draft',
+    description: PROFILE_META.description || '',
+    encoding_class: PROFILE_META.encoding_class || 'unicode',
+    language: PROFILE_META.language || 'mn',
+    rules: exportedRules
+  }};
+  if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{
+    outProfile.overrides = PROFILE_META.overrides;
+  }}
+
+  const blob = new Blob([JSON.stringify(outProfile, null, 2) + '\n'], {{ type: 'application/json' }});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = (PROFILE.id || 'draft') + '.profile.json';
+  a.download = (outProfile.id || 'draft') + '.profile.json';
   a.click();
 }});
 
-renderCards();
+recomputeAndRender();
 </script>
 </body>
 </html>
@@ -1674,4 +3089,72 @@ fn html_escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pure_hudum_glyph_name_filtering() {
+        assert!(is_pure_hudum_glyph_name("U1820"));
+        assert!(is_pure_hudum_glyph_name("U1828_MED1"));
+        assert!(is_pure_hudum_glyph_name("uni1820.medivar2"));
+        assert!(is_pure_hudum_glyph_name("uni18241824"));
+        assert!(is_pure_hudum_glyph_name("U180A_FINA_EX"));
+        assert!(is_pure_hudum_glyph_name("UFVS1"));
+        assert!(is_pure_hudum_glyph_name("UMVS"));
+
+        // Must reject synthetic glyph numbers, component sub-glyphs, Todo LVS, and Extended Mongolian.
+        assert!(!is_pure_hudum_glyph_name(".notdef"));
+        assert!(!is_pure_hudum_glyph_name("_uni182D.Hx.init"));
+        assert!(!is_pure_hudum_glyph_name("glyph01820"));
+        assert!(!is_pure_hudum_glyph_name("U1820_ISOL_LVS"));
+        assert!(!is_pure_hudum_glyph_name("uni18201843.medi"));
+        assert!(!is_pure_hudum_glyph_name("uni1880.fvs1"));
+        assert!(!is_pure_hudum_glyph_name("U1800_1"));
+        assert!(!is_pure_hudum_glyph_name("U1810"));
+    }
+
+    #[test]
+    fn script_json_escapes_closing_tags_and_comments() {
+        let s = safe_script_json(&"</script><!-- test -->").unwrap();
+        assert!(!s.contains("</script>"));
+        assert!(!s.contains("<!--"));
+        assert!(s.contains("<\\/script>"));
+    }
+
+    #[test]
+    fn nameless_inference_flags_collisions_and_fvs_only_for_review() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let font = Font::new(bytes, 0).unwrap();
+        let num_glyphs = font.num_glyphs() as usize;
+
+        let mut gid_to_cps: HashMap<u16, Vec<u32>> = HashMap::new();
+        for (cp, gid) in font.charmap().iter_unicodes() {
+            if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                if id16 != 0 {
+                    gid_to_cps.entry(id16).or_default().push(cp);
+                }
+            }
+        }
+        // Empty `gid_to_name` simulates vendor/nameless fonts where Pass 1 has no UTN #57 `.Unit.pos` names.
+        let empty_names: HashMap<u16, String> = HashMap::new();
+        let rules = generate_unicode_rules(&font, num_glyphs, &empty_names, &gid_to_cps).unwrap();
+        assert!(!rules.is_empty());
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.review && r.note.contains("collision")),
+            "same-letter target collisions must be flagged review=true"
+        );
+        assert!(
+            rules.iter().any(|r| r.review && r.note.contains("FVS")),
+            "FVS-only inferred variants must be flagged review=true"
+        );
+    }
 }
