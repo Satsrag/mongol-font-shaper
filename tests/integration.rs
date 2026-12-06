@@ -348,6 +348,9 @@ fn init_map_and_calibration_html_generation() {
     assert!(!html.contains("confirm("));
     assert!(!html.contains("prompt("));
     assert!(!html.contains("style=\""));
+    assert!(html.contains("data:application/json;charset=utf-8,"));
+    assert!(html.contains("encodeURIComponent("));
+    assert!(!html.contains("URL.createObjectURL"));
 
     // 4. Verify 100% full-font GID accounting & strict ascending GID order.
     let audit = audit_font_gids(&bytes, 0, &parsed).unwrap();
@@ -798,4 +801,132 @@ fn calibration_server_ephemeral_port_get_and_post_save() {
         let _ = TcpStream::connect(addr);
         srv_handle.join().unwrap();
     });
+}
+
+/// Test `mongol-norm 0.5.0` contracts end-to-end:
+/// - No `ExplicitZwj` / `ExplicitZwnj` / `RedundantChachlagMvs` / `ChainPositionMismatch` in `shape_positioned`;
+/// - Direct `utn57_shaper().canonical_positioned_units` parity;
+/// - `ZWNJ` breaks (`"ᠪ\u{200C}ᠠ"`, redundant `"ᠪ\u{200C}ᠢ"`, `"ᠨ\u{200C}ᠠ\u{180C}"`) AND Z-Keep `"ᠪ\u{200C}ᠠ\u{180C}"`;
+/// - Chachlag `"ᠠᠨ\u{180E}ᠠ"` / `"ᠪᠠᠶᠢᠨ\u{180E}ᠠ"` / `"ᠠᠨ\u{180E}\u{200C}ᠠ"` vs non-MVS standalone `"ᠠ\u{180C}"`;
+/// - NNBSP (`U+202F`) suffixes `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ"` and `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ"`;
+/// - Dangling trailing `Mvs` (`"ᠠᠨ\u{180E}"`) flagged as `ChainPositionBreak` while keeping records valid for `0.5.0`.
+///
+/// 端到端测试 `mongol-norm 0.5.0` 的全部契约（`ExplicitZwj`/`ExplicitZwnj` 拦截、Z-Keep `"ᠪ‌ᠠ᠌"`、
+/// 隔音尾 `Aa:isol` 隐含 `Mvs`、NNBSP 附加成分与悬空 `Mvs` 防护）。
+#[test]
+fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
+    let shaper = FontShaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let ref_shaper = utn57_shaper();
+
+    // 1. ZWNJ, Z-Keep, ZWJ, Chachlag, standalone Aa, and NNBSP parity with `utn57_shaper()`.
+    let cases = [
+        "ᠪ\u{200C}ᠠ",         // bowed B + ZWNJ + A -> [B, Zwnj, A, A]
+        "ᠪ\u{200C}ᠠ\u{180C}", // Z-Keep: bowed B + ZWNJ + Aa -> [B, Zwnj, Aa]
+        "ᠨ\u{200C}ᠠ\u{180C}", // non-bowed N + ZWNJ + Aa -> [N, Aa] (redundant ZWNJ dropped)
+        "ᠪ\u{200C}ᠢ",         // redundant ZWNJ -> [B, I]
+        "ᠠ\u{180C}",          // standalone Aa (without MVS!) -> [Aa]
+        "ᠠᠨ\u{180E}ᠠ",        // chachlag an-a -> [A, N, Mvs, Aa]
+        "ᠪᠠᠶᠢᠨ\u{180E}ᠠ",     // chachlag bayin-a
+        "ᠠᠬ\u{180E}ᠠ",        // chachlag aq-a
+        "ᠰᠢᠨ\u{180E}ᠡ",       // chachlag sin-e
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ",   // NNBSP + un
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ",    // NNBSP + i
+        "\u{200D}ᠤᠨ",         // leading ZWJ suffix
+        "ᠪ\u{200D}",          // trailing ZWJ prefix (consonant)
+        "ᠠ\u{180B}\u{200D}",  // trailing ZWJ lone A:init -> [A, Zwj]
+        "ᠪᠨ",                 // bowed B + N (Noto nirugu.extend silent connector) -> [B, A]
+    ];
+
+    for text in cases {
+        let pos_out = shaper.shape_positioned(text).unwrap();
+        assert!(
+            pos_out.diagnostics.is_clean(),
+            "'{text}' must shape with 0 defects, got: {:?}",
+            pos_out.diagnostics
+        );
+        // Every emitted PositionedWrittenUnit slice must NEVER contain ExplicitZwj or ExplicitZwnj,
+        // and must be directly accepted by `mongol-norm 0.5.0`'s `canonical_positioned_units`!
+        assert!(
+            !pos_out
+                .value
+                .iter()
+                .any(|u| matches!(u.unit, WrittenUnit::Zwj | WrittenUnit::Zwnj)),
+            "'{text}' must never emit ExplicitZwj/ExplicitZwnj in PositionedWrittenUnit"
+        );
+        assert!(
+            ref_shaper
+                .canonical_positioned_units(&pos_out.value)
+                .is_ok(),
+            "'{text}' positioned units {:?} must satisfy mongol-norm 0.5.0 validation",
+            pos_out.value
+        );
+
+        let units_out = shaper.shape_units(text).unwrap();
+        assert!(units_out.diagnostics.is_clean());
+        let expected_units = ref_shaper.shape(text).unwrap();
+        assert_eq!(
+            units_out.value, expected_units,
+            "WrittenUnit mismatch on '{text}'"
+        );
+
+        let norm_out = shaper.normalize_text(text).unwrap();
+        assert!(
+            norm_out.diagnostics.is_clean(),
+            "normalize_text('{text}') must have 0 fallback errors, got: {:?}",
+            norm_out.diagnostics
+        );
+        assert_eq!(
+            ref_shaper.shape(&norm_out.value).unwrap(),
+            expected_units,
+            "normalized text '{}' for '{text}' must round-trip to identical WrittenUnits",
+            norm_out.value
+        );
+    }
+
+    // Explicitly pin Z-Keep output `[B, Zwnj, Aa]`!
+    assert_eq!(
+        shaper.shape_units("ᠪ\u{200C}ᠠ\u{180C}").unwrap().value,
+        vec![WrittenUnit::B, WrittenUnit::Zwnj, WrittenUnit::Aa]
+    );
+    // Explicitly pin chachlag `shape_positioned("ᠠᠨ\u{180E}ᠠ")` having NO redundant `Mvs:Control` before `Aa:Isol`!
+    let chachlag_pos = shaper.shape_positioned("ᠠᠨ\u{180E}ᠠ").unwrap().value;
+    assert_eq!(
+        chachlag_pos.last(),
+        Some(&PositionedWrittenUnit::new(
+            WrittenUnit::Aa,
+            UnitPosition::Isol
+        ))
+    );
+    assert!(
+        !chachlag_pos.iter().any(|u| u.unit == WrittenUnit::Mvs),
+        "chachlag Aa:isol must omit redundant preceding Mvs:control: {chachlag_pos:?}"
+    );
+
+    // 2. Dangling trailing MVS (`"ᠠᠨ\u{180E}"`) flags `ChainPositionBreak` and keeps positioned records valid (`normalization_error_count == 0`).
+    let dangling_mvs = shaper.normalize_text("ᠠᠨ\u{180E}").unwrap();
+    assert!(dangling_mvs.diagnostics.chain_break_count >= 1);
+    assert_eq!(dangling_mvs.diagnostics.normalization_error_count, 0);
+    let dangling_pos = shaper.shape_positioned("ᠠᠨ\u{180E}").unwrap();
+    assert!(ref_shaper
+        .canonical_positioned_units(&dangling_pos.value)
+        .is_ok());
+
+    // 3. Explicit `Zwj` / `Zwnj` tokens are rejected in `PositionalForms`, while legacy `"control": "Zwnj"` JSON profiles still load cleanly as subchain breaks.
+    assert!(mongol_font_shaper::profile::parse_positioned_unit_token("Zwnj").is_err());
+    assert!(mongol_font_shaper::profile::parse_positioned_unit_token("Zwj:control").is_err());
+    let mut legacy_zwnj_prof = FontProfile::builtin_utn57();
+    for r in &mut legacy_zwnj_prof.rules {
+        if r.glyph_names.iter().any(|n| n == "zwnj.ignored") {
+            r.kind = RuleKind::Control;
+            r.control = "Zwnj".to_owned();
+        }
+    }
+    let legacy_shaper = FontShaper::from_bytes(noto_bytes(), 0, &legacy_zwnj_prof).unwrap();
+    assert_eq!(
+        legacy_shaper
+            .shape_units("ᠪ\u{200C}ᠠ\u{180C}")
+            .unwrap()
+            .value,
+        vec![WrittenUnit::B, WrittenUnit::Zwnj, WrittenUnit::Aa]
+    );
 }

@@ -2299,7 +2299,7 @@
           "text": "ᠪ‌ᠠ",
           "glyph_index": 0,
           "cluster": 0,
-          "end_cluster": 1
+          "end_cluster": 2
         }
       ]
     },
@@ -10541,8 +10541,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "silent",
       "glyph_names": [
         "nirugu.extend"
       ],
@@ -10593,15 +10592,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Zwnj",
+      "kind": "silent",
       "glyph_names": [
         "zwnj"
       ]
     },
     {
-      "kind": "control",
-      "control": "Zwnj",
+      "kind": "silent",
       "glyph_names": [
         "zwnj.ignored"
       ],
@@ -10609,8 +10606,7 @@
         {
           "text": "ᠪ‌ᠠ",
           "glyph_index": 1,
-          "cluster": 1,
-          "end_cluster": 2
+          "cluster": 1
         }
       ]
     },

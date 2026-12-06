@@ -714,8 +714,7 @@ fn generate_unicode_rules(
                 let direct_target = match cp {
                     0x25CC => Some(ExactTarget::NonUnit(RuleKind::VisibleFvs)),
                     0x180A => Some(ExactTarget::Control(WrittenUnit::Nirugu)),
-                    0x200C => Some(ExactTarget::Control(WrittenUnit::Zwnj)),
-                    0x200D => Some(ExactTarget::NonUnit(RuleKind::Silent)),
+                    0x200C | 0x200D => Some(ExactTarget::NonUnit(RuleKind::Silent)),
                     0x180E | 0x202F => Some(ExactTarget::Control(WrittenUnit::Mvs)),
                     0x180B..=0x180D | 0x180F => {
                         let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
@@ -769,9 +768,10 @@ fn generate_unicode_rules(
         }
     }
 
-    // 2b. Canonical word & syllable probe suite.
+    // 2b. Canonical word & syllable probe suite (using `shape_detailed_raw` so raw HUD inventory
+    //     units like `A:isol`, `G:fina`, `H:medi`, `Hx:medi`, `B2`, `Dd`, `Cr` are preserved before E1-E9 expansion).
     for probe_str in build_canonical_probe_words() {
-        let Ok(tokens) = utn57_shaper().shape_detailed(&probe_str) else {
+        let Ok(tokens) = utn57_shaper().shape_detailed_raw(&probe_str) else {
             continue;
         };
         let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) else {
@@ -1234,8 +1234,8 @@ fn align_probe_tokens_and_glyphs(
         let (gid, c_start) = glyphs[g_idx];
         let ch = chars.get(c_start).copied().unwrap_or('\0');
 
-        // Zero-ink FVS / ZWJ helper glyph -> Silent.
-        if matches!(ch as u32, 0x180B..=0x180D | 0x180F | 0x200D)
+        // Zero-ink FVS / ZWNJ / ZWJ helper glyph -> Silent.
+        if matches!(ch as u32, 0x180B..=0x180D | 0x180F | 0x200C | 0x200D)
             && !glyph_has_ink(font, GlyphId::new(u32::from(gid)))
         {
             let entry = per_gid.entry(gid).or_default();
@@ -1262,7 +1262,7 @@ fn align_probe_tokens_and_glyphs(
             let (ngid, nc) = glyphs[next_g];
             let nch = chars.get(nc).copied().unwrap_or('\0');
             let is_zero_fvs = (nc == c_start
-                || matches!(nch as u32, 0x180B..=0x180D | 0x180F | 0x200D))
+                || matches!(nch as u32, 0x180B..=0x180D | 0x180F | 0x200C | 0x200D))
                 && !glyph_has_ink(font, GlyphId::new(u32::from(ngid)));
             if is_zero_fvs {
                 let entry = per_gid.entry(ngid).or_default();
@@ -1367,8 +1367,7 @@ fn infer_probe_observation(
         match tok.cp {
             '\u{180E}' | '\u{202F}' => return Some(ProbeObservation::Control(WrittenUnit::Mvs)),
             '\u{180A}' => return Some(ProbeObservation::Control(WrittenUnit::Nirugu)),
-            '\u{200C}' => return Some(ProbeObservation::Control(WrittenUnit::Zwnj)),
-            '\u{200D}' => return Some(ProbeObservation::Silent),
+            '\u{200C}' | '\u{200D}' => return Some(ProbeObservation::Silent),
             _ => {}
         }
     }
@@ -1590,14 +1589,14 @@ fn parse_known_glyph_name(
     match name {
         "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "MVS"
         | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
-        "nirugu" | "nirugu.extend" | "NIRUGU" | "uni180A.nirugu" | "U180A" | "U180A_ISOL"
-        | "U180A_INIT" | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
+        "nirugu" | "NIRUGU" | "uni180A.nirugu" | "U180A" | "U180A_ISOL" | "U180A_INIT"
+        | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
             return Some(ExactTarget::Control(WrittenUnit::Nirugu))
         }
-        "zwnj" | "zwnj.ignored" | "ZWNJ" => return Some(ExactTarget::Control(WrittenUnit::Zwnj)),
-        "zwj" | "zwj.ignored" | "nirugu.ignored" | "lvs.ignored" | "ZWJ" | "zerowidth"
-        | "masculine" | "feminine" | ".null" | "NUL" | "NULL" | "nonmarkingreturn"
-        | "fvs1.effective" | "fvs2.effective" | "fvs3.effective" | "fvs4.effective" => {
+        "nirugu.extend" | "zwnj" | "zwnj.ignored" | "ZWNJ" | "zwj" | "zwj.ignored"
+        | "nirugu.ignored" | "lvs.ignored" | "ZWJ" | "zerowidth" | "masculine" | "feminine"
+        | ".null" | "NUL" | "NULL" | "nonmarkingreturn" | "fvs1.effective" | "fvs2.effective"
+        | "fvs3.effective" | "fvs4.effective" => {
             return Some(ExactTarget::NonUnit(RuleKind::Silent))
         }
         "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "DZWJ" | "DZWNJ"
@@ -3341,7 +3340,7 @@ function buildCardElement(c) {{
   const kindOptions = [
     ['ignore', 'ignore / unmapped (不导出)'],
     ['units', 'units (四槽位字形单元)'],
-    ['control', 'control (控制符 Mvs/Nirugu/Zwnj)'],
+    ['control', 'control (控制符 Mvs/Nirugu)'],
     ['silent', 'silent (静默零宽)'],
     ['passthrough', 'passthrough (原样透传)'],
     ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
@@ -3387,13 +3386,13 @@ function buildCardElement(c) {{
   }}
   card.appendChild(slotsGrid);
 
-  // Control unit selector (`Mvs`, `Nirugu`, `Zwnj`)
+  // Control unit selector (`Mvs`, `Nirugu`)
   const ctrlRow = document.createElement('div');
   ctrlRow.className = 'm-field';
   const ctrlLbl = document.createElement('label');
   ctrlLbl.textContent = 'Control';
   const ctrlSel = document.createElement('select');
-  for (const cu of ['Mvs', 'Nirugu', 'Zwnj']) {{
+  for (const cu of ['Mvs', 'Nirugu']) {{
     const opt = document.createElement('option');
     opt.value = cu;
     opt.textContent = cu;
@@ -3742,22 +3741,20 @@ async function safeDownloadExportJson() {{
     }}
   }}
 
-  // WebView-safe download: target="_blank" + rel="noopener" inside hidden container + delayed revoke
-  // ensures embedded WebViews NEVER navigate the active calibration page away to `blob:`!
-  const blob = new Blob([built.jsonText], {{ type: 'application/octet-stream' }});
-  const url = URL.createObjectURL(blob);
+  // macOS WKWebView `file://` safe download: `blob:` object URLs produce `blob:null/...`
+  // which WebKit's out-of-process downloader writes as a 0-byte file! Embedding the UTF-8 payload
+  // directly inside a `data:application/json;charset=utf-8,` URI writes full bytes even on `file://`.
+  const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(built.jsonText);
   const a = document.createElement('a');
-  a.href = url;
+  a.href = dataUri;
   a.download = fileName;
-  a.target = '_blank';
   a.rel = 'noopener';
   downloadSandbox.replaceChildren(a);
   a.click();
   setTimeout(() => {{
-    URL.revokeObjectURL(url);
     if (a.parentNode === downloadSandbox) downloadSandbox.replaceChildren();
-  }}, 60000);
-  showBanner(modalStatusMsg, '⬇️ 已触发浏览器下载 ' + fileName + '（若内嵌浏览器拦截下载，请点击左侧「📋 一键复制完整 JSON」）。', 'info', 0);
+  }}, 1000);
+  showBanner(modalStatusMsg, '⬇️ 已通过内联 UTF-8 Data URI 触发下载 ' + fileName + '（若内嵌视图限制下载，请点击左侧「📋 一键复制完整 JSON」）。', 'info', 0);
 }}
 
 async function handleExplicitSave() {{
@@ -4684,12 +4681,18 @@ mod tests {
             "U180A_FINA",
             "U180A_FINA_EX",
             "nirugu",
-            "nirugu.extend",
         ] {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, gname, &vocab, &hud_inv),
                 Some(ExactTarget::Control(WrittenUnit::Nirugu)),
                 "{gname} must resolve to ExactTarget::Control(Nirugu)"
+            );
+        }
+        for silent_gname in ["zwnj", "zwnj.ignored", "ZWNJ", "zwj", "nirugu.extend"] {
+            assert_eq!(
+                parse_known_glyph_name(&font, 1, silent_gname, &vocab, &hud_inv),
+                Some(ExactTarget::NonUnit(RuleKind::Silent)),
+                "{silent_gname} must resolve to Silent in mongol-norm 0.5.0"
             );
         }
     }

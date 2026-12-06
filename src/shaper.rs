@@ -220,12 +220,12 @@ impl FontShaper {
             if let Segment::MongolianRun {
                 start_cluster,
                 units,
+                zwnj_segments,
                 ..
             } = seg
             {
-                match normalize_positioned_run(shaper, &units) {
-                    Ok(canonical_str) => {
-                        let canonical = shaper.shape(&canonical_str)?;
+                match canonical_units_for_run(shaper, &units, &zwnj_segments) {
+                    Ok(canonical) => {
                         out_units.extend(canonical);
                     }
                     Err(err) => {
@@ -236,7 +236,8 @@ impl FontShaper {
                             },
                             true,
                         );
-                        out_units.extend(units.iter().map(|u| u.unit));
+                        let plain: Vec<WrittenUnit> = units.iter().map(|u| u.unit).collect();
+                        out_units.extend(shaper.canonical_units(&plain));
                     }
                 }
             }
@@ -261,11 +262,12 @@ impl FontShaper {
                 Segment::MongolianRun {
                     start_cluster,
                     units,
+                    zwnj_segments,
                     ..
                 } => {
                     let word_units: Vec<WrittenUnit> =
-                        match normalize_positioned_run(shaper, &units) {
-                            Ok(canonical_str) => shaper.shape(&canonical_str)?,
+                        match canonical_units_for_run(shaper, &units, &zwnj_segments) {
+                            Ok(canonical) => canonical,
                             Err(err) => {
                                 plan.diagnostics.push(
                                     DiagnosticIssue::NormalizationFallback {
@@ -274,7 +276,9 @@ impl FontShaper {
                                     },
                                     true,
                                 );
-                                units.iter().map(|u| u.unit).collect()
+                                let plain: Vec<WrittenUnit> =
+                                    units.iter().map(|u| u.unit).collect();
+                                shaper.canonical_units(&plain)
                             }
                         };
                     for (i, u) in word_units.iter().enumerate() {
@@ -323,7 +327,8 @@ impl FontShaper {
                     start_cluster,
                     raw_slice,
                     units,
-                } => match normalize_positioned_run(shaper, &units) {
+                    zwnj_segments,
+                } => match normalize_positioned_run(shaper, &units, &zwnj_segments) {
                     Ok(canonical) => out.push_str(&canonical),
                     Err(err) => {
                         plan.diagnostics.push(
@@ -652,6 +657,7 @@ enum Segment {
         start_cluster: usize,
         raw_slice: String,
         units: Vec<PositionedWrittenUnit>,
+        zwnj_segments: Vec<Vec<PositionedWrittenUnit>>,
     },
 }
 
@@ -672,12 +678,15 @@ fn push_passthrough(segments: &mut Vec<Segment>, text: &str) {
     }
 }
 
-/// Finalize one continuous Mongolian run using the 4-slot positional model (`isol`, `init`, `medi`, `fina`):
-/// 1. Merge consecutive `Mvs` controls;
+/// Finalize one continuous Mongolian run using the 4-slot positional model (`isol`, `init`, `medi`, `fina`)
+/// and `mongol-norm 0.5.0`'s strict positioned-record contracts:
+/// 1. Merge consecutive `Mvs` / `Zwnj` controls and drop redundant `Zwnj` directly adjacent to `Mvs`;
 /// 2. Partition into connected letter-glyph subchains (split by `Mvs` / `Zwnj`; joined across `Nirugu` and explicit `ZWJ`),
 ///    selecting each glyph's exact `(connects_left, connects_right)` slot (`isol` / `init` / `medi` / `fina`);
-/// 3. Validate subchain boundary and interior positions for `ChainPositionBreak` diagnostics while emitting
-///    100% visually lossless `PositionedWrittenUnit` records for `mongol-norm`.
+/// 3. Validate subchain boundary and interior positions for `ChainPositionBreak` diagnostics;
+/// 4. Normalize chachlag `Aa:isol` (dropping redundant preceding `Mvs:control`, or remapping non-MVS isolated `Aa`
+///    to `Aa:fina` so `0.5.0` never invents a phantom `Mvs`), guard dangling `Mvs:control` tokens, and keep
+///    `Zwnj` purely as a subchain/segment break (`ExplicitZwnj`-free).
 fn finalize_run(
     chars: &[char],
     run: ActiveRun,
@@ -687,27 +696,72 @@ fn finalize_run(
 ) {
     let mut filtered: Vec<RunItem> = Vec::with_capacity(run.items.len());
     for item in run.items {
-        if let RunItem::Control {
-            unit: ctrl @ (WrittenUnit::Mvs | WrittenUnit::Zwnj),
-            ..
-        } = item
-        {
-            if matches!(
-                filtered.last(),
-                Some(RunItem::Control { unit: prev, .. }) if *prev == ctrl
-            ) {
-                continue;
+        match item {
+            RunItem::Control {
+                unit: WrittenUnit::Mvs,
+                cluster,
+            } => {
+                // `Mvs` already breaks cursive joining, so any preceding `Zwnj` is redundant;
+                // consecutive `Mvs` controls merge into one.
+                while matches!(
+                    filtered.last(),
+                    Some(RunItem::Control {
+                        unit: WrittenUnit::Zwnj,
+                        ..
+                    })
+                ) {
+                    filtered.pop();
+                }
+                if matches!(
+                    filtered.last(),
+                    Some(RunItem::Control {
+                        unit: WrittenUnit::Mvs,
+                        ..
+                    })
+                ) {
+                    continue;
+                }
+                filtered.push(RunItem::Control {
+                    cluster,
+                    unit: WrittenUnit::Mvs,
+                });
             }
+            RunItem::Control {
+                unit: WrittenUnit::Zwnj,
+                cluster,
+            } => {
+                // Drop consecutive `Zwnj` and any `Zwnj` immediately after `Mvs`.
+                if matches!(
+                    filtered.last(),
+                    Some(RunItem::Control {
+                        unit: WrittenUnit::Mvs | WrittenUnit::Zwnj,
+                        ..
+                    })
+                ) {
+                    continue;
+                }
+                filtered.push(RunItem::Control {
+                    cluster,
+                    unit: WrittenUnit::Zwnj,
+                });
+            }
+            other => filtered.push(other),
         }
-        filtered.push(item);
     }
 
-    let mut units: Vec<PositionedWrittenUnit> = Vec::new();
+    let mut raw_segments: Vec<Vec<(usize, PositionedWrittenUnit)>> = vec![Vec::new()];
     let mut idx = 0usize;
 
     while idx < filtered.len() {
-        if let RunItem::Control { unit, .. } = filtered[idx] {
-            units.push(PositionedWrittenUnit::new(unit, UnitPosition::Control));
+        if let RunItem::Control { cluster, unit } = filtered[idx] {
+            if unit == WrittenUnit::Zwnj {
+                raw_segments.push(Vec::new());
+            } else {
+                raw_segments.last_mut().unwrap().push((
+                    cluster,
+                    PositionedWrittenUnit::new(unit, UnitPosition::Control),
+                ));
+            }
             idx += 1;
             continue;
         }
@@ -758,6 +812,15 @@ fn finalize_run(
                     }
                 ));
 
+        let preceded_by_mvs = sub_start > 0
+            && matches!(
+                filtered[sub_start - 1],
+                RunItem::Control {
+                    unit: WrittenUnit::Mvs,
+                    ..
+                }
+            );
+
         let mut selected_slices: Vec<(usize, &[PositionedWrittenUnit])> = Vec::with_capacity(m);
         for (k, item) in sub.iter().enumerate() {
             let RunItem::LetterGlyph {
@@ -779,7 +842,6 @@ fn finalize_run(
                 (true, false) => fina,
             };
             selected_slices.push((*cluster, slot_slice));
-            units.extend_from_slice(slot_slice);
         }
 
         // Check left subchain boundary (`k == 0` when `!joined_left`).
@@ -880,6 +942,99 @@ fn finalize_run(
                 }
             }
         }
+
+        // Append `selected_slices` to `cur_seg`, enforcing `mongol-norm 0.5.0`'s `Aa:isol` contract:
+        // - `Aa:isol` after `Mvs` owns its implicit leading `Mvs` -> pop explicit preceding `Mvs:control`;
+        // - `Aa:isol` NOT preceded by `Mvs` (e.g. standalone `"ᠠ᠌"` or post-ZWNJ `"ᠪ‌ᠠ᠌"`) -> emit `Aa:fina`
+        //   so `mongol-norm 0.5.0` does not synthesize a phantom `Mvs`.
+        let cur_seg = raw_segments.last_mut().unwrap();
+        for (k, &(cluster, slot_slice)) in selected_slices.iter().enumerate() {
+            for (u_idx, &u) in slot_slice.iter().enumerate() {
+                if k == 0
+                    && u_idx == 0
+                    && u.unit == WrittenUnit::Aa
+                    && u.position == UnitPosition::Isol
+                {
+                    if preceded_by_mvs {
+                        if cur_seg
+                            .last()
+                            .is_some_and(|(_, prev)| prev.unit == WrittenUnit::Mvs)
+                        {
+                            cur_seg.pop();
+                        }
+                        cur_seg.push((cluster, u));
+                    } else {
+                        cur_seg.push((
+                            cluster,
+                            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
+                        ));
+                    }
+                } else {
+                    cur_seg.push((cluster, u));
+                }
+            }
+        }
+    }
+
+    // Sanitize each ZWNJ-delimited segment so any dangling `Mvs:control` (trailing `Mvs` with no
+    // suffix after it, `Mvs` before `Control`, or `Mvs` before a defective wrong-font `Medi`/`Fina`)
+    // never triggers `RedundantChachlagMvs` or `ChainPositionMismatch` in `mongol-norm 0.5.0`.
+    let mut zwnj_segments: Vec<Vec<PositionedWrittenUnit>> = Vec::with_capacity(raw_segments.len());
+    let mut units: Vec<PositionedWrittenUnit> = Vec::new();
+
+    for raw_seg in raw_segments {
+        let mut clean_seg: Vec<PositionedWrittenUnit> = Vec::with_capacity(raw_seg.len());
+        for i in 0..raw_seg.len() {
+            let (cluster, rec) = raw_seg[i];
+            if rec.unit == WrittenUnit::Mvs {
+                match raw_seg.get(i + 1).map(|&(_, nxt)| nxt) {
+                    Some(PositionedWrittenUnit {
+                        unit: WrittenUnit::Aa,
+                        position: UnitPosition::Isol,
+                    }) => {
+                        // Implicitly carried by `Aa:isol` in `0.5.0`.
+                        continue;
+                    }
+                    Some(PositionedWrittenUnit {
+                        position: UnitPosition::Init | UnitPosition::Isol,
+                        ..
+                    }) => {
+                        clean_seg.push(rec);
+                    }
+                    Some(PositionedWrittenUnit {
+                        position: UnitPosition::Medi | UnitPosition::Fina,
+                        ..
+                    }) => {
+                        // `broken_left` already emitted `ChainPositionBreak` on the following letter;
+                        // omit the dangling `Mvs:control` so `clean_seg` stays valid for `0.5.0`.
+                        continue;
+                    }
+                    None
+                    | Some(PositionedWrittenUnit {
+                        position: UnitPosition::Control,
+                        ..
+                    }) => {
+                        diagnostics.push(
+                            DiagnosticIssue::ChainPositionBreak {
+                                cluster,
+                                detail: if keep_detail {
+                                    "dangling Mvs control without following initial/isolated suffix"
+                                        .to_owned()
+                                } else {
+                                    String::new()
+                                },
+                            },
+                            keep_detail,
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                clean_seg.push(rec);
+            }
+        }
+        units.extend_from_slice(&clean_seg);
+        zwnj_segments.push(clean_seg);
     }
 
     diagnostics.shaped_unit_count += units.len();
@@ -891,27 +1046,59 @@ fn finalize_run(
             start_cluster: run.start_cluster,
             raw_slice: run.raw_slice,
             units,
+            zwnj_segments,
         });
     }
 }
 
-/// Normalize a positioned written-unit run through `mongol-norm::Shaper::normalize_positioned_written_units`,
-/// keeping a plain `normalize_written_units` fallback solely as a defensive safety net.
+/// Convert a Mongolian run into canonical `WrittenUnit`s via `mongol-norm 0.5.0`'s
+/// `Shaper::canonical_positioned_units`, preserving explicit `Zwnj` breaks (including Z-Keep
+/// `"ᠪ\u{200C}ᠠ\u{180C}"`) when `zwnj_segments.len() > 1`.
+fn canonical_units_for_run(
+    shaper: &Shaper,
+    units: &[PositionedWrittenUnit],
+    zwnj_segments: &[Vec<PositionedWrittenUnit>],
+) -> Result<Vec<WrittenUnit>, mongol_norm::Error> {
+    if units.is_empty() {
+        return Ok(Vec::new());
+    }
+    if zwnj_segments.len() <= 1 {
+        return shaper.canonical_positioned_units(units);
+    }
+    let mut combined: Vec<WrittenUnit> = Vec::with_capacity(units.len() + zwnj_segments.len());
+    for (idx, seg) in zwnj_segments.iter().enumerate() {
+        if idx > 0 {
+            combined.push(WrittenUnit::Zwnj);
+        }
+        if !seg.is_empty() {
+            combined.extend(shaper.canonical_positioned_units(seg)?);
+        }
+    }
+    Ok(shaper.canonical_units(&combined))
+}
+
+/// Normalize a positioned written-unit run through `mongol-norm 0.5.0`'s
+/// `Shaper::normalize_positioned_written_units` (or `normalize_written_units` across explicit
+/// `Zwnj` breaks when `zwnj_segments.len() > 1`), keeping a plain `normalize_written_units`
+/// fallback solely as a defensive safety net.
 fn normalize_positioned_run(
     shaper: &Shaper,
     units: &[PositionedWrittenUnit],
+    zwnj_segments: &[Vec<PositionedWrittenUnit>],
 ) -> Result<String, mongol_norm::Error> {
     if units.is_empty() {
         return Ok(String::new());
     }
-    match shaper.normalize_positioned_written_units(units) {
+    let primary = if zwnj_segments.len() <= 1 {
+        shaper.normalize_positioned_written_units(units)
+    } else {
+        canonical_units_for_run(shaper, units, zwnj_segments)
+            .and_then(|combined| shaper.normalize_written_units(&combined))
+    };
+    match primary {
         Ok(s) => Ok(s),
         Err(_) => {
-            let plain: Vec<WrittenUnit> = units
-                .iter()
-                .filter(|u| u.unit != WrittenUnit::Zwnj)
-                .map(|u| u.unit)
-                .collect();
+            let plain: Vec<WrittenUnit> = units.iter().map(|u| u.unit).collect();
             shaper.normalize_written_units(&plain)
         }
     }

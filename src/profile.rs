@@ -353,8 +353,8 @@ pub enum CompiledGlyph {
     },
 }
 
-/// Parse a compact positioned unit token (`"B:init"`, `"Aa:isol"`, `"Mvs"`, `"Nirugu"`, `"Zwnj"`).
-/// 解析单个紧凑格式的带位置字形单元标记（如 `"B:init"`、`"Aa:isol"`、`"Mvs"`、`"Nirugu"`、`"Zwnj"`）。
+/// Parse a compact positioned unit token (`"B:init"`, `"Aa:isol"`, `"Mvs"`, `"Nirugu"`).
+/// 解析单个紧凑格式的带位置字形单元标记（如 `"B:init"`、`"Aa:isol"`、`"Mvs"`、`"Nirugu"`）。
 pub fn parse_positioned_unit_token(token: &str) -> Result<PositionedWrittenUnit, Error> {
     let trimmed = token.trim();
     if trimmed.is_empty() {
@@ -365,12 +365,26 @@ pub fn parse_positioned_unit_token(token: &str) -> Result<PositionedWrittenUnit,
     }
     if let Some((unit_str, pos_str)) = trimmed.split_once(':') {
         let unit = parse_unit_name(unit_str, trimmed)?;
+        if matches!(unit, WrittenUnit::Zwj | WrittenUnit::Zwnj) {
+            return Err(Error::InvalidUnitToken {
+                token: trimmed.to_owned(),
+                reason: "explicit Zwj/Zwnj are forbidden in positioned units (mongol-norm 0.5.0) / 0.5.0 带位置单元禁止显式 Zwj/Zwnj".to_owned(),
+            });
+        }
         let position = match pos_str {
             "isol" => UnitPosition::Isol,
             "init" => UnitPosition::Init,
             "medi" => UnitPosition::Medi,
             "fina" => UnitPosition::Fina,
-            "control" => UnitPosition::Control,
+            "control" => {
+                if !matches!(unit, WrittenUnit::Mvs | WrittenUnit::Nirugu) {
+                    return Err(Error::InvalidUnitToken {
+                        token: trimmed.to_owned(),
+                        reason: "position ':control' is only valid for Mvs and Nirugu / ':control' 仅适用于 Mvs 与 Nirugu".to_owned(),
+                    });
+                }
+                UnitPosition::Control
+            }
             _ => {
                 return Err(Error::InvalidUnitToken {
                     token: trimmed.to_owned(),
@@ -384,9 +398,13 @@ pub fn parse_positioned_unit_token(token: &str) -> Result<PositionedWrittenUnit,
     } else {
         let unit = parse_unit_name(trimmed, trimmed)?;
         match unit {
-            WrittenUnit::Mvs | WrittenUnit::Nirugu | WrittenUnit::Zwnj | WrittenUnit::Zwj => {
+            WrittenUnit::Mvs | WrittenUnit::Nirugu => {
                 Ok(PositionedWrittenUnit::new(unit, UnitPosition::Control))
             }
+            WrittenUnit::Zwj | WrittenUnit::Zwnj => Err(Error::InvalidUnitToken {
+                token: trimmed.to_owned(),
+                reason: "explicit Zwj/Zwnj are forbidden in positioned units (use kind=\"silent\") / 0.5.0 禁止显式 Zwj/Zwnj，请使用 silent 规则".to_owned(),
+            }),
             _ => Err(Error::InvalidUnitToken {
                 token: trimmed.to_owned(),
                 reason: "letter unit requires explicit ':isol', ':init', ':medi', or ':fina' / 字母单元必须显式指定位置后缀".to_owned(),
@@ -472,11 +490,16 @@ pub fn parse_letter_slot_units(
         ),
     })?;
     for u in &list {
-        if u.position == UnitPosition::Control {
+        if u.position == UnitPosition::Control
+            || matches!(
+                u.unit,
+                WrittenUnit::Mvs | WrittenUnit::Nirugu | WrittenUnit::Zwj | WrittenUnit::Zwnj
+            )
+        {
             return Err(Error::InvalidUnitToken {
                 token: spec.to_owned(),
                 reason: format!(
-                    "control unit '{}' belongs in RuleKind::Control, not letter slot '{slot_name}' / 控制单元 '{}' 请使用 kind=\"control\" 规则",
+                    "control unit '{}' is not allowed in letter slot '{slot_name}' / 控制单元 '{}' 不能放入字母槽位",
                     u.unit.as_str(),
                     u.unit.as_str()
                 ),
@@ -486,8 +509,9 @@ pub fn parse_letter_slot_units(
     Ok(list.into_boxed_slice())
 }
 
-/// Parse a structural control unit name (`"Mvs"`, `"Nirugu"`, or `"Zwnj"`).
-/// 解析结构控制符单元名（`"Mvs"`、`"Nirugu"` 或 `"Zwnj"`）。
+/// Parse a structural control unit name (`"Mvs"` or `"Nirugu"`, plus legacy `"Zwnj"` accepted as a
+/// subchain-break compatibility alias for pre-0.5.0 draft profiles).
+/// 解析结构控制符单元名（标准 `"Mvs"` 或 `"Nirugu"`，同时兼容旧版草稿中的 `"Zwnj"` 断连规则）。
 pub fn parse_control_unit_token(spec: &str) -> Result<WrittenUnit, Error> {
     let trimmed = spec.trim();
     let unit = parse_unit_name(trimmed, spec)?;
@@ -496,7 +520,7 @@ pub fn parse_control_unit_token(spec: &str) -> Result<WrittenUnit, Error> {
         other => Err(Error::InvalidUnitToken {
             token: spec.to_owned(),
             reason: format!(
-                "RuleKind::Control expects Mvs, Nirugu, or Zwnj, got '{}' / Control 规则仅允许 Mvs、Nirugu 或 Zwnj",
+                "RuleKind::Control expects Mvs or Nirugu, got '{}' / Control 规则仅允许 Mvs 或 Nirugu",
                 other.as_str()
             ),
         }),
