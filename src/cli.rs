@@ -9,6 +9,7 @@ use serde::Serialize;
 use crate::error::{format_positioned_unit, Diagnostics, Error};
 use crate::init_map::{
     audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
+    CalibrationServer,
 };
 use crate::pool::FontPool;
 use crate::profile::{CompiledGlyph, FontProfile};
@@ -82,7 +83,7 @@ mongol-font-shaper init-map — Pre-generate a human-editable family FontProfile
 mongol-font-shaper init-map — 预生成可人工修改的家族级 FontProfile 映射配置
 
 USAGE / 用法:
-  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--html <CALIB.html>]
+  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--html <CALIB.html>] [--serve] [--port <PORT>]
 
 OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (or pass as first positional arg) / 字体路径
@@ -91,6 +92,10 @@ OPTIONS / 选项:
   -o, --output <FILE>      Output path for *.profile.json / 生成的 JSON 配置文件保存路径
       --html <FILE>        Optional local HTML/SVG visual calibration page path (do NOT commit to git!)
                            可选：生成本地离线 HTML/SVG 竖排字形人工标定网页（含轮廓预览，切勿提交公开仓库！）
+      --serve              Start local 127.0.0.1 HTTP calibration server (⌘S writes directly to disk!)
+                           启动本地 127.0.0.1 标定直写服务（浏览器内按 ⌘S 直接写入磁盘 JSON 文件！）
+      --port <PORT>        Local port on 127.0.0.1 for --serve (default: 7878, 0 = ephemeral)
+                           本地直写服务监听端口（默认 7878，设为 0 则自动分配空闲端口，隐含开启 --serve）
   -h, --help               Show help for 'init-map' / 显示本命令帮助
 ";
 
@@ -515,6 +520,8 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let mut profile_id: Option<String> = None;
     let mut output_json: Option<String> = None;
     let mut html_out: Option<String> = None;
+    let mut serve_mode = false;
+    let mut serve_port: u16 = 7878;
 
     let mut i = 0;
     while i < args.len() {
@@ -545,6 +552,16 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
                 i += 1;
                 html_out = Some(next_arg(args, i, "--html")?);
             }
+            "--serve" => {
+                serve_mode = true;
+            }
+            "--port" => {
+                i += 1;
+                serve_port = next_arg(args, i, "--port")?
+                    .parse()
+                    .map_err(|_| "invalid --port (expected 0..65535) / 无效的端口号".to_owned())?;
+                serve_mode = true;
+            }
             arg if arg.starts_with('-') => {
                 return Err(format!("unknown option '{arg}' / 未知选项 '{arg}'"));
             }
@@ -570,8 +587,20 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let font_bytes = std::fs::read(&font_path).map_err(|e| {
         format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
     })?;
-    let profile = generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
-        .map_err(|e| e.to_string())?;
+
+    // In `--serve` mode, if `<output_json>` already exists and is a valid FontProfile, resume from it
+    // instead of overwriting previously saved calibration work!
+    let profile = if serve_mode && Path::new(&output_json).is_file() {
+        match FontProfile::from_path(&output_json) {
+            Ok(existing) => existing,
+            Err(_) => generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
+                .map_err(|e| e.to_string())?,
+        }
+    } else {
+        generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
+            .map_err(|e| e.to_string())?
+    };
+
     let json_text = profile.to_json_pretty().map_err(|e| e.to_string())?;
 
     if let Some(parent) = Path::new(&output_json).parent() {
@@ -631,6 +660,27 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
             "Calibration HTML studio written to (DO NOT COMMIT TO GIT) / 本地可视化标定页已写入（切勿提交至 Git）: {html_path}"
         )
         .map_err(|e| e.to_string())?;
+    }
+
+    if serve_mode {
+        let mut server = CalibrationServer::bind(
+            serve_port,
+            font_bytes,
+            face_index,
+            profile,
+            std::path::PathBuf::from(&output_json),
+            html_out.as_ref().map(std::path::PathBuf::from),
+        )
+        .map_err(|e| e.to_string())?;
+        let addr = server.local_addr();
+        writeln!(
+            stdout,
+            "Calibration server listening at http://{addr}/ (press ⌘S in browser to save directly to {output_json}; Ctrl+C to stop)\n\
+             本地标定直写服务已启动：http://{addr}/（在网页中按 ⌘S 即可直接写入 {output_json}；按 Ctrl+C 停止）"
+        )
+        .map_err(|e| e.to_string())?;
+        stdout.flush().map_err(|e| e.to_string())?;
+        server.serve_until(None).map_err(|e| e.to_string())?;
     }
 
     Ok(())

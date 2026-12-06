@@ -5,6 +5,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::{Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harfrust::{
     shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Language, Script, ShapeOptions,
@@ -21,9 +26,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{format_positioned_unit, Error};
 use crate::profile::{
-    extract_font_identity_name, format_positioned_unit_list, glyph_has_ink,
-    parse_positioned_unit_list, EncodingClass, FontProfile, GlyphRuleSpec, PositionalForms,
-    RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
+    compile_profile_for_font, extract_font_identity_name, format_positioned_unit_list,
+    glyph_has_ink, parse_positioned_unit_list, EncodingClass, FontProfile, GlyphRuleSpec,
+    PositionalForms, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
 };
 use crate::shaper::utn57_shaper;
 
@@ -1585,7 +1590,8 @@ fn parse_known_glyph_name(
     match name {
         "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "MVS"
         | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
-        "nirugu" | "nirugu.extend" | "NIRUGU" | "uni180A.nirugu" => {
+        "nirugu" | "nirugu.extend" | "NIRUGU" | "uni180A.nirugu" | "U180A" | "U180A_ISOL"
+        | "U180A_INIT" | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
             return Some(ExactTarget::Control(WrittenUnit::Nirugu))
         }
         "zwnj" | "zwnj.ignored" | "ZWNJ" => return Some(ExactTarget::Control(WrittenUnit::Zwnj)),
@@ -1734,8 +1740,12 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}",         // ger-iyer
             "\u{182D}\u{1820}\u{1837}\u{202F}\u{182F}\u{1824}\u{182D}\u{180E}\u{1820}", // gar-lug-a
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{182F}\u{1826}\u{182D}\u{180E}\u{1821}", // ger-lueg-e
-            "\u{1830}\u{180A}\u{1820}",                                                 // nirugu
-            "\u{182A}\u{200C}\u{1820}",                                                 // zwnj
+            "\u{180A}",                 // nirugu isol
+            "\u{180A}\u{1820}",         // nirugu init
+            "\u{1830}\u{180A}\u{1820}", // nirugu medi
+            "\u{1830}\u{180A}",         // nirugu fina
+            "\u{1830}\u{180A}\u{180B}", // nirugu fina_ex
+            "\u{182A}\u{200C}\u{1820}", // zwnj
         ]
         .into_iter()
         .map(str::to_owned),
@@ -2263,6 +2273,16 @@ pub fn render_calibration_html(
     face_index: u32,
     profile: &FontProfile,
 ) -> Result<String, Error> {
+    render_calibration_html_with_options(font_bytes, face_index, profile, None, None)
+}
+
+fn render_calibration_html_with_options(
+    font_bytes: &[u8],
+    face_index: u32,
+    profile: &FontProfile,
+    save_token: Option<&str>,
+    csp_nonce: Option<&str>,
+) -> Result<String, Error> {
     let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
         Error::InvalidFont(
             "failed to parse font for HTML calibration / 无法解析字体以生成标定页".to_owned(),
@@ -2361,18 +2381,31 @@ pub fn render_calibration_html(
     let escaped_font_name = html_escape(&audit.font_name);
     let escaped_profile_id = html_escape(&profile.id);
     let total_gids = audit.num_glyphs;
+    let save_token_meta = match save_token {
+        Some(tok) => format!(
+            "\n<meta name=\"m-save-token\" content=\"{}\">",
+            html_escape(tok)
+        ),
+        None => String::new(),
+    };
+    let nonce_attr = match csp_nonce {
+        Some(n) => format!(" nonce=\"{}\"", html_escape(n)),
+        None => String::new(),
+    };
 
-    // TODO(security): Standalone offline local calibration HTML (`file://`) requires an inline `<script>`
-    // so it runs zero-dependency without a local web server. All untrusted font strings are script-safe
-    // JSON-escaped (`<\/`) and rendered strictly via DOM `textContent` / `createElementNS` (zero `innerHTML`).
+    // TODO(security): Standalone offline local calibration HTML (`file://`) embeds an inline `<script>`
+    // so it operates with zero network dependencies; when served over `http://127.0.0.1` via `--serve`,
+    // `csp_nonce` locks both `<style>` and `<script>` via strict `Content-Security-Policy` nonces.
+    // All untrusted font strings are script-safe JSON-escaped (`<\/`) and rendered strictly via DOM
+    // `textContent` / `createElementNS` (zero `innerHTML`, zero `alert()`/`confirm()`/`prompt()`).
     Ok(format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1">{save_token_meta}
 <title>Mongol Font Profile Calibration / 蒙古文字体全字形标定台 — {escaped_profile_id}</title>
-<style>
+<style{nonce_attr}>
   :root {{
     --m-bg: #0f172a;
     --m-panel: #1e293b;
@@ -2408,20 +2441,32 @@ pub fn render_calibration_html(
     }}
   }}
   * {{ box-sizing: border-box; }}
+  .m-hidden {{ display: none !important; }}
   body {{
     margin: 0;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     background: var(--m-bg);
     color: var(--m-text);
-    padding: 16px 20px 32px;
+    padding: 14px 20px 36px;
     line-height: 1.45;
   }}
   header {{
     background: var(--m-panel);
     border: 1px solid var(--m-border);
     border-radius: 10px;
-    padding: 16px 18px;
+    padding: 14px 18px;
+    margin-bottom: 10px;
+  }}
+  .m-sticky-bar {{
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--m-panel);
+    border: 1px solid var(--m-border);
+    border-radius: 10px;
+    padding: 10px 14px;
     margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(2, 6, 23, 0.28);
   }}
   .m-title-row {{
     display: flex;
@@ -2442,8 +2487,8 @@ pub fn render_calibration_html(
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    margin-top: 12px;
-    padding: 10px 12px;
+    margin-top: 10px;
+    padding: 9px 12px;
     background: var(--m-input);
     border: 1px solid var(--m-border);
     border-radius: 8px;
@@ -2467,12 +2512,43 @@ pub fn render_calibration_html(
   .m-pill-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
   .m-pill-unmapped {{ border-color: var(--m-danger); color: var(--m-danger); font-weight: 600; }}
   .m-pill-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
+  .m-save-row {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--m-border);
+  }}
+  .m-save-actions {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }}
+  .m-save-pill {{
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--m-border);
+    background: var(--m-input);
+    color: var(--m-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-save-pill.is-dirty {{
+    border-color: var(--m-ok);
+    color: var(--m-ok);
+    font-weight: 600;
+  }}
   .m-toolbar {{
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
-    margin-top: 12px;
   }}
   button, select, input[type="search"] {{
     background: var(--m-input);
@@ -2483,22 +2559,104 @@ pub fn render_calibration_html(
     font-size: 12.5px;
     cursor: pointer;
   }}
-  input[type="search"] {{ cursor: text; min-width: 240px; flex: 1; }}
+  input[type="search"] {{ cursor: text; min-width: 220px; flex: 1; }}
   button.m-primary {{
     background: var(--m-accent);
     color: #ffffff;
     font-weight: 600;
     border-color: transparent;
   }}
+  button.m-save-cta {{
+    background: var(--m-ok);
+    color: #ffffff;
+    font-weight: 650;
+    border-color: transparent;
+    padding: 6px 14px;
+  }}
+  button.m-danger-btn {{
+    border-color: var(--m-danger);
+    color: var(--m-danger);
+  }}
+  .m-confirm-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--m-warn);
+    background: var(--m-input);
+    color: var(--m-warn);
+    font-size: 12.5px;
+  }}
   .m-status-msg {{
-    display: none;
-    margin-top: 10px;
+    margin-top: 8px;
     padding: 8px 12px;
     border-radius: 6px;
     font-size: 12.5px;
-    border: 1px solid var(--m-danger);
-    color: var(--m-danger);
+    border: 1px solid var(--m-border);
     background: var(--m-input);
+  }}
+  .m-status-msg.is-error {{ border-color: var(--m-danger); color: var(--m-danger); }}
+  .m-status-msg.is-ok {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-status-msg.is-info {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-modal-backdrop {{
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(2, 6, 23, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }}
+  .m-modal-panel {{
+    background: var(--m-panel);
+    border: 1px solid var(--m-border);
+    border-radius: 10px;
+    width: 100%;
+    max-width: 860px;
+    max-height: 92%;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+  }}
+  .m-modal-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--m-border);
+    padding-bottom: 10px;
+  }}
+  .m-modal-head h2 {{ margin: 0; font-size: 15.5px; font-weight: 650; }}
+  .m-io-sec {{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    background: var(--m-input);
+  }}
+  .m-io-title {{ font-size: 13px; font-weight: 600; }}
+  .m-io-hint {{ font-size: 11.5px; color: var(--m-muted); }}
+  .m-io-btns {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+  .m-json-area {{
+    width: 100%;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    background: var(--m-card);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    padding: 8px;
+    resize: vertical;
   }}
   .m-pager {{
     display: flex;
@@ -2642,6 +2800,11 @@ pub fn render_calibration_html(
     color: var(--m-muted);
     margin-top: 2px;
   }}
+  .m-chk-left {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }}
 </style>
 </head>
 <body class="vertical">
@@ -2652,6 +2815,17 @@ pub fn render_calibration_html(
   </div>
   <div class="m-warn-banner">⚠️ Local Calibration Only (Copyright Notice): This HTML embeds local font outline previews — do NOT commit to public Git (export pure JSON profile instead). / 仅供本地标定核对（版权提示）：此 HTML 含有本地字体矢量轮廓预览，请勿提交到公开 Git 仓库（导出纯 JSON 配置文件即可安全提交）。</div>
   <div class="m-ledger" id="ledgerBar"></div>
+</header>
+
+<div class="m-sticky-bar">
+  <div class="m-save-row">
+    <div class="m-save-actions">
+      <button type="button" class="m-save-cta" id="saveBtn">💾 Save / 保存 (⌘S)</button>
+      <button type="button" class="m-primary" id="exportBtn">📄 导出 / 复制 JSON</button>
+      <button type="button" class="m-danger-btn" id="resetDraftBtn">🗑️ 重置草稿</button>
+    </div>
+    <span class="m-save-pill" id="saveStatePill">💾 本地进度：未修改</span>
+  </div>
   <div class="m-toolbar">
     <button type="button" id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
     <select id="filterMode" aria-label="Filter GIDs">
@@ -2673,10 +2847,45 @@ pub fn render_calibration_html(
       <option value="400">400 / page</option>
     </select>
     <input type="search" id="searchBox" placeholder="Search #GID, glyph name, unit, U+XXXX, probe / 搜索编号、字形名、单元..." />
-    <button type="button" class="m-primary" id="exportBtn">Export Profile JSON / 导出 JSON 配置</button>
   </div>
-  <div class="m-status-msg" id="statusMsg"></div>
-</header>
+  <div class="m-confirm-bar m-hidden" id="resetConfirmBar">
+    <span id="resetConfirmText">确认清空所有本地未导出的草稿修改并恢复初始状态？ / Clear all local draft edits and restore initial state?</span>
+    <div class="m-save-actions">
+      <button type="button" class="m-danger-btn" id="confirmResetYesBtn">确认清空 / Confirm Reset</button>
+      <button type="button" id="confirmResetNoBtn">取消 / Cancel</button>
+    </div>
+  </div>
+  <div class="m-status-msg m-hidden" id="statusMsg"></div>
+</div>
+
+<div class="m-modal-backdrop m-hidden" id="ioDrawer" role="dialog" aria-modal="true" aria-labelledby="ioModalTitle">
+  <div class="m-modal-panel">
+    <div class="m-modal-head">
+      <h2 id="ioModalTitle">📄 导出 / 复制 / 导入 JSON 配置 (WebView 安全面板 · 绝不离开当前页)</h2>
+      <button type="button" id="closeIoBtn">✕ 关闭 (Esc)</button>
+    </div>
+    <div class="m-io-sec">
+      <div class="m-io-title" id="exportSummaryLine">导出当前完整 FontProfile JSON</div>
+      <div class="m-io-hint">💡 在 Orca 内嵌浏览器或 file:// 模式下，点击「📋 一键复制完整 JSON」100% 可靠且绝不会丢失当前页面；也可在启动时加 <code>--serve</code> 实现 ⌘S 直接写入磁盘文件。</div>
+      <div class="m-io-btns">
+        <button type="button" class="m-primary" id="copyJsonBtn">📋 一键复制完整 JSON</button>
+        <button type="button" id="downloadJsonBtn">⬇️ 下载 .profile.json 文件</button>
+      </div>
+      <textarea class="m-json-area" id="exportJsonArea" rows="9" readonly aria-label="Exported Profile JSON"></textarea>
+    </div>
+    <div class="m-io-sec">
+      <div class="m-io-title">📥 导入已有 JSON 进度 (支持 *.profile.json 或 *.state.json)</div>
+      <div class="m-io-btns">
+        <input type="file" id="importFileInput" accept=".json,application/json" aria-label="Select JSON file to import" />
+        <button type="button" class="m-primary" id="applyImportBtn">📥 应用导入的 JSON</button>
+      </div>
+      <textarea class="m-json-area" id="importJsonArea" rows="5" placeholder="在此粘贴已有的 *.profile.json 或 *.state.json 文本后点击「📥 应用导入的 JSON」..."></textarea>
+    </div>
+    <div class="m-status-msg m-hidden" id="modalStatusMsg"></div>
+  </div>
+</div>
+
+<div class="m-hidden" id="downloadSandbox"></div>
 
 <div class="m-pager">
   <span id="pagerInfo"></span>
@@ -2689,10 +2898,13 @@ pub fn render_calibration_html(
 
 <div class="m-grid" id="cardGrid"></div>
 
-<script>
+<script{nonce_attr}>
 const PROFILE_META = {meta_json};
 const CARDS = {cards_json};
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft');
+const SAVE_TOKEN_EL = document.querySelector('meta[name="m-save-token"]');
+const SAVE_TOKEN = SAVE_TOKEN_EL ? (SAVE_TOKEN_EL.getAttribute('content') || '') : '';
 
 const ledgerBar = document.getElementById('ledgerBar');
 const grid = document.getElementById('cardGrid');
@@ -2705,9 +2917,56 @@ const pageIndicator = document.getElementById('pageIndicator');
 const prevPageBtn = document.getElementById('prevPageBtn');
 const nextPageBtn = document.getElementById('nextPageBtn');
 const statusMsg = document.getElementById('statusMsg');
+const saveStatePill = document.getElementById('saveStatePill');
+const resetConfirmBar = document.getElementById('resetConfirmBar');
+const ioDrawer = document.getElementById('ioDrawer');
+const exportSummaryLine = document.getElementById('exportSummaryLine');
+const exportJsonArea = document.getElementById('exportJsonArea');
+const importJsonArea = document.getElementById('importJsonArea');
+const importFileInput = document.getElementById('importFileInput');
+const modalStatusMsg = document.getElementById('modalStatusMsg');
+const downloadSandbox = document.getElementById('downloadSandbox');
 
 let currentPage = 0;
 let filteredList = [];
+let statusTimer = null;
+
+// Capture immutable initial baseline before applying localStorage so diffs and resets are exact.
+const INITIAL_MAP = new Map();
+const GNAME_TO_GID = new Map();
+for (let i = 0; i < CARDS.length; i++) {{
+  const c = CARDS[i];
+  if (!c.forms) c.forms = {{ isol: '', init: '', medi: '', fina: '' }};
+  INITIAL_MAP.set(c.gid, {{
+    gname: c.gname || '',
+    kind: c.kind || 'ignore',
+    forms: {{
+      isol: c.forms.isol || '',
+      init: c.forms.init || '',
+      medi: c.forms.medi || '',
+      fina: c.forms.fina || ''
+    }},
+    control: c.control || '',
+    note: c.note || '',
+    review: !!c.review
+  }});
+  if (c.gname) GNAME_TO_GID.set(c.gname, c.gid);
+  if (Array.isArray(c.rnames)) {{
+    for (const rn of c.rnames) {{
+      if (!GNAME_TO_GID.has(rn)) GNAME_TO_GID.set(rn, c.gid);
+    }}
+  }}
+}}
+
+const GID_TO_CARD = new Map();
+for (let i = 0; i < CARDS.length; i++) {{
+  GID_TO_CARD.set(CARDS[i].gid, CARDS[i]);
+}}
+
+function formatTimeHMS(d) {{
+  const pad = n => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}}
 
 function effectiveBucket(c) {{
   if (c.kind !== 'ignore') return 'mapped_hudum';
@@ -2715,13 +2974,158 @@ function effectiveBucket(c) {{
   return c.bucket;
 }}
 
-function setStatusError(msg) {{
+function showBanner(el, msg, tone, autoHideMs) {{
   if (!msg) {{
-    statusMsg.style.display = 'none';
-    statusMsg.textContent = '';
+    el.className = 'm-status-msg m-hidden';
+    el.textContent = '';
+    return;
+  }}
+  const cls = tone === 'ok' ? 'is-ok' : (tone === 'info' ? 'is-info' : 'is-error');
+  el.className = 'm-status-msg ' + cls;
+  el.textContent = msg;
+  if (el === statusMsg) {{
+    if (statusTimer) clearTimeout(statusTimer);
+    if (autoHideMs && autoHideMs > 0) {{
+      statusTimer = setTimeout(() => {{
+        statusMsg.className = 'm-status-msg m-hidden';
+      }}, autoHideMs);
+    }}
+  }}
+}}
+
+function setStatusError(msg) {{
+  showBanner(statusMsg, msg, 'error', 0);
+}}
+
+function computeCardDiff(c) {{
+  const base = INITIAL_MAP.get(c.gid);
+  if (!base) return null;
+  const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+  const same = (c.kind || 'ignore') === base.kind
+    && (f.isol || '') === base.forms.isol
+    && (f.init || '') === base.forms.init
+    && (f.medi || '') === base.forms.medi
+    && (f.fina || '') === base.forms.fina
+    && (c.control || '') === base.control
+    && (c.note || '') === base.note
+    && (!!c.review) === base.review;
+  if (same) return null;
+  return {{
+    gname: c.gname || '',
+    kind: c.kind || 'ignore',
+    forms: {{
+      isol: f.isol || '',
+      init: f.init || '',
+      medi: f.medi || '',
+      fina: f.fina || ''
+    }},
+    control: c.control || '',
+    note: c.note || '',
+    review: !!c.review
+  }};
+}}
+
+function buildDiffSnapshot() {{
+  const edits = {{}};
+  let count = 0;
+  for (let i = 0; i < CARDS.length; i++) {{
+    const c = CARDS[i];
+    const d = computeCardDiff(c);
+    if (d) {{
+      edits[String(c.gid)] = d;
+      count++;
+    }}
+  }}
+  const now = new Date();
+  return {{
+    version: 2,
+    profile_id: PROFILE_META.id || 'draft',
+    saved_at: now.toISOString(),
+    time_hms: formatTimeHMS(now),
+    edit_count: count,
+    edits
+  }};
+}}
+
+function updateSavePill(count, hms, extraPrefix) {{
+  const srvTag = SAVE_TOKEN ? '🟢 直写服务 · ' : '';
+  if (count > 0) {{
+    saveStatePill.className = 'm-save-pill is-dirty';
+    saveStatePill.textContent = (extraPrefix || (srvTag + '✅ 已自动保存本地进度')) + ' (' + count + ' 项修改 · ' + hms + ')';
   }} else {{
-    statusMsg.style.display = 'block';
-    statusMsg.textContent = msg;
+    saveStatePill.className = 'm-save-pill';
+    saveStatePill.textContent = srvTag + '💾 本地进度：未修改';
+  }}
+}}
+
+function persistToLocalStorage() {{
+  const snap = buildDiffSnapshot();
+  try {{
+    if (snap.edit_count === 0) {{
+      localStorage.removeItem(STORAGE_KEY);
+    }} else {{
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
+    }}
+    updateSavePill(snap.edit_count, snap.time_hms, '');
+  }} catch (_err) {{
+    saveStatePill.className = 'm-save-pill';
+    saveStatePill.textContent = '⚠️ localStorage 不可用，请用「📄 导出 / 复制 JSON」保存';
+  }}
+  return snap;
+}}
+
+function applyCardEditObject(targetCard, ed) {{
+  if (!targetCard || !ed || typeof ed !== 'object') return false;
+  if (typeof ed.kind === 'string') targetCard.kind = ed.kind;
+  if (ed.forms && typeof ed.forms === 'object') {{
+    targetCard.forms = {{
+      isol: typeof ed.forms.isol === 'string' ? ed.forms.isol : (targetCard.forms.isol || ''),
+      init: typeof ed.forms.init === 'string' ? ed.forms.init : (targetCard.forms.init || ''),
+      medi: typeof ed.forms.medi === 'string' ? ed.forms.medi : (targetCard.forms.medi || ''),
+      fina: typeof ed.forms.fina === 'string' ? ed.forms.fina : (targetCard.forms.fina || '')
+    }};
+  }}
+  if (typeof ed.control === 'string') targetCard.control = ed.control;
+  if (typeof ed.note === 'string') targetCard.note = ed.note;
+  if (typeof ed.review === 'boolean') targetCard.review = ed.review;
+  return true;
+}}
+
+function restoreFromLocalStorage() {{
+  try {{
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {{
+      updateSavePill(0, '', '');
+      return;
+    }}
+    const parsed = JSON.parse(raw);
+    const editsObj = (parsed && typeof parsed === 'object' && parsed.edits && typeof parsed.edits === 'object')
+      ? parsed.edits
+      : parsed;
+    if (!editsObj || typeof editsObj !== 'object') return;
+    let applied = 0;
+    for (const [gidStr, ed] of Object.entries(editsObj)) {{
+      const gidNum = Number(gidStr);
+      let target = Number.isInteger(gidNum) ? GID_TO_CARD.get(gidNum) : null;
+      if (target && ed && ed.gname && target.gname && ed.gname !== target.gname) {{
+        const byNameGid = GNAME_TO_GID.get(ed.gname);
+        target = byNameGid !== undefined ? GID_TO_CARD.get(byNameGid) : null;
+      }} else if (!target && ed && ed.gname) {{
+        const byNameGid = GNAME_TO_GID.get(ed.gname);
+        target = byNameGid !== undefined ? GID_TO_CARD.get(byNameGid) : null;
+      }}
+      if (target && applyCardEditObject(target, ed)) {{
+        applied++;
+      }}
+    }}
+    const snap = buildDiffSnapshot();
+    const hms = (parsed && parsed.time_hms) ? parsed.time_hms : snap.time_hms;
+    updateSavePill(snap.edit_count, hms, '');
+    if (applied > 0 && snap.edit_count > 0) {{
+      showBanner(statusMsg, '✅ 已自动恢复上次保存的本地进度（共 ' + snap.edit_count + ' 项修改 · ' + hms + '）', 'ok', 5000);
+    }}
+  }} catch (_err) {{
+    updateSavePill(0, '', '');
   }}
 }}
 
@@ -2973,6 +3377,7 @@ function buildCardElement(c) {{
     const inp = document.createElement('input');
     inp.type = 'text';
     inp.className = 'm-slot-inp';
+    inp.setAttribute('data-slot', sKey);
     inp.value = c.forms[sKey] || '';
     inp.placeholder = 'e.g. O:' + (sKey === 'isol' ? 'init' : (sKey === 'fina' ? 'medi' : sKey));
     slotInputs[sKey] = inp;
@@ -3001,8 +3406,8 @@ function buildCardElement(c) {{
 
   function syncModeVisibility() {{
     const showSlots = (c.kind === 'units' || c.kind === 'ignore');
-    slotsGrid.style.display = showSlots ? 'grid' : 'none';
-    ctrlRow.style.display = (c.kind === 'control') ? 'flex' : 'none';
+    slotsGrid.className = showSlots ? 'm-slots-grid' : 'm-slots-grid m-hidden';
+    ctrlRow.className = (c.kind === 'control') ? 'm-field' : 'm-field m-hidden';
     for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
       const isEmpty = !(c.forms[sKey] && c.forms[sKey].trim());
       slotInputs[sKey].className = 'm-slot-inp' + ((c.kind === 'units' && isEmpty) ? ' is-empty-slot' : '');
@@ -3027,9 +3432,7 @@ function buildCardElement(c) {{
   const chkRow = document.createElement('label');
   chkRow.className = 'm-check-row';
   const chkLeft = document.createElement('span');
-  chkLeft.style.display = 'inline-flex';
-  chkLeft.style.alignItems = 'center';
-  chkLeft.style.gap = '6px';
+  chkLeft.className = 'm-chk-left';
   const chk = document.createElement('input');
   chk.type = 'checkbox';
   chk.checked = !!c.review;
@@ -3049,9 +3452,15 @@ function buildCardElement(c) {{
     syncModeVisibility();
     syncCardAppearance(card, badgeWrap, c);
     updateLedger();
+    persistToLocalStorage();
   }});
 
   for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+    slotInputs[sKey].addEventListener('input', () => {{
+      c.forms[sKey] = slotInputs[sKey].value.trim();
+      syncModeVisibility();
+      persistToLocalStorage();
+    }});
     slotInputs[sKey].addEventListener('change', () => {{
       const v = slotInputs[sKey].value.trim();
       const othersEmpty = ['isol', 'init', 'medi', 'fina']
@@ -3075,21 +3484,29 @@ function buildCardElement(c) {{
       syncModeVisibility();
       syncCardAppearance(card, badgeWrap, c);
       updateLedger();
+      persistToLocalStorage();
     }});
   }}
 
   ctrlSel.addEventListener('change', () => {{
     c.control = ctrlSel.value;
+    persistToLocalStorage();
   }});
 
+  noteInp.addEventListener('input', () => {{
+    c.note = noteInp.value.trim();
+    persistToLocalStorage();
+  }});
   noteInp.addEventListener('change', () => {{
     c.note = noteInp.value.trim();
+    persistToLocalStorage();
   }});
 
   chk.addEventListener('change', () => {{
     c.review = chk.checked;
     syncCardAppearance(card, badgeWrap, c);
     updateLedger();
+    persistToLocalStorage();
   }});
 
   return card;
@@ -3144,12 +3561,448 @@ function recomputeAndRender() {{
   renderPage();
 }}
 
+function isPuaCodepointStr(s) {{
+  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
+  const cp = parseInt(hex, 16);
+  return !Number.isNaN(cp) && cp >= 0xE000 && cp <= 0xF8FF;
+}}
+
+function isHudumControlCpStr(s) {{
+  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
+  const cp = parseInt(hex, 16);
+  return !Number.isNaN(cp) && (
+    (cp >= 0x180A && cp <= 0x180F) || cp === 0x200C || cp === 0x200D || cp === 0x202F || cp === 0x25CC
+  );
+}}
+
+function buildExportProfileResult() {{
+  const exportedRules = [];
+  let pendingReviews = 0;
+  const ordered = [...CARDS].sort((a, b) => a.gid - b.gid);
+  for (const c of ordered) {{
+    if (!c.kind || c.kind === 'ignore') continue;
+    const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+    if (c.kind === 'units') {{
+      for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+        if (!(f[sKey] && f[sKey].trim())) {{
+          return {{
+            ok: false,
+            gid: c.gid,
+            gname: c.gname || 'nameless',
+            slot: sKey,
+            error: 'GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has Kind="units" but empty "' + sKey + '" slot! All 4 slots (isol/init/medi/fina) must be filled. / GID #' + c.gid + ' 的 "' + sKey + '" 槽位为空，四槽位均须填写！'
+          }};
+        }}
+      }}
+    }}
+
+    const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
+    const probes = Array.isArray(c.probes) ? [...c.probes] : [];
+    let codepoints = [];
+    if (PROFILE_META.encoding_class === 'unicode') {{
+      if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
+        codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
+      }}
+    }} else if (Array.isArray(c.cps)) {{
+      codepoints = [...c.cps];
+    }}
+
+    const rule = {{ kind: c.kind }};
+    if (c.kind === 'units') {{
+      rule.forms = {{
+        isol: f.isol.trim(),
+        init: f.init.trim(),
+        medi: f.medi.trim(),
+        fina: f.fina.trim()
+      }};
+    }} else if (c.kind === 'control') {{
+      rule.control = (c.control && c.control.trim()) ? c.control.trim() : 'Mvs';
+    }}
+    if (rnames.length > 0) rule.glyph_names = rnames;
+    if (codepoints.length > 0) rule.codepoints = codepoints;
+    if (probes.length > 0) rule.probes = probes;
+    if (rnames.length === 0 && codepoints.length === 0 && probes.length === 0) {{
+      rule.gid = c.gid;
+    }}
+    if (c.review) {{
+      rule.review = true;
+      pendingReviews++;
+    }}
+    if (c.note && c.note.trim()) {{
+      rule.note = c.note.trim();
+    }}
+    exportedRules.push(rule);
+  }}
+
+  const outProfile = {{
+    schema: PROFILE_META.schema || 'mongol-font-shaper-profile-v1',
+    id: PROFILE_META.id || 'draft',
+    description: PROFILE_META.description || '',
+    encoding_class: PROFILE_META.encoding_class || 'unicode',
+    language: PROFILE_META.language || 'mn',
+    rules: exportedRules
+  }};
+  if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{
+    outProfile.overrides = PROFILE_META.overrides;
+  }}
+  return {{
+    ok: true,
+    profile: outProfile,
+    jsonText: JSON.stringify(outProfile, null, 2) + '\n',
+    ruleCount: exportedRules.length,
+    pendingReviews
+  }};
+}}
+
+function focusBrokenGid(gid) {{
+  filterMode.value = 'all_gids';
+  searchBox.value = '#' + gid;
+  currentPage = 0;
+  recomputeAndRender();
+}}
+
+function openIoDrawer() {{
+  const snap = persistToLocalStorage();
+  const built = buildExportProfileResult();
+  showBanner(modalStatusMsg, '', 'info', 0);
+  if (!built.ok) {{
+    exportSummaryLine.textContent = '⚠️ 存在未填满的四槽位规则，补全后可生成完整 JSON';
+    exportJsonArea.value = '// ' + built.error;
+    showBanner(modalStatusMsg, built.error, 'error', 0);
+  }} else {{
+    exportSummaryLine.textContent = '导出当前完整 FontProfile JSON（共 ' + built.ruleCount + ' 条规则 · ' + built.pendingReviews + ' 条待复核 · ' + snap.edit_count + ' 项本地修改）';
+    exportJsonArea.value = built.jsonText;
+  }}
+  ioDrawer.className = 'm-modal-backdrop';
+}}
+
+function closeIoDrawer() {{
+  ioDrawer.className = 'm-modal-backdrop m-hidden';
+}}
+
+async function copyExportJson() {{
+  const built = buildExportProfileResult();
+  if (!built.ok) {{
+    showBanner(modalStatusMsg, built.error, 'error', 0);
+    focusBrokenGid(built.gid);
+    return;
+  }}
+  exportJsonArea.value = built.jsonText;
+  let copied = false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {{
+    try {{
+      await navigator.clipboard.writeText(built.jsonText);
+      copied = true;
+    }} catch (_e) {{
+      copied = false;
+    }}
+  }}
+  if (!copied) {{
+    exportJsonArea.focus();
+    exportJsonArea.select();
+    try {{
+      copied = document.execCommand('copy');
+    }} catch (_e) {{
+      copied = false;
+    }}
+  }}
+  if (copied) {{
+    showBanner(modalStatusMsg, '✅ 已一键复制完整 JSON 到剪贴板！（共 ' + built.ruleCount + ' 条规则，' + built.jsonText.length + ' 字符）', 'ok', 0);
+    showBanner(statusMsg, '✅ 已复制完整 JSON 到剪贴板！可直接粘贴保存至 *.profile.json', 'ok', 5000);
+  }} else {{
+    exportJsonArea.focus();
+    exportJsonArea.select();
+    showBanner(modalStatusMsg, '已全选下方文本框，请按 ⌘C / Ctrl+C 复制完整 JSON。', 'info', 0);
+  }}
+}}
+
+async function safeDownloadExportJson() {{
+  persistToLocalStorage();
+  const built = buildExportProfileResult();
+  if (!built.ok) {{
+    showBanner(modalStatusMsg, built.error, 'error', 0);
+    focusBrokenGid(built.gid);
+    return;
+  }}
+  const fileName = (built.profile.id || 'draft') + '.profile.json';
+  if (typeof window.showSaveFilePicker === 'function') {{
+    try {{
+      const handle = await window.showSaveFilePicker({{
+        suggestedName: fileName,
+        types: [{{ description: 'FontProfile JSON', accept: {{ 'application/json': ['.json'] }} }}]
+      }});
+      const writable = await handle.createWritable();
+      await writable.write(built.jsonText);
+      await writable.close();
+      showBanner(modalStatusMsg, '💾 已通过系统文件选择器直接写入磁盘：' + fileName, 'ok', 0);
+      showBanner(statusMsg, '💾 已写入磁盘文件：' + fileName, 'ok', 5000);
+      return;
+    }} catch (err) {{
+      if (err && err.name === 'AbortError') return;
+    }}
+  }}
+
+  // WebView-safe download: target="_blank" + rel="noopener" inside hidden container + delayed revoke
+  // ensures embedded WebViews NEVER navigate the active calibration page away to `blob:`!
+  const blob = new Blob([built.jsonText], {{ type: 'application/octet-stream' }});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  downloadSandbox.replaceChildren(a);
+  a.click();
+  setTimeout(() => {{
+    URL.revokeObjectURL(url);
+    if (a.parentNode === downloadSandbox) downloadSandbox.replaceChildren();
+  }}, 60000);
+  showBanner(modalStatusMsg, '⬇️ 已触发浏览器下载 ' + fileName + '（若内嵌浏览器拦截下载，请点击左侧「📋 一键复制完整 JSON」）。', 'info', 0);
+}}
+
+async function handleExplicitSave() {{
+  // Flush any active focused element value first.
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA') && active !== searchBox && active !== importJsonArea && active !== exportJsonArea) {{
+    active.dispatchEvent(new Event('change'));
+  }}
+  const snap = persistToLocalStorage();
+  const built = buildExportProfileResult();
+
+  if (SAVE_TOKEN) {{
+    if (!built.ok) {{
+      showBanner(statusMsg, '✅ 草稿已保存至浏览器本地缓存 (' + snap.edit_count + ' 项修改)，但暂无法直写磁盘 JSON：' + built.error, 'error', 0);
+      focusBrokenGid(built.gid);
+      return;
+    }}
+    try {{
+      const resp = await fetch('/api/save', {{
+        method: 'POST',
+        headers: {{
+          'Content-Type': 'application/json',
+          'X-Calibration-Token': SAVE_TOKEN
+        }},
+        body: JSON.stringify({{ profile: built.profile, state: snap }})
+      }});
+      const data = await resp.json().catch(() => ({{}}));
+      if (!resp.ok || !data.ok) {{
+        showBanner(statusMsg, '⚠️ 本地浏览器缓存已保存 (' + snap.edit_count + ' 项修改)，但写入磁盘失败：' + (data.error || resp.statusText), 'error', 0);
+        return;
+      }}
+      updateSavePill(snap.edit_count, snap.time_hms, '💾 已写入磁盘与本地缓存');
+      showBanner(statusMsg, '💾 已直接写入磁盘 JSON 文件与 .state.json 快照！(' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')', 'ok', 6000);
+      return;
+    }} catch (_netErr) {{
+      showBanner(statusMsg, '✅ 已保存至浏览器本地缓存 (' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')；本地服务连接已断开，请使用「📄 导出 / 复制 JSON」落盘。', 'info', 6000);
+      openIoDrawer();
+      return;
+    }}
+  }}
+
+  if (!built.ok) {{
+    showBanner(statusMsg, '✅ 已保存本地草稿进度！刷新不会丢失 (' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')；注意：' + built.error, 'error', 0);
+    focusBrokenGid(built.gid);
+    return;
+  }}
+
+  if (typeof window.showSaveFilePicker === 'function' && window.location.protocol !== 'file:') {{
+    await safeDownloadExportJson();
+    return;
+  }}
+
+  showBanner(statusMsg, '✅ 已保存！刷新或重开页面不会丢失 (' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')', 'ok', 6000);
+  openIoDrawer();
+}}
+
+function findMatchingCardForImportedRule(rule) {{
+  if (typeof rule.gid === 'number' && GID_TO_CARD.has(rule.gid)) {{
+    return GID_TO_CARD.get(rule.gid);
+  }}
+  if (Array.isArray(rule.glyph_names)) {{
+    for (const gn of rule.glyph_names) {{
+      const g = GNAME_TO_GID.get(gn);
+      if (g !== undefined && GID_TO_CARD.has(g)) return GID_TO_CARD.get(g);
+    }}
+  }}
+  if (Array.isArray(rule.probes) && rule.probes.length > 0) {{
+    const p0 = rule.probes[0];
+    for (let i = 0; i < CARDS.length; i++) {{
+      const c = CARDS[i];
+      if (Array.isArray(c.probes) && c.probes.some(cp => cp.text === p0.text && cp.glyph_index === p0.glyph_index)) {{
+        return c;
+      }}
+    }}
+  }}
+  if (Array.isArray(rule.codepoints) && rule.codepoints.length > 0) {{
+    const cp0 = rule.codepoints[0];
+    for (let i = 0; i < CARDS.length; i++) {{
+      const c = CARDS[i];
+      if (Array.isArray(c.cps) && c.cps.includes(cp0)) return c;
+    }}
+  }}
+  return null;
+}}
+
+function applyImportedJsonText(rawText) {{
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) {{
+    showBanner(modalStatusMsg, '请先选择 JSON 文件或粘贴 JSON 内容。 / Please select a JSON file or paste JSON text first.', 'error', 0);
+    return;
+  }}
+  let parsed;
+  try {{
+    parsed = JSON.parse(trimmed);
+  }} catch (e) {{
+    showBanner(modalStatusMsg, 'JSON 解析失败 / Invalid JSON: ' + e.message, 'error', 0);
+    return;
+  }}
+
+  // Case 1: Full FontProfile JSON (contains `rules` array)
+  if (parsed && Array.isArray(parsed.rules)) {{
+    for (let i = 0; i < parsed.rules.length; i++) {{
+      const r = parsed.rules[i];
+      if (r && r.kind === 'units') {{
+        const f = r.forms || {{}};
+        for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+          if (!(typeof f[sKey] === 'string' && f[sKey].trim())) {{
+            showBanner(modalStatusMsg, '导入失败：第 ' + (i + 1) + ' 条 units 规则缺少非空 "' + sKey + '" 槽位！', 'error', 0);
+            return;
+          }}
+        }}
+      }}
+    }}
+    // Reset Hudum cards to ignore first so deleted rules in a full profile import are respected,
+    // then overlay every imported rule.
+    for (let i = 0; i < CARDS.length; i++) {{
+      CARDS[i].kind = 'ignore';
+      CARDS[i].review = false;
+    }}
+    let matched = 0;
+    for (const r of parsed.rules) {{
+      const card = findMatchingCardForImportedRule(r);
+      if (!card) continue;
+      card.kind = r.kind || 'units';
+      if (card.kind === 'units' && r.forms) {{
+        card.forms = {{
+          isol: r.forms.isol.trim(),
+          init: r.forms.init.trim(),
+          medi: r.forms.medi.trim(),
+          fina: r.forms.fina.trim()
+        }};
+      }} else if (card.kind === 'control') {{
+        card.control = (r.control || 'Mvs').trim();
+      }}
+      card.review = !!r.review;
+      card.note = typeof r.note === 'string' ? r.note : '';
+      matched++;
+    }}
+    const snap = persistToLocalStorage();
+    recomputeAndRender();
+    openIoDrawer();
+    showBanner(modalStatusMsg, '✅ 成功导入 FontProfile：匹配更新 ' + matched + ' 条字形规则（当前共 ' + snap.edit_count + ' 项修改已存入本地缓存）！', 'ok', 0);
+    showBanner(statusMsg, '✅ 已导入并保存 ' + matched + ' 条规则映射！', 'ok', 5000);
+    return;
+  }}
+
+  // Case 2: State diff snapshot (contains `edits` map or direct GID map)
+  const editsMap = (parsed && typeof parsed === 'object' && parsed.edits && typeof parsed.edits === 'object')
+    ? parsed.edits
+    : (parsed && typeof parsed === 'object' ? parsed : null);
+  if (editsMap) {{
+    let count = 0;
+    for (const [gidStr, ed] of Object.entries(editsMap)) {{
+      const gidNum = Number(gidStr);
+      let card = Number.isInteger(gidNum) ? GID_TO_CARD.get(gidNum) : null;
+      if (!card && ed && ed.gname) {{
+        const g = GNAME_TO_GID.get(ed.gname);
+        if (g !== undefined) card = GID_TO_CARD.get(g);
+      }}
+      if (card && applyCardEditObject(card, ed)) count++;
+    }}
+    const snap = persistToLocalStorage();
+    recomputeAndRender();
+    openIoDrawer();
+    showBanner(modalStatusMsg, '✅ 成功导入进度快照：恢复 ' + count + ' 项字形修改（共 ' + snap.edit_count + ' 项修改已存入本地缓存）！', 'ok', 0);
+    showBanner(statusMsg, '✅ 已导入并恢复 ' + count + ' 项本地进度修改！', 'ok', 5000);
+    return;
+  }}
+
+  showBanner(modalStatusMsg, '未识别的 JSON 结构（需要包含 rules 数组或 edits 字典）。', 'error', 0);
+}}
+
 document.getElementById('toggleOrient').addEventListener('click', (e) => {{
   document.body.classList.toggle('vertical');
   const isV = document.body.classList.contains('vertical');
   e.currentTarget.textContent = isV
     ? 'Orientation: Vertical (90° CW) / 方向：竖排蒙文'
     : 'Orientation: Horizontal / 方向：横排原始坐标';
+}});
+
+document.getElementById('saveBtn').addEventListener('click', () => {{ handleExplicitSave(); }});
+document.getElementById('exportBtn').addEventListener('click', () => {{ openIoDrawer(); }});
+document.getElementById('closeIoBtn').addEventListener('click', () => {{ closeIoDrawer(); }});
+ioDrawer.addEventListener('click', (e) => {{
+  if (e.target === ioDrawer) closeIoDrawer();
+}});
+document.getElementById('copyJsonBtn').addEventListener('click', () => {{ copyExportJson(); }});
+document.getElementById('downloadJsonBtn').addEventListener('click', () => {{ safeDownloadExportJson(); }});
+
+importFileInput.addEventListener('change', () => {{
+  const f = importFileInput.files && importFileInput.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {{
+    importJsonArea.value = typeof reader.result === 'string' ? reader.result : '';
+    showBanner(modalStatusMsg, '已读取文件 ' + f.name + '，请点击「📥 应用导入的 JSON」生效。', 'info', 0);
+  }};
+  reader.readAsText(f);
+}});
+document.getElementById('applyImportBtn').addEventListener('click', () => {{
+  applyImportedJsonText(importJsonArea.value);
+}});
+
+document.getElementById('resetDraftBtn').addEventListener('click', () => {{
+  const snap = buildDiffSnapshot();
+  if (snap.edit_count === 0) {{
+    showBanner(statusMsg, '当前没有任何未重置的本地草稿修改。 / No local draft edits to reset.', 'info', 3500);
+    return;
+  }}
+  resetConfirmBar.className = 'm-confirm-bar';
+}});
+document.getElementById('confirmResetNoBtn').addEventListener('click', () => {{
+  resetConfirmBar.className = 'm-confirm-bar m-hidden';
+}});
+document.getElementById('confirmResetYesBtn').addEventListener('click', () => {{
+  for (let i = 0; i < CARDS.length; i++) {{
+    const c = CARDS[i];
+    const base = INITIAL_MAP.get(c.gid);
+    if (base) {{
+      c.kind = base.kind;
+      c.forms = {{ ...base.forms }};
+      c.control = base.control;
+      c.note = base.note;
+      c.review = base.review;
+    }}
+  }}
+  try {{ localStorage.removeItem(STORAGE_KEY); }} catch (_e) {{}}
+  resetConfirmBar.className = 'm-confirm-bar m-hidden';
+  updateSavePill(0, '', '');
+  recomputeAndRender();
+  showBanner(statusMsg, '🗑️ 已清空本地草稿缓存并恢复初始状态。 / Local draft cleared and restored to initial state.', 'info', 4000);
+}});
+
+// Intercept Cmd+S / Ctrl+S globally so browser "Save Webpage" never corrupts or discards JS state!
+document.addEventListener('keydown', (e) => {{
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key && e.key.toLowerCase() === 's') {{
+    e.preventDefault();
+    e.stopPropagation();
+    handleExplicitSave();
+    return;
+  }}
+  if (e.key === 'Escape' && !ioDrawer.classList.contains('m-hidden')) {{
+    e.preventDefault();
+    closeIoDrawer();
+  }}
 }});
 
 filterMode.addEventListener('change', () => {{ currentPage = 0; recomputeAndRender(); }});
@@ -3171,110 +4024,520 @@ nextPageBtn.addEventListener('click', () => {{
   window.scrollTo({{ top: 0, behavior: 'smooth' }});
 }});
 
-function isPuaCodepointStr(s) {{
-  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
-  const cp = parseInt(hex, 16);
-  return !Number.isNaN(cp) && cp >= 0xE000 && cp <= 0xF8FF;
-}}
-
-function isHudumControlCpStr(s) {{
-  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
-  const cp = parseInt(hex, 16);
-  return !Number.isNaN(cp) && (
-    (cp >= 0x180A && cp <= 0x180F) || cp === 0x200C || cp === 0x200D || cp === 0x202F || cp === 0x25CC
-  );
-}}
-
-document.getElementById('exportBtn').addEventListener('click', () => {{
-  setStatusError('');
-  const exportedRules = [];
-  // Iterate strictly in ascending GID order (`0 .. N-1`), preserving per-GID distinct rules.
-  const ordered = [...CARDS].sort((a, b) => a.gid - b.gid);
-  for (const c of ordered) {{
-    if (!c.kind || c.kind === 'ignore') continue;
-    const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
-    if (c.kind === 'units') {{
-      for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
-        if (!(f[sKey] && f[sKey].trim())) {{
-          setStatusError('Export blocked: GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has Kind="units" but empty "' + sKey + '" slot! All 4 slots (isol/init/medi/fina) must be filled. / 导出失败：GID #' + c.gid + ' 的 "' + sKey + '" 槽位为空，四槽位均须填写！');
-          filterMode.value = 'all_gids';
-          searchBox.value = '#' + c.gid;
-          currentPage = 0;
-          recomputeAndRender();
-          return;
-        }}
-      }}
-    }}
-
-    const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
-    const probes = Array.isArray(c.probes) ? [...c.probes] : [];
-    let codepoints = [];
-    if (PROFILE_META.encoding_class === 'unicode') {{
-      // Never emit PUA codepoints into a Unicode profile!
-      if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
-        codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
-      }}
-    }} else if (Array.isArray(c.cps)) {{
-      codepoints = [...c.cps];
-    }}
-
-    const rule = {{ kind: c.kind }};
-    if (c.kind === 'units') {{
-      rule.forms = {{
-        isol: f.isol.trim(),
-        init: f.init.trim(),
-        medi: f.medi.trim(),
-        fina: f.fina.trim()
-      }};
-    }} else if (c.kind === 'control') {{
-      rule.control = (c.control && c.control.trim()) ? c.control.trim() : 'Mvs';
-    }}
-    if (rnames.length > 0) {{
-      rule.glyph_names = rnames;
-    }}
-    if (codepoints.length > 0) {{
-      rule.codepoints = codepoints;
-    }}
-    if (probes.length > 0) {{
-      rule.probes = probes;
-    }}
-    if (rnames.length === 0 && codepoints.length === 0 && probes.length === 0) {{
-      rule.gid = c.gid;
-    }}
-    if (c.review) {{
-      rule.review = true;
-    }}
-    if (c.note && c.note.trim()) {{
-      rule.note = c.note.trim();
-    }}
-    exportedRules.push(rule);
-  }}
-
-  const outProfile = {{
-    schema: PROFILE_META.schema || 'mongol-font-shaper-profile-v1',
-    id: PROFILE_META.id || 'draft',
-    description: PROFILE_META.description || '',
-    encoding_class: PROFILE_META.encoding_class || 'unicode',
-    language: PROFILE_META.language || 'mn',
-    rules: exportedRules
-  }};
-  if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{
-    outProfile.overrides = PROFILE_META.overrides;
-  }}
-
-  const blob = new Blob([JSON.stringify(outProfile, null, 2) + '\n'], {{ type: 'application/json' }});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = (outProfile.id || 'draft') + '.profile.json';
-  a.click();
-}});
-
+restoreFromLocalStorage();
 recomputeAndRender();
 </script>
 </body>
 </html>
 "#
     ))
+}
+
+/// Zero-dependency localhost (`127.0.0.1`) HTTP calibration server for `init-map --serve`.
+///
+/// Serves the interactive calibration studio at `GET /` and writes validated [`FontProfile`]
+/// updates + `.state.json` snapshots (plus optional static `--html` updates) directly to disk
+/// on `POST /api/save`.
+///
+/// 零外部依赖的本地回环（`127.0.0.1`）HTTP 标定直写服务（`init-map --serve`）。
+pub struct CalibrationServer {
+    listener: TcpListener,
+    local_addr: SocketAddr,
+    font_bytes: Vec<u8>,
+    face_index: u32,
+    font: Font,
+    current_profile: FontProfile,
+    output_json_path: PathBuf,
+    state_json_path: PathBuf,
+    html_out_path: Option<PathBuf>,
+    save_token: String,
+}
+
+impl CalibrationServer {
+    const MAX_HEADER_BYTES: usize = 16 * 1024;
+    const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+    /// Bind strictly to `127.0.0.1:<port>` (`port = 0` selects an OS-assigned ephemeral port).
+    /// 严格绑定至本地回环地址 `127.0.0.1:<port>`（传入 `0` 则由操作系统分配临时空闲端口）。
+    pub fn bind(
+        port: u16,
+        font_bytes: Vec<u8>,
+        face_index: u32,
+        initial_profile: FontProfile,
+        output_json_path: PathBuf,
+        html_out_path: Option<PathBuf>,
+    ) -> Result<Self, Error> {
+        let font = Font::new(font_bytes.clone(), face_index).ok_or_else(|| {
+            Error::InvalidFont(format!(
+                "failed to parse font for CalibrationServer at face index {face_index}"
+            ))
+        })?;
+        // Validate initial profile before serving.
+        compile_profile_for_font(&font, &initial_profile)?;
+
+        // Security: strictly bind ONLY to IPv4 loopback `127.0.0.1`, never `0.0.0.0`.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let local_addr = listener.local_addr()?;
+        let state_json_path = derive_state_json_path(&output_json_path);
+        let save_token = generate_ephemeral_hex_token();
+
+        Ok(Self {
+            listener,
+            local_addr,
+            font_bytes,
+            face_index,
+            font,
+            current_profile: initial_profile,
+            output_json_path,
+            state_json_path,
+            html_out_path,
+            save_token,
+        })
+    }
+
+    /// Bound `127.0.0.1:<port>` address.
+    /// 返回实际监听的 `127.0.0.1:<port>` 地址。
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Ephemeral CSRF/session token required in `X-Calibration-Token` on `POST /api/save`.
+    /// `POST /api/save` 所需的进程级临时随机防伪令牌。
+    pub fn save_token(&self) -> &str {
+        &self.save_token
+    }
+
+    /// Derived `.state.json` snapshot path written alongside `output_json_path`.
+    /// 与输出配置同目录伴生保存的 `.state.json` 草稿快照路径。
+    pub fn state_json_path(&self) -> &Path {
+        &self.state_json_path
+    }
+
+    /// Serve incoming HTTP connections until `stop` becomes `true` (or indefinitely when `None`).
+    /// 持续处理本地 HTTP 请求，直至 `stop` 置为 `true`（若为 `None` 则常驻运行直至进程终止）。
+    pub fn serve_until(&mut self, stop: Option<&AtomicBool>) -> Result<(), Error> {
+        self.listener.set_nonblocking(stop.is_some())?;
+        loop {
+            if stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                break;
+            }
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                        break;
+                    }
+                    let _ = stream.set_nonblocking(false);
+                    let _ = self.handle_connection(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(Error::Io(err)),
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_connection(&mut self, mut stream: TcpStream) -> Result<(), Error> {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let Some(req) =
+            read_http_request(&mut stream, Self::MAX_HEADER_BYTES, Self::MAX_BODY_BYTES)
+        else {
+            return write_http_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"ok":false,"error":"malformed or oversized HTTP request"}"#,
+            );
+        };
+
+        let port = self.local_addr.port();
+        if !is_allowed_loopback_host(req.headers.get("host").map(String::as_str), port) {
+            return write_http_json(
+                &mut stream,
+                "403 Forbidden",
+                r#"{"ok":false,"error":"forbidden Host header"}"#,
+            );
+        }
+
+        // Strict HTTP method allow-list: only GET and POST are permitted.
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/" | "/index.html") => {
+                let nonce = generate_ephemeral_hex_token();
+                let html = render_calibration_html_with_options(
+                    &self.font_bytes,
+                    self.face_index,
+                    &self.current_profile,
+                    Some(&self.save_token),
+                    Some(&nonce),
+                )?;
+                write_http_html(&mut stream, &html, &nonce)
+            }
+            ("GET", "/api/status") => {
+                #[derive(Serialize)]
+                struct StatusResp<'a> {
+                    ok: bool,
+                    profile_id: &'a str,
+                    rules: usize,
+                    pending_review: usize,
+                }
+                let body = serde_json::to_string(&StatusResp {
+                    ok: true,
+                    profile_id: &self.current_profile.id,
+                    rules: self.current_profile.rules.len(),
+                    pending_review: self.current_profile.pending_review_count(),
+                })?;
+                write_http_json(&mut stream, "200 OK", &body)
+            }
+            ("POST", "/api/save") => self.handle_post_save(&mut stream, &req),
+            ("GET" | "POST", _) => write_http_json(
+                &mut stream,
+                "404 Not Found",
+                r#"{"ok":false,"error":"not found"}"#,
+            ),
+            _ => write_http_json(
+                &mut stream,
+                "405 Method Not Allowed",
+                r#"{"ok":false,"error":"method not allowed"}"#,
+            ),
+        }
+    }
+
+    fn handle_post_save(
+        &mut self,
+        stream: &mut TcpStream,
+        req: &ParsedHttpRequest,
+    ) -> Result<(), Error> {
+        let port = self.local_addr.port();
+        if let Some(origin) = req.headers.get("origin") {
+            if !is_allowed_loopback_origin(origin, port) {
+                return write_http_json(
+                    stream,
+                    "403 Forbidden",
+                    r#"{"ok":false,"error":"forbidden Origin header"}"#,
+                );
+            }
+        }
+
+        let provided_tok = req
+            .headers
+            .get("x-calibration-token")
+            .map(String::as_str)
+            .unwrap_or("");
+        if !constant_time_eq(provided_tok, &self.save_token) {
+            return write_http_json(
+                stream,
+                "403 Forbidden",
+                r#"{"ok":false,"error":"missing or invalid X-Calibration-Token"}"#,
+            );
+        }
+
+        let ctype = req
+            .headers
+            .get("content-type")
+            .map(String::as_str)
+            .unwrap_or("");
+        if !ctype.to_ascii_lowercase().starts_with("application/json") {
+            return write_http_json(
+                stream,
+                "400 Bad Request",
+                r#"{"ok":false,"error":"Content-Type must be application/json"}"#,
+            );
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SavePayload {
+            Wrapped {
+                profile: FontProfile,
+                #[serde(default)]
+                state: Option<serde_json::Value>,
+            },
+            Direct(FontProfile),
+        }
+
+        let parsed: SavePayload = match serde_json::from_slice(&req.body) {
+            Ok(p) => p,
+            Err(err) => {
+                let resp = serde_json::json!({
+                    "ok": false,
+                    "error": format!("invalid JSON payload: {err}")
+                });
+                return write_http_json(stream, "400 Bad Request", &resp.to_string());
+            }
+        };
+
+        let (new_profile, state_val) = match parsed {
+            SavePayload::Wrapped { profile, state } => (profile, state),
+            SavePayload::Direct(profile) => (profile, None),
+        };
+
+        if let Err(err) = compile_profile_for_font(&self.font, &new_profile) {
+            let resp = serde_json::json!({
+                "ok": false,
+                "error": format!("profile validation failed: {err}")
+            });
+            return write_http_json(stream, "400 Bad Request", &resp.to_string());
+        }
+
+        let profile_json = format!("{}\n", new_profile.to_json_pretty()?);
+        atomic_write_bytes(&self.output_json_path, profile_json.as_bytes())?;
+
+        let snapshot_json = match state_val {
+            Some(v) => format!("{}\n", serde_json::to_string_pretty(&v)?),
+            None => {
+                let fallback = serde_json::json!({
+                    "version": 2,
+                    "profile_id": new_profile.id,
+                    "rules": new_profile.rules.len(),
+                    "pending_review": new_profile.pending_review_count(),
+                });
+                format!("{}\n", serde_json::to_string_pretty(&fallback)?)
+            }
+        };
+        atomic_write_bytes(&self.state_json_path, snapshot_json.as_bytes())?;
+
+        self.current_profile = new_profile;
+
+        let mut html_updated = false;
+        if let Some(html_path) = &self.html_out_path {
+            let updated_html =
+                render_calibration_html(&self.font_bytes, self.face_index, &self.current_profile)?;
+            atomic_write_bytes(html_path, updated_html.as_bytes())?;
+            html_updated = true;
+        }
+
+        let resp = serde_json::json!({
+            "ok": true,
+            "rules": self.current_profile.rules.len(),
+            "pending_review": self.current_profile.pending_review_count(),
+            "html_updated": html_updated,
+        });
+        write_http_json(stream, "200 OK", &resp.to_string())
+    }
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_http_request(
+    stream: &mut TcpStream,
+    max_header_bytes: usize,
+    max_body_bytes: usize,
+) -> Option<ParsedHttpRequest> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let header_end = loop {
+        if let Some(pos) = find_crlf_crlf(&buf) {
+            break pos;
+        }
+        if buf.len() >= max_header_bytes {
+            return None;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    let header_str = std::str::from_utf8(&buf[..header_end]).ok()?;
+    let mut lines = header_str.split("\r\n");
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let raw_target = parts.next()?;
+    let path = raw_target
+        .split('?')
+        .next()
+        .unwrap_or(raw_target)
+        .to_owned();
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once(':')?;
+        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+    }
+
+    let content_len: usize = match headers.get("content-length") {
+        Some(v) => v.parse().ok()?,
+        None => 0,
+    };
+    if content_len > max_body_bytes {
+        return None;
+    }
+
+    let body_start = header_end + 4;
+    let mut body = Vec::with_capacity(content_len);
+    if buf.len() > body_start {
+        let already = (buf.len() - body_start).min(content_len);
+        body.extend_from_slice(&buf[body_start..body_start + already]);
+    }
+    while body.len() < content_len {
+        let want = (content_len - body.len()).min(chunk.len());
+        let n = stream.read(&mut chunk[..want]).ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    Some(ParsedHttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn find_crlf_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn is_allowed_loopback_host(host: Option<&str>, port: u16) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    let lower = h.trim().to_ascii_lowercase();
+    lower == format!("127.0.0.1:{port}")
+        || lower == format!("localhost:{port}")
+        || lower == "127.0.0.1"
+        || lower == "localhost"
+}
+
+fn is_allowed_loopback_origin(origin: &str, port: u16) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    lower == format!("http://127.0.0.1:{port}") || lower == format!("http://localhost:{port}")
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn generate_ephemeral_hex_token() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+    if !filled {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let h1 = RandomState::new()
+            .build_hasher()
+            .finish()
+            .wrapping_add(nanos);
+        let mut hasher2 = RandomState::new().build_hasher();
+        hasher2.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+        hasher2.write_u32(std::process::id());
+        let h2 = hasher2.finish();
+        bytes[..8].copy_from_slice(&h1.to_le_bytes());
+        bytes[8..].copy_from_slice(&h2.to_le_bytes());
+    }
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+fn derive_state_json_path(output_json: &Path) -> PathBuf {
+    let s = output_json.to_string_lossy();
+    if let Some(stem) = s.strip_suffix(".profile.json") {
+        PathBuf::from(format!("{stem}.state.json"))
+    } else if let Some(stem) = s.strip_suffix(".json") {
+        PathBuf::from(format!("{stem}.state.json"))
+    } else {
+        PathBuf::from(format!("{s}.state.json"))
+    }
+}
+
+fn atomic_write_bytes(path: &Path, content: &[u8]) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("calib.out");
+    let tmp_name = format!(".{file_name}.{}.tmp", std::process::id());
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(content)?;
+        f.flush()?;
+    }
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+fn write_http_html(stream: &mut TcpStream, html: &str, nonce: &str) -> Result<(), Error> {
+    let body = html.as_bytes();
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: SAMEORIGIN\r\n\
+         Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn write_http_json(stream: &mut TcpStream, status: &str, json_body: &str) -> Result<(), Error> {
+    let body = json_body.as_bytes();
+    let header = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
 }
 
 fn html_escape(s: &str) -> String {
@@ -3400,5 +4663,34 @@ mod tests {
             rules.iter().any(|r| r.review && r.note.contains("FVS")),
             "FVS-only inferred variants must be flagged review=true"
         );
+    }
+
+    #[test]
+    fn u180a_nirugu_glyph_names_resolve_to_control_without_review() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let font = Font::new(bytes, 0).unwrap();
+        let vocab = build_hudum_unit_vocab();
+        let hud_inv: HashSet<(WrittenUnit, Position)> = HashSet::new();
+
+        for gname in [
+            "U180A",
+            "U180A_ISOL",
+            "U180A_INIT",
+            "U180A_MEDI",
+            "U180A_FINA",
+            "U180A_FINA_EX",
+            "nirugu",
+            "nirugu.extend",
+        ] {
+            assert_eq!(
+                parse_known_glyph_name(&font, 1, gname, &vocab, &hud_inv),
+                Some(ExactTarget::Control(WrittenUnit::Nirugu)),
+                "{gname} must resolve to ExactTarget::Control(Nirugu)"
+            );
+        }
     }
 }

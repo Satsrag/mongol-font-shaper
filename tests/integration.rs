@@ -11,9 +11,9 @@ use std::io::Cursor;
 
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
-    inspect_font, render_calibration_html, utn57_shaper, DetectionStatus, EncodingClass, FontPool,
-    FontProfile, FontShaper, GidBucket, GlyphRuleSpec, PositionalForms, PositionedWrittenUnit,
-    RuleKind, UnitPosition, WrittenUnit,
+    inspect_font, render_calibration_html, utn57_shaper, CalibrationServer, DetectionStatus,
+    EncodingClass, FontPool, FontProfile, FontShaper, GidBucket, GlyphRuleSpec, PositionalForms,
+    PositionedWrittenUnit, RuleKind, UnitPosition, WrittenUnit,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -338,6 +338,16 @@ fn init_map_and_calibration_html_generation() {
     assert!(html.contains("\"medi\""));
     assert!(html.contains("\"fina\""));
     assert!(!html.contains("连写"));
+    assert!(html.contains("mongol-font-shaper:calib:v2:"));
+    assert!(html.contains("id=\"saveBtn\""));
+    assert!(html.contains("id=\"resetDraftBtn\""));
+    assert!(html.contains("id=\"ioDrawer\""));
+    assert!(html.contains("id=\"copyJsonBtn\""));
+    assert!(html.contains("id=\"applyImportBtn\""));
+    assert!(!html.contains("alert("));
+    assert!(!html.contains("confirm("));
+    assert!(!html.contains("prompt("));
+    assert!(!html.contains("style=\""));
 
     // 4. Verify 100% full-font GID accounting & strict ascending GID order.
     let audit = audit_font_gids(&bytes, 0, &parsed).unwrap();
@@ -619,4 +629,173 @@ fn four_slot_positional_forms_and_chain_break_semantics() {
         note: String::new(),
     });
     assert!(FontShaper::from_bytes(bytes, 0, &invalid_profile).is_err());
+}
+
+/// Test `CalibrationServer` (`init-map --serve`) on an ephemeral loopback port `127.0.0.1:0`:
+/// exercises `GET /`, verifies security headers + token extraction, checks CSRF rejection (`403`)
+/// and empty-slot rejection (`400`), exercises `POST /api/save` writing both `.profile.json`,
+/// `.state.json`, and updated `.html` to disk, and shuts down deterministically with zero background processes.
+///
+/// 测试 `CalibrationServer`（`init-map --serve`）在临时回环端口 `127.0.0.1:0` 上的完整读写与安全防护闭环，
+/// 并确保测试结束时确定性干净退出、零残留后台进程或线程。
+#[test]
+fn calibration_server_ephemeral_port_get_and_post_save() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mongol_shaper_serve_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _guard = TempDirGuard(tmp_dir.clone());
+
+    let profile_path = tmp_dir.join("serve-test.profile.json");
+    let html_path = tmp_dir.join("serve-test.html");
+    let bytes = noto_bytes();
+    let draft = generate_draft_profile(&bytes, 0, Some("serve-test")).unwrap();
+
+    let mut server = CalibrationServer::bind(
+        0,
+        bytes,
+        0,
+        draft.clone(),
+        profile_path.clone(),
+        Some(html_path.clone()),
+    )
+    .expect("CalibrationServer must bind 127.0.0.1:0");
+
+    let addr = server.local_addr();
+    assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+    assert!(addr.port() > 0);
+    let expected_token = server.save_token().to_owned();
+    let state_path = server.state_json_path().to_path_buf();
+
+    let stop_flag = AtomicBool::new(false);
+
+    let send_raw_http = |req_bytes: &[u8]| -> String {
+        let mut conn = TcpStream::connect(addr).expect("connect to 127.0.0.1 ephemeral server");
+        conn.write_all(req_bytes).unwrap();
+        conn.flush().unwrap();
+        let mut resp = Vec::new();
+        conn.read_to_end(&mut resp).unwrap();
+        String::from_utf8(resp).expect("UTF-8 HTTP response")
+    };
+
+    std::thread::scope(|s| {
+        struct StopGuard<'a>(&'a AtomicBool, std::net::SocketAddr);
+        impl Drop for StopGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+                let _ = TcpStream::connect(self.1);
+            }
+        }
+        let srv_handle = s.spawn(|| {
+            server.serve_until(Some(&stop_flag)).unwrap();
+        });
+        let _stop_on_unwind = StopGuard(&stop_flag, addr);
+
+        // 1. GET / -> 200 OK with security headers and m-save-token meta tag.
+        let get_req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", addr.port());
+        let get_resp = send_raw_http(get_req.as_bytes());
+        assert!(get_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(get_resp.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(get_resp.contains("X-Frame-Options: SAMEORIGIN\r\n"));
+        assert!(get_resp.contains("Content-Security-Policy: default-src 'none';"));
+        assert!(
+            get_resp.contains(&format!(
+                "<meta name=\"m-save-token\" content=\"{expected_token}\">"
+            )),
+            "served HTML must include ephemeral save token"
+        );
+
+        // 2. POST /api/save WITHOUT token -> 403 Forbidden (CSRF guard).
+        let unauth_body =
+            r#"{"schema":"mongol-font-shaper-profile-v1","id":"serve-test","rules":[]}"#;
+        let unauth_req = format!(
+            "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            addr.port(),
+            unauth_body.len(),
+            unauth_body
+        );
+        let unauth_resp = send_raw_http(unauth_req.as_bytes());
+        assert!(
+            unauth_resp.starts_with("HTTP/1.1 403 Forbidden\r\n"),
+            "missing X-Calibration-Token must be rejected with 403, got: {unauth_resp}"
+        );
+        assert!(!profile_path.exists());
+
+        // 3. POST /api/save WITH empty slot in `PositionalForms` -> 400 Bad Request.
+        let mut bad_prof = draft.clone();
+        bad_prof.rules[0].forms = Some(PositionalForms::new("A:fina", "A:fina", "", "A:fina"));
+        let bad_body = serde_json::to_string(&bad_prof).unwrap();
+        let bad_req = format!(
+            "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Calibration-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            addr.port(),
+            expected_token,
+            bad_body.len(),
+            bad_body
+        );
+        let bad_resp = send_raw_http(bad_req.as_bytes());
+        assert!(bad_resp.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(!profile_path.exists());
+
+        // 4. Valid POST /api/save -> 200 OK and writes `.profile.json`, `.state.json`, and updated `.html`!
+        let mut updated_prof = draft;
+        updated_prof.rules[0].note = "CALIBRATED_VIA_SERVE_ENDPOINT".to_owned();
+        let valid_body = serde_json::json!({
+            "profile": updated_prof,
+            "state": {
+                "version": 2,
+                "profile_id": "serve-test",
+                "edit_count": 1,
+                "edits": { "12": { "note": "CALIBRATED_VIA_SERVE_ENDPOINT" } }
+            }
+        })
+        .to_string();
+        let valid_req = format!(
+            "POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nOrigin: http://127.0.0.1:{}\r\nX-Calibration-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            addr.port(),
+            addr.port(),
+            expected_token,
+            valid_body.len(),
+            valid_body
+        );
+        let valid_resp = send_raw_http(valid_req.as_bytes());
+        assert!(
+            valid_resp.starts_with("HTTP/1.1 200 OK\r\n"),
+            "expected 200 OK, got: {valid_resp}"
+        );
+        assert!(valid_resp.contains("\"ok\":true"));
+        assert!(valid_resp.contains("\"html_updated\":true"));
+
+        let saved_on_disk = FontProfile::from_path(&profile_path).unwrap();
+        assert_eq!(saved_on_disk.rules[0].note, "CALIBRATED_VIA_SERVE_ENDPOINT");
+
+        let state_text = std::fs::read_to_string(&state_path).unwrap();
+        assert!(state_text.contains("\"edit_count\": 1"));
+
+        let html_text = std::fs::read_to_string(&html_path).unwrap();
+        assert!(html_text.contains("CALIBRATED_VIA_SERVE_ENDPOINT"));
+        // Static HTML on disk must NOT contain the ephemeral server `<meta name="m-save-token"` tag or token value!
+        assert!(!html_text.contains("<meta name=\"m-save-token\""));
+        assert!(!html_text.contains(&expected_token));
+
+        // 5. Clean deterministic shutdown: flip stop_flag and open a wakeup socket.
+        stop_flag.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        srv_handle.join().unwrap();
+    });
 }

@@ -10521,6 +10521,18 @@
       ],
       "probes": [
         {
+          "text": "᠊",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "᠊ᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
           "text": "ᠰ᠊ᠠ",
           "glyph_index": 1,
           "cluster": 1,
