@@ -11,9 +11,10 @@ use std::io::Cursor;
 
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
-    inspect_font, render_calibration_html, utn57_shaper, CalibrationServer, DetectionStatus,
-    EncodingClass, FontPool, FontProfile, FontShaper, GidBucket, GlyphRuleSpec, PositionalForms,
-    PositionedWrittenUnit, RuleKind, UnitPosition, WrittenUnit,
+    generate_draft_profile_with_encoding, inspect_font, render_calibration_html, utn57_shaper,
+    CalibrationServer, DetectionStatus, EncodingClass, FontPool, FontProfile, FontShaper,
+    GidBucket, GlyphRuleSpec, PositionalForms, PositionedWrittenUnit, RuleKind, UnitPosition,
+    WrittenUnit,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -1183,4 +1184,622 @@ fn menk_gb2010_synthetic_shaping_and_cli_lookup() {
         let out_json = String::from_utf8(stdout).unwrap();
         assert!(out_json.contains("\"profile_id\": \"menk-gb2010\""));
     }
+}
+
+// ============================================================================
+// Synthetic In-Memory TrueType Builder & Menk PUA (`EncodingClass::Pua`) Tests
+// 内存合成 TrueType 测试字体构建器与蒙科立私用区（`EncodingClass::Pua`）全链路测试
+// ============================================================================
+
+struct SyntheticGlyphSpec<'a> {
+    cps: &'a [u32],
+    has_ink: bool,
+    post_name: Option<&'a str>,
+}
+
+/// Build a minimal valid SFNT TrueType (`.ttf`) binary in memory so `EncodingClass::Pua` tests run
+/// 100% offline with zero proprietary font files.
+/// 在内存中构造最小合法 SFNT TrueType 二进制，确保 `EncodingClass::Pua` 测试无需任何商业私有字体即可离线运行。
+fn build_synthetic_ttf(ps_name: &str, glyphs_after_notdef: &[SyntheticGlyphSpec<'_>]) -> Vec<u8> {
+    fn push_u16(buf: &mut Vec<u8>, v: u16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_i16(buf: &mut Vec<u8>, v: i16) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+    fn push_u32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    let num_glyphs = (1 + glyphs_after_notdef.len()) as u16;
+
+    // 1. `glyf` + `loca` (32-bit offsets): simple 1-contour 4-point box for ink glyphs, 0 bytes for zero-ink.
+    let mut simple_box = Vec::new();
+    push_i16(&mut simple_box, 1); // numberOfContours = 1
+    push_i16(&mut simple_box, 20); // xMin
+    push_i16(&mut simple_box, 20); // yMin
+    push_i16(&mut simple_box, 420); // xMax
+    push_i16(&mut simple_box, 720); // yMax
+    push_u16(&mut simple_box, 3); // endPtsOfContours[0] = 3
+    push_u16(&mut simple_box, 0); // instructionLength = 0
+                                  // 4 points: (20,20) -> (420,20) -> (420,720) -> (20,720) using 16-bit signed deltas (flag = 0x01 on-curve).
+    simple_box.extend_from_slice(&[0x01, 0x01, 0x01, 0x01]);
+    for dx in [20i16, 400, 0, -400] {
+        push_i16(&mut simple_box, dx);
+    }
+    for dy in [20i16, 0, 700, 0] {
+        push_i16(&mut simple_box, dy);
+    }
+    while simple_box.len() % 4 != 0 {
+        simple_box.push(0);
+    }
+
+    let mut glyf = Vec::new();
+    let mut loca = Vec::new();
+    // GID #0 (.notdef) always has ink
+    push_u32(&mut loca, 0);
+    glyf.extend_from_slice(&simple_box);
+    for spec in glyphs_after_notdef {
+        push_u32(&mut loca, glyf.len() as u32);
+        if spec.has_ink {
+            glyf.extend_from_slice(&simple_box);
+        }
+    }
+    push_u32(&mut loca, glyf.len() as u32);
+
+    // 2. `head` (54 bytes)
+    let mut head = Vec::with_capacity(54);
+    push_u32(&mut head, 0x0001_0000); // version 1.0
+    push_u32(&mut head, 0x0001_0000); // fontRevision
+    push_u32(&mut head, 0); // checkSumAdjustment
+    push_u32(&mut head, 0x5F0F_3CF5); // magicNumber
+    push_u16(&mut head, 0x000B); // flags
+    push_u16(&mut head, 1000); // unitsPerEm
+    head.extend_from_slice(&[0u8; 16]); // created + modified
+    push_i16(&mut head, 0); // xMin
+    push_i16(&mut head, 0); // yMin
+    push_i16(&mut head, 500); // xMax
+    push_i16(&mut head, 800); // yMax
+    push_u16(&mut head, 0); // macStyle
+    push_u16(&mut head, 8); // lowestRecPPEM
+    push_i16(&mut head, 2); // fontDirectionHint
+    push_i16(&mut head, 1); // indexToLocFormat = 1 (long 32-bit loca)
+    push_i16(&mut head, 0); // glyphDataFormat
+
+    // 3. `hhea` (36 bytes)
+    let mut hhea = Vec::with_capacity(36);
+    push_u32(&mut hhea, 0x0001_0000);
+    push_i16(&mut hhea, 800); // ascender
+    push_i16(&mut hhea, -200); // descender
+    push_i16(&mut hhea, 0); // lineGap
+    push_u16(&mut hhea, 500); // advanceWidthMax
+    push_i16(&mut hhea, 0);
+    push_i16(&mut hhea, 0);
+    push_i16(&mut hhea, 500);
+    push_i16(&mut hhea, 1);
+    push_i16(&mut hhea, 0);
+    push_i16(&mut hhea, 0);
+    for _ in 0..4 {
+        push_i16(&mut hhea, 0);
+    }
+    push_i16(&mut hhea, 0); // metricDataFormat
+    push_u16(&mut hhea, num_glyphs); // numberOfHMetrics
+
+    // 4. `maxp` (32 bytes)
+    let mut maxp = Vec::with_capacity(32);
+    push_u32(&mut maxp, 0x0001_0000);
+    push_u16(&mut maxp, num_glyphs);
+    push_u16(&mut maxp, 4); // maxPoints
+    push_u16(&mut maxp, 1); // maxContours
+    for _ in 0..11 {
+        push_u16(&mut maxp, 0);
+    }
+
+    // 5. `hmtx`
+    let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
+    for _ in 0..num_glyphs {
+        push_u16(&mut hmtx, 500); // advanceWidth
+        push_i16(&mut hmtx, 20); // lsb
+    }
+
+    // 6. `cmap` format 4 (BMP codepoints)
+    let mut cp_to_gid: Vec<(u16, u16)> = Vec::new();
+    for (idx, spec) in glyphs_after_notdef.iter().enumerate() {
+        let gid = (idx + 1) as u16;
+        for &cp in spec.cps {
+            if let Ok(cp16) = u16::try_from(cp) {
+                if cp16 < 0xFFFF {
+                    cp_to_gid.push((cp16, gid));
+                }
+            }
+        }
+    }
+    cp_to_gid.sort_unstable();
+    cp_to_gid.dedup_by_key(|p| p.0);
+
+    let seg_count = (cp_to_gid.len() + 1) as u16;
+    let seg_count_x2 = seg_count * 2;
+    let max_pow2 = 1u16 << (15 - seg_count.leading_zeros());
+    let search_range = max_pow2 * 2;
+    let entry_selector = seg_count.ilog2() as u16;
+    let range_shift = seg_count_x2 - search_range;
+
+    let mut sub4 = Vec::new();
+    push_u16(&mut sub4, 4); // format 4
+    push_u16(&mut sub4, 16 + seg_count * 8); // length
+    push_u16(&mut sub4, 0); // language
+    push_u16(&mut sub4, seg_count_x2);
+    push_u16(&mut sub4, search_range);
+    push_u16(&mut sub4, entry_selector);
+    push_u16(&mut sub4, range_shift);
+    for &(cp, _) in &cp_to_gid {
+        push_u16(&mut sub4, cp); // endCode
+    }
+    push_u16(&mut sub4, 0xFFFF);
+    push_u16(&mut sub4, 0); // reservedPad
+    for &(cp, _) in &cp_to_gid {
+        push_u16(&mut sub4, cp); // startCode
+    }
+    push_u16(&mut sub4, 0xFFFF);
+    for &(cp, gid) in &cp_to_gid {
+        push_u16(&mut sub4, gid.wrapping_sub(cp)); // idDelta
+    }
+    push_u16(&mut sub4, 1);
+    for _ in 0..seg_count {
+        push_u16(&mut sub4, 0); // idRangeOffset
+    }
+
+    let mut cmap = Vec::new();
+    push_u16(&mut cmap, 0); // version
+    push_u16(&mut cmap, 1); // numTables
+    push_u16(&mut cmap, 3); // platformID = Windows
+    push_u16(&mut cmap, 1); // encodingID = Unicode BMP
+    push_u32(&mut cmap, 12); // subtable offset
+    cmap.extend_from_slice(&sub4);
+
+    // 7. `name` (PostScript name ID 6 + Full name ID 4)
+    let utf16: Vec<u8> = ps_name
+        .encode_utf16()
+        .flat_map(|u| u.to_be_bytes())
+        .collect();
+    let mut name_tbl = Vec::new();
+    push_u16(&mut name_tbl, 0); // format 0
+    push_u16(&mut name_tbl, 2); // count
+    push_u16(&mut name_tbl, 6 + 2 * 12); // stringOffset
+    for name_id in [4u16, 6u16] {
+        push_u16(&mut name_tbl, 3); // platformID
+        push_u16(&mut name_tbl, 1); // encodingID
+        push_u16(&mut name_tbl, 0x0409); // languageID
+        push_u16(&mut name_tbl, name_id);
+        push_u16(&mut name_tbl, utf16.len() as u16);
+        push_u16(&mut name_tbl, 0);
+    }
+    name_tbl.extend_from_slice(&utf16);
+
+    // 8. `post` (v2.0 when any custom glyph name is present, else v3.0 nameless)
+    let has_any_name = glyphs_after_notdef.iter().any(|g| g.post_name.is_some());
+    let mut post = Vec::new();
+    push_u32(
+        &mut post,
+        if has_any_name {
+            0x0002_0000
+        } else {
+            0x0003_0000
+        },
+    );
+    push_u32(&mut post, 0); // italicAngle
+    push_i16(&mut post, -100); // underlinePosition
+    push_i16(&mut post, 50); // underlineThickness
+    push_u32(&mut post, 0); // isFixedPitch
+    for _ in 0..4 {
+        push_u32(&mut post, 0);
+    }
+    if has_any_name {
+        push_u16(&mut post, num_glyphs);
+        push_u16(&mut post, 0); // GID #0 -> .notdef (Mac standard index 0)
+        let mut pascal_names: Vec<&str> = Vec::new();
+        for (idx, spec) in glyphs_after_notdef.iter().enumerate() {
+            if let Some(nm) = spec.post_name {
+                let extra_idx = 258 + pascal_names.len() as u16;
+                pascal_names.push(nm);
+                push_u16(&mut post, extra_idx);
+            } else {
+                // Synthesize `glyphNNNNN` as explicit custom post v2.0 name to mirror Menk Qagan Tig!
+                let _ = idx;
+                push_u16(&mut post, 0);
+            }
+        }
+        for nm in pascal_names {
+            let b = nm.as_bytes();
+            post.push(b.len() as u8);
+            post.extend_from_slice(b);
+        }
+    }
+
+    // Assemble SFNT directory in sorted tag order.
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = vec![
+        (*b"cmap", cmap),
+        (*b"glyf", glyf),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"loca", loca),
+        (*b"maxp", maxp),
+        (*b"name", name_tbl),
+        (*b"post", post),
+    ];
+    tables.sort_by_key(|(tag, _)| *tag);
+
+    let num_tables = tables.len() as u16;
+    let max_p2 = 1u16 << (15 - num_tables.leading_zeros());
+    let sr = max_p2 * 16;
+    let es = num_tables.ilog2() as u16;
+    let rs = num_tables * 16 - sr;
+
+    let mut sfnt = Vec::new();
+    push_u32(&mut sfnt, 0x0001_0000);
+    push_u16(&mut sfnt, num_tables);
+    push_u16(&mut sfnt, sr);
+    push_u16(&mut sfnt, es);
+    push_u16(&mut sfnt, rs);
+
+    let dir_end = 12 + usize::from(num_tables) * 16;
+    let mut cur_offset = dir_end;
+    let mut payloads = Vec::new();
+    for (tag, data) in &tables {
+        let mut padded = data.clone();
+        while padded.len() % 4 != 0 {
+            padded.push(0);
+        }
+        let mut checksum: u32 = 0;
+        for chunk in padded.chunks_exact(4) {
+            checksum =
+                checksum.wrapping_add(u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+        }
+        sfnt.extend_from_slice(tag);
+        push_u32(&mut sfnt, checksum);
+        push_u32(&mut sfnt, cur_offset as u32);
+        push_u32(&mut sfnt, data.len() as u32);
+        cur_offset += padded.len();
+        payloads.push(padded);
+    }
+    for p in payloads {
+        sfnt.extend_from_slice(&p);
+    }
+    sfnt
+}
+
+/// Representative Menksoft PUA codepoints covering punctuation (`U+E234`, `U+E237`),
+/// Todo/Sibe/Manchu punctuation (`U+E23A..U+E23D`), `Nirugu` (`U+E23E`), zero-ink PUA space (`U+E263`),
+/// and Hudum words (`ᠮᠣᠩᠭᠣᠯ`, `ᠪᠢᠴᠢᠭ`, ` ᠤᠨ`, `ᠠᠨ᠎ᠠ`, `ᠪᠡ᠊ᠷ᠊ᠮᠠᠨ᠋ᠣ`, plus padding to >= 55 PUA CPs
+/// so `inspect_font` infers `EncodingClass::Pua` automatically).
+fn representative_menk_pua_codepoints() -> Vec<u32> {
+    let mut cps: Vec<u32> = (0xE234..=0xE280).collect();
+    cps.extend([
+        0xE287, 0xE28A, 0xE291, 0xE296, 0xE2B5, 0xE2B6, 0xE2B7, 0xE2BD, 0xE2C1, 0xE2C2, 0xE2CE,
+        0xE2CF, 0xE2D9, 0xE2DF, 0xE2E7, 0xE2E8, 0xE2F1, 0xE2F4, 0xE2F9, 0xE2FA, 0xE301, 0xE317,
+        0xE31D, 0xE320, 0xE325, 0xE326, 0xE32D, 0xE334, 0xE33A,
+    ]);
+    cps.sort_unstable();
+    cps.dedup();
+    cps
+}
+
+/// Test `EncodingClass::Pua` end-to-end across BOTH a pure-PUA font and a dual-encoded (Unicode + PUA)
+/// font with different GIDs:
+/// - `init-map` (`generate_draft_profile` / `--encoding pua`) pre-populates 4-slot non-empty `PositionalForms`,
+///   `Nirugu` control (`U+E23E`), and `Passthrough` PUA punctuation/zero-ink spaces (`U+E234`, `U+E263`);
+/// - Emitted rules match strictly by PUA `codepoints` (`U+E234..U+E34F`) with zero `glyph_names`,
+///   zero `probes`, and `gid == None`, yielding identical rule arrays across pure-PUA and dual-encoded fonts;
+/// - `FontProfile::compile()` guards against non-PUA `codepoints` / `glyph_names` collisions on dual-encoded fonts;
+/// - `FontShaper` shapes `ᠮᠣᠩᠭᠣᠯ`, `ᠪᠢᠴᠢᠭ`, ` ᠤᠨ`, `ᠮᠣᠩᠭᠣᠯ ᠤᠨ`, `ᠠᠨ᠎ᠠ` (detached Chachlag without `U+180E`),
+///   `Nirugu`, and PUA punctuation identically across both fonts, and `FontPool` discriminates PUA vs Unicode cleanly!
+#[test]
+fn menk_pua_init_map_cross_font_compilation_shaping_and_html_studio() {
+    let pua_cps = representative_menk_pua_codepoints();
+
+    // Font 1: Pure PUA font (ASCII space/A at GIDs 1..2, then PUA block starting at GID 3, nameless post v3.0).
+    let mut pure_specs = vec![
+        SyntheticGlyphSpec {
+            cps: &[0x0020],
+            has_ink: false,
+            post_name: None,
+        },
+        SyntheticGlyphSpec {
+            cps: &[0x0041],
+            has_ink: true,
+            post_name: None,
+        },
+    ];
+    let pua_cp_slices: Vec<[u32; 1]> = pua_cps.iter().map(|&cp| [cp]).collect();
+    for arr in &pua_cp_slices {
+        let cp = arr[0];
+        pure_specs.push(SyntheticGlyphSpec {
+            cps: arr,
+            has_ink: !matches!(cp, 0xE262 | 0xE263),
+            post_name: None,
+        });
+    }
+    let pure_pua_ttf = build_synthetic_ttf("SyntheticMenkPUAFZ", &pure_specs);
+
+    // Font 2: Dual-encoded Unicode + PUA font (ASCII + 28 Unicode `U+1820..U+183B` glyphs shifting all PUA GIDs
+    // by +28, with explicit `post v2.0` names including a colliding `"shared_name"` on Unicode `U+1820`).
+    let mut dual_specs = vec![
+        SyntheticGlyphSpec {
+            cps: &[0x0020],
+            has_ink: false,
+            post_name: Some("space"),
+        },
+        SyntheticGlyphSpec {
+            cps: &[0x0041],
+            has_ink: true,
+            post_name: Some("A"),
+        },
+    ];
+    let uni_cp_slices: Vec<[u32; 1]> = (0x1820u32..=0x183Bu32).map(|cp| [cp]).collect();
+    for (idx, arr) in uni_cp_slices.iter().enumerate() {
+        dual_specs.push(SyntheticGlyphSpec {
+            cps: arr,
+            has_ink: true,
+            post_name: if idx == 0 {
+                Some("shared_collision_name")
+            } else {
+                Some("uni_hudum")
+            },
+        });
+    }
+    for arr in &pua_cp_slices {
+        let cp = arr[0];
+        dual_specs.push(SyntheticGlyphSpec {
+            cps: arr,
+            has_ink: !matches!(cp, 0xE262 | 0xE263),
+            post_name: Some("pua_vendor_glyph"),
+        });
+    }
+    let dual_ttf = build_synthetic_ttf("SyntheticMenkDualQagan", &dual_specs);
+
+    // 1. Pure PUA font auto-infers `EncodingClass::Pua`; dual-encoded font uses `Some(EncodingClass::Pua)` override.
+    let pure_report = inspect_font(&pure_pua_ttf, 0).unwrap();
+    assert_eq!(pure_report.inferred_encoding_class, EncodingClass::Pua);
+
+    let profile_from_pure = generate_draft_profile(&pure_pua_ttf, 0, Some("menk-pua")).unwrap();
+    let profile_from_dual = generate_draft_profile_with_encoding(
+        &dual_ttf,
+        0,
+        Some("menk-pua"),
+        Some(EncodingClass::Pua),
+    )
+    .unwrap();
+
+    assert_eq!(profile_from_pure.encoding_class, EncodingClass::Pua);
+    assert_eq!(profile_from_pure.rules.len(), pua_cps.len());
+    assert_eq!(
+        profile_from_pure.rules, profile_from_dual.rules,
+        "PUA rules generated from pure-PUA and dual-encoded fonts must be 100% identical"
+    );
+
+    for rule in &profile_from_pure.rules {
+        assert!(
+            rule.glyph_names.is_empty(),
+            "PUA rule must not emit font-specific glyph_names"
+        );
+        assert!(rule.probes.is_empty(), "PUA rule must not emit probes");
+        assert!(rule.gid.is_none(), "PUA rule must not emit raw gid");
+        assert_eq!(rule.codepoints.len(), 1);
+        assert!(rule.codepoints[0].starts_with("U+E"));
+        if rule.kind == RuleKind::Units {
+            assert!(rule.forms.as_ref().unwrap().is_all_non_empty());
+        }
+    }
+
+    // Verify `U+E23E` is `Nirugu` control, `U+E234` and zero-ink `U+E263` are `Passthrough`,
+    // `U+E291` is `{isol: O:init, init: O:init, medi: O:medi, fina: O:medi}`, and `U+E26A` is Chachlag `Aa`.
+    let rule_nirugu = profile_from_pure
+        .rules
+        .iter()
+        .find(|r| r.codepoints == ["U+E23E"])
+        .unwrap();
+    assert_eq!(rule_nirugu.kind, RuleKind::Control);
+    assert_eq!(rule_nirugu.control, "Nirugu");
+
+    let rule_space = profile_from_pure
+        .rules
+        .iter()
+        .find(|r| r.codepoints == ["U+E263"])
+        .unwrap();
+    assert_eq!(rule_space.kind, RuleKind::Passthrough);
+
+    let rule_e291 = profile_from_pure
+        .rules
+        .iter()
+        .find(|r| r.codepoints == ["U+E291"])
+        .unwrap();
+    assert_eq!(
+        rule_e291.forms,
+        Some(PositionalForms::new("O:init", "O:init", "O:medi", "O:medi"))
+    );
+
+    let rule_e26a = profile_from_pure
+        .rules
+        .iter()
+        .find(|r| r.codepoints == ["U+E26A"])
+        .unwrap();
+    assert_eq!(
+        rule_e26a.forms,
+        Some(PositionalForms::new(
+            "Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina"
+        ))
+    );
+
+    // 2. Verify `FontProfile::compile()` strips non-PUA codepoints and prevents `glyph_names` from colliding
+    //    with Unicode `U+1820` on the dual-encoded font!
+    let mut guarded_prof = profile_from_pure.clone();
+    guarded_prof.rules[0].codepoints.push("U+0041".to_owned());
+    guarded_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("Z:isol")),
+        control: String::new(),
+        glyph_names: vec!["shared_collision_name".to_owned()],
+        codepoints: Vec::new(),
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: "must NOT bind non-PUA U+1820 glyph on dual-encoded font".to_owned(),
+    });
+    let dual_font = harfrust::Font::new(dual_ttf.clone(), 0).unwrap();
+    let (compiled_dual, bound_cnt) = guarded_prof.compile(&dual_font).unwrap();
+    assert_eq!(bound_cnt, pua_cps.len());
+    // GID #2 (`'A'` U+0041) and GID #3 (`'ᠠ'` U+1820 `shared_collision_name`) must remain Unmapped!
+    assert!(matches!(
+        compiled_dual[2],
+        mongol_font_shaper::profile::CompiledGlyph::Unmapped { .. }
+    ));
+    assert!(matches!(
+        compiled_dual[3],
+        mongol_font_shaper::profile::CompiledGlyph::Unmapped { .. }
+    ));
+
+    // 3. Shape real Menk PUA words identically across BOTH pure-PUA and dual-encoded fonts!
+    let shaper_pure = FontShaper::from_bytes(pure_pua_ttf.clone(), 0, &profile_from_pure).unwrap();
+    let shaper_dual = FontShaper::from_bytes(dual_ttf.clone(), 0, &profile_from_pure).unwrap();
+    let ref_shaper = utn57_shaper();
+
+    let test_cases = [
+        // (Menk PUA input, expected WrittenUnits string)
+        (
+            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}",
+            "M+O+A+G+N+N+O+L",
+        ), // ᠮᠣᠩᠭᠣᠯ
+        ("\u{E2C1}\u{E27F}\u{E317}\u{E27E}\u{E2E8}", "B+I+Ch+I+I+Aa"), // ᠪᠢᠴᠢᠭ
+        ("\u{202F}\u{E291}\u{E2B5}", "Mvs+O+A"),                       //  ᠤᠨ
+        (
+            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{202F}\u{E291}\u{E2B5}",
+            "M+O+A+G+N+N+O+L+Mvs+O+A",
+        ), // ᠮᠣᠩᠭᠣᠯ ᠤᠨ
+        ("\u{E271}\u{E26C}\u{E2B6}\u{E26A}", "A+A+N+Mvs+Aa"), // ᠠᠨ᠎ᠠ (no U+180E char in PUA!)
+        (
+            "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E23E}\u{E2F4}\u{E26C}\u{E2B7}\u{E296}",
+            "B+A+Nirugu+R+Nirugu+M+A+N+U",
+        ), // ᠪᠡ᠊ᠷ᠊ᠮᠠᠨ᠋ᠣ (Nirugu U+E23E)
+        (
+            "\u{E234}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}\u{E2C1}\u{E27F}\u{E317}\u{E27E}\u{E2E8}\u{E237}",
+            "\u{E234}M+O+A+G+N+N+O+L\u{E263}B+I+Ch+I+I+Aa\u{E237}",
+        ), // PUA Birga + PUA Space + PUA Full Stop
+    ];
+
+    for (pua_in, expected_units_str) in test_cases {
+        let u_pure = shaper_pure.shape_units_str(pua_in).unwrap();
+        let u_dual = shaper_dual.shape_units_str(pua_in).unwrap();
+        assert!(u_pure.diagnostics.is_clean(), "{:?}", u_pure.diagnostics);
+        assert!(u_dual.diagnostics.is_clean(), "{:?}", u_dual.diagnostics);
+        assert_eq!(u_pure.value, expected_units_str);
+        assert_eq!(u_dual.value, expected_units_str);
+
+        let n_pure = shaper_pure.normalize_text(pua_in).unwrap();
+        let n_dual = shaper_dual.normalize_text(pua_in).unwrap();
+        assert!(n_pure.diagnostics.is_clean());
+        assert_eq!(n_pure.value, n_dual.value);
+        if !pua_in.contains('\u{E234}') {
+            assert_eq!(
+                ref_shaper
+                    .shape(&n_pure.value)
+                    .unwrap()
+                    .iter()
+                    .map(|u| u.as_str())
+                    .collect::<Vec<_>>()
+                    .join("+"),
+                expected_units_str
+            );
+        }
+    }
+
+    // 4. Verify `FontPool` discriminates Menk-PUA vs Unicode UTN #57 without dual-encoded collision!
+    let mut pool = FontPool::new();
+    pool.push(
+        "utn57",
+        FontShaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
+    );
+    pool.push("menk-pua-dual", shaper_dual);
+
+    let det_pua = pool
+        .detect_text("\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}")
+        .unwrap();
+    assert_eq!(det_pua.status, DetectionStatus::Exact);
+    assert_eq!(det_pua.candidates[0].label, "menk-pua-dual");
+
+    let det_uni = pool.detect_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert_eq!(det_uni.status, DetectionStatus::Exact);
+    assert_eq!(det_uni.candidates[0].label, "utn57");
+
+    // 5. Verify 100% GID accounting in `audit_font_gids`, PUA HTML studio features, and CLI `--encoding pua`!
+    let audit = audit_font_gids(&pure_pua_ttf, 0, &profile_from_pure).unwrap();
+    assert_eq!(audit.mapped_hudum_count, pua_cps.len());
+    assert_eq!(audit.unmapped_hudum_count, 0);
+    assert_eq!(audit.excluded_other_count, 3); // GID #0 (.notdef) + GID #1 (space) + GID #2 ('A')
+    assert_eq!(
+        audit.mapped_hudum_count
+            + audit.unmapped_hudum_count
+            + audit.pua_only_count
+            + audit.excluded_other_count,
+        audit.num_glyphs
+    );
+
+    let mut dropped = profile_from_pure.clone();
+    dropped.rules.pop();
+    let dropped_audit = audit_font_gids(&pure_pua_ttf, 0, &dropped).unwrap();
+    assert_eq!(dropped_audit.unmapped_hudum_count, 1);
+
+    let html = render_calibration_html(&pure_pua_ttf, 0, &profile_from_pure).unwrap();
+    assert!(html.contains("mongol-font-shaper:calib:v2:"));
+    assert!(html.contains("const IS_PUA_PROFILE = PROFILE_META.encoding_class === 'pua';"));
+    assert!(html.contains("value=\"pua_punct\""));
+    assert!(html.contains("value=\"pua_ext\""));
+    assert!(html.contains("All Hudum PUA"));
+    assert!(html.contains("codepoints = cardPuaCodepoints(c);"));
+    assert!(html.contains("data:application/json;charset=utf-8,"));
+    assert!(!html.contains(".innerHTML"));
+    assert!(!html.contains("alert("));
+
+    // Test CLI `init-map --encoding pua` round-trip in a temporary directory.
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mongol_shaper_pua_cli_test_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let font_file = tmp_dir.join("dual.ttf");
+    let out_prof = tmp_dir.join("menk-pua.profile.json");
+    let out_html = tmp_dir.join("menk-pua.html");
+    std::fs::write(&font_file, &dual_ttf).unwrap();
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run_with_io(
+        &[
+            "init-map".to_owned(),
+            font_file.to_str().unwrap().to_owned(),
+            "--id".to_owned(),
+            "menk-pua".to_owned(),
+            "--encoding".to_owned(),
+            "pua".to_owned(),
+            "-o".to_owned(),
+            out_prof.to_str().unwrap().to_owned(),
+            "--html".to_owned(),
+            out_html.to_str().unwrap().to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut stdout,
+        &mut stderr,
+    )
+    .unwrap();
+    assert!(stderr.is_empty());
+    let loaded_cli_prof = FontProfile::from_path(&out_prof).unwrap();
+    assert_eq!(loaded_cli_prof.id, "menk-pua");
+    assert_eq!(loaded_cli_prof.encoding_class, EncodingClass::Pua);
+    assert_eq!(loaded_cli_prof.rules, profile_from_pure.rules);
+    assert!(out_html.is_file());
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

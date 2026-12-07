@@ -35,14 +35,16 @@
 pub mod cli;
 pub mod error;
 pub mod init_map;
+pub(crate) mod menk_pua;
 pub mod pool;
 pub mod profile;
 pub mod shaper;
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
 pub use init_map::{
-    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
-    CalibrationServer, FontGidAuditReport, FontInspectionReport, GidAuditEntry, GidBucket,
+    audit_font_gids, generate_draft_profile, generate_draft_profile_with_encoding, inspect_font,
+    render_calibration_html, CalibrationServer, FontGidAuditReport, FontInspectionReport,
+    GidAuditEntry, GidBucket,
 };
 pub use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 pub use pool::{

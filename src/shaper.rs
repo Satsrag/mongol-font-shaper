@@ -426,9 +426,24 @@ impl FontShaper {
             }
         }
 
-        for group in &groups {
+        for (g_idx, group) in groups.iter().enumerate() {
             let slice_chars = &chars[group.c_start..group.c_end];
             let first_ch = slice_chars[0];
+            let next_group_has_mapped_items = groups.get(g_idx + 1).is_some_and(|ng| {
+                ng.glyphs.iter().any(|&(ngid, _)| {
+                    matches!(
+                        self.table.get(ngid as usize),
+                        Some(CompiledGlyph::Units { .. } | CompiledGlyph::Control(_))
+                    )
+                })
+            });
+            let pua_mvs_bridge = self.encoding_class == EncodingClass::Pua
+                && slice_chars.len() == 1
+                && matches!(first_ch, '\u{180E}' | '\u{202F}')
+                && (current_run.is_some() || next_group_has_mapped_items);
+            let non_unicode_joiner = self.encoding_class != EncodingClass::Unicode
+                && slice_chars.len() == 1
+                && matches!(first_ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}');
 
             // Classify the glyphs produced by this cluster group.
             let mut group_items: Vec<RunItem> = Vec::new();
@@ -478,26 +493,33 @@ impl FontShaper {
                         );
                     }
                     CompiledGlyph::NotDef => {
-                        is_pure_silent = false;
-                        if slice_chars
-                            .iter()
-                            .all(|&c| is_safe_external_passthrough(c, self.encoding_class))
-                        {
-                            // Preserve external punctuation/CJK/ASCII missing from Mongolian-only fonts.
+                        if non_unicode_joiner && matches!(first_ch, '\u{200D}' | '\u{FEFF}') {
+                            // Zero-width joiner / BOM absent from PUA/Z52/LatinMapped cmap -> treat as silent joiner.
+                        } else if pua_mvs_bridge || non_unicode_joiner {
+                            is_pure_silent = false;
                         } else {
-                            diagnostics.push(
-                                DiagnosticIssue::NotDef {
-                                    cluster: group.c_start,
-                                    codepoint: first_ch as u32,
-                                },
-                                keep_detail,
-                            );
+                            is_pure_silent = false;
+                            if slice_chars
+                                .iter()
+                                .all(|&c| is_safe_external_passthrough(c, self.encoding_class))
+                            {
+                                // Preserve external punctuation/CJK/ASCII missing from Mongolian-only fonts.
+                            } else {
+                                diagnostics.push(
+                                    DiagnosticIssue::NotDef {
+                                        cluster: group.c_start,
+                                        codepoint: first_ch as u32,
+                                    },
+                                    keep_detail,
+                                );
+                            }
                         }
                     }
                     CompiledGlyph::Unmapped { has_ink } => {
                         is_pure_silent = false;
-                        if !*has_ink && is_ignorable_mongolian_control(first_ch) {
-                            // Zero-ink unmapped variation selector / joiner -> treat as silent.
+                        if pua_mvs_bridge || (!*has_ink && is_ignorable_mongolian_control(first_ch))
+                        {
+                            // Zero-ink unmapped variation selector / joiner or PUA MVS/NNBSP bridge -> no defect.
                         } else if slice_chars
                             .iter()
                             .all(|&c| is_safe_external_passthrough(c, self.encoding_class))
@@ -517,10 +539,12 @@ impl FontShaper {
                 }
             }
 
-            // Legacy Menk2010 / Baiti / Oyun2010 often map `U+180E` / `U+202F` to `space` (Passthrough)
-            // followed by `U1820_MVS` (`Aa:isol`) or a case suffix. Inside a Mongolian run, preserve
-            // `U+180E` / `U+202F` as a structural `Mvs` control rather than an ASCII `0x20` word break.
-            if matches!(first_ch, '\u{180E}' | '\u{202F}') && current_run.is_some() {
+            // Legacy Menk2010 / Baiti / Oyun2010 / Menk-PUA often map `U+180E` / `U+202F` to `space`
+            // (Passthrough) or lack it in `cmap` (`NotDef` on PUA-only fonts) before `Aa:isol` or a case suffix.
+            // Preserve `U+180E` / `U+202F` as a structural `Mvs` control inside/leading a Mongolian run.
+            if matches!(first_ch, '\u{180E}' | '\u{202F}')
+                && (current_run.is_some() || pua_mvs_bridge)
+            {
                 if group_items.is_empty() {
                     group_items.push(RunItem::Control {
                         cluster: group.c_start,
@@ -587,6 +611,7 @@ impl FontShaper {
                 if let Some(finished) = current_run.take() {
                     finalize_run(
                         &chars,
+                        self.encoding_class,
                         finished,
                         &mut segments,
                         &mut diagnostics,
@@ -601,6 +626,7 @@ impl FontShaper {
         if let Some(finished) = current_run.take() {
             finalize_run(
                 &chars,
+                self.encoding_class,
                 finished,
                 &mut segments,
                 &mut diagnostics,
@@ -687,8 +713,65 @@ fn push_passthrough(segments: &mut Vec<Segment>, text: &str) {
 /// 4. Normalize chachlag `Aa:isol` (dropping redundant preceding `Mvs:control`, or remapping non-MVS isolated `Aa`
 ///    to `Aa:fina` so `0.5.0` never invents a phantom `Mvs`), guard dangling `Mvs:control` tokens, and keep
 ///    `Zwnj` purely as a subchain/segment break (`ExplicitZwnj`-free).
+fn pua_breaks_subchain_between(
+    prev_is_sub_start: bool,
+    prev_init: &[PositionedWrittenUnit],
+    prev_medi: &[PositionedWrittenUnit],
+    curr_isol: &[PositionedWrittenUnit],
+    curr_medi: &[PositionedWrittenUnit],
+    curr_fina: &[PositionedWrittenUnit],
+) -> bool {
+    // 1. Previous PUA glyph is strictly right-closed (`only_fina`: its medial slot ends in `Fina` or `Isol`).
+    if prev_medi
+        .last()
+        .is_some_and(|u| matches!(u.position, UnitPosition::Fina | UnitPosition::Isol))
+    {
+        return true;
+    }
+
+    // 2. Current PUA glyph is strictly left-closed (`only_init`: its medial slot starts with `Init` or `Isol`,
+    //    excluding `Zr`/`Cr` which only carry `Init` in the UTN #57 HUD inventory).
+    if curr_medi.first().is_some_and(|u| {
+        matches!(u.position, UnitPosition::Init | UnitPosition::Isol)
+            && !matches!(u.unit, WrittenUnit::Zr | WrittenUnit::Cr)
+    }) {
+        return true;
+    }
+
+    // 3. Single-unit `Aa` tail (`isol == [Aa:isol]` and `fina == [Aa:fina]`): joins onto `prev` only when
+    //    `prev` ends in an open stem/tooth/belly (`A`, `I`, or `O` at `Init` | `Medi`); otherwise detaches
+    //    as an isolated Chachlag tail (`Aa:isol` -> `Mvs + Aa`).
+    let is_single_aa = curr_isol
+        == [PositionedWrittenUnit::new(
+            WrittenUnit::Aa,
+            UnitPosition::Isol,
+        )]
+        && curr_fina
+            == [PositionedWrittenUnit::new(
+                WrittenUnit::Aa,
+                UnitPosition::Fina,
+            )];
+    if is_single_aa {
+        let prev_active = if prev_is_sub_start {
+            prev_init
+        } else {
+            prev_medi
+        };
+        let joins_aa = prev_active.last().is_some_and(|u| {
+            matches!(u.unit, WrittenUnit::A | WrittenUnit::I | WrittenUnit::O)
+                && matches!(u.position, UnitPosition::Init | UnitPosition::Medi)
+        });
+        if !joins_aa {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn finalize_run(
     chars: &[char],
+    encoding_class: EncodingClass,
     run: ActiveRun,
     segments: &mut Vec<Segment>,
     diagnostics: &mut Diagnostics,
@@ -767,7 +850,37 @@ fn finalize_run(
         }
 
         let sub_start = idx;
-        while idx < filtered.len() && matches!(filtered[idx], RunItem::LetterGlyph { .. }) {
+        idx += 1;
+        while idx < filtered.len() {
+            let RunItem::LetterGlyph {
+                isol: curr_isol,
+                medi: curr_medi,
+                fina: curr_fina,
+                ..
+            } = &filtered[idx]
+            else {
+                break;
+            };
+            if encoding_class == EncodingClass::Pua {
+                let RunItem::LetterGlyph {
+                    init: prev_init,
+                    medi: prev_medi,
+                    ..
+                } = &filtered[idx - 1]
+                else {
+                    unreachable!()
+                };
+                if pua_breaks_subchain_between(
+                    idx - 1 == sub_start,
+                    prev_init,
+                    prev_medi,
+                    curr_isol,
+                    curr_medi,
+                    curr_fina,
+                ) {
+                    break;
+                }
+            }
             idx += 1;
         }
         let sub = &filtered[sub_start..idx];
@@ -943,9 +1056,21 @@ fn finalize_run(
             }
         }
 
+        let preceded_by_zwnj = sub_start > 0
+            && matches!(
+                filtered[sub_start - 1],
+                RunItem::Control {
+                    unit: WrittenUnit::Zwnj,
+                    ..
+                }
+            );
+        let keep_chachlag_aa_isol =
+            preceded_by_mvs || (encoding_class == EncodingClass::Pua && !preceded_by_zwnj);
+
         // Append `selected_slices` to `cur_seg`, enforcing `mongol-norm 0.5.0`'s `Aa:isol` contract:
-        // - `Aa:isol` after `Mvs` owns its implicit leading `Mvs` -> pop explicit preceding `Mvs:control`;
-        // - `Aa:isol` NOT preceded by `Mvs` (e.g. standalone `"ᠠ᠌"` or post-ZWNJ `"ᠪ‌ᠠ᠌"`) -> emit `Aa:fina`
+        // - `Aa:isol` after `Mvs` (or detached Chachlag `Aa` in `EncodingClass::Pua`, which bakes the
+        //   MVS gap directly into the PUA glyph) owns its implicit leading `Mvs` -> pop explicit preceding `Mvs:control`;
+        // - `Aa:isol` NOT preceded by `Mvs` on Unicode fonts (e.g. standalone `"ᠠ᠌"` or post-ZWNJ `"ᠪ‌ᠠ᠌"`) -> emit `Aa:fina`
         //   so `mongol-norm 0.5.0` does not synthesize a phantom `Mvs`.
         let cur_seg = raw_segments.last_mut().unwrap();
         for (k, &(cluster, slot_slice)) in selected_slices.iter().enumerate() {
@@ -955,7 +1080,7 @@ fn finalize_run(
                     && u.unit == WrittenUnit::Aa
                     && u.position == UnitPosition::Isol
                 {
-                    if preceded_by_mvs {
+                    if keep_chachlag_aa_isol {
                         if cur_seg
                             .last()
                             .is_some_and(|(_, prev)| prev.unit == WrittenUnit::Mvs)
