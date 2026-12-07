@@ -5,12 +5,18 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::{Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harfrust::{
     shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Language, Script, ShapeOptions,
     ShaperFont,
 };
 use mongol_norm::{Position, PositionedWrittenUnit, TokenDetail, UnitPosition, WrittenUnit};
+use read_fonts::collections::IntSet;
 use read_fonts::model::glyph::outline::OutlinePen;
 use read_fonts::ps::cff::CffFontRef;
 use read_fonts::tables::glyf::outline::{Outline, OutlineTables, PathContourStart, Unscaled};
@@ -18,10 +24,11 @@ use read_fonts::types::{GlyphId, Tag};
 use read_fonts::{FontRef, TableProvider};
 use serde::{Deserialize, Serialize};
 
-use crate::error::Error;
+use crate::error::{format_positioned_unit, Error};
 use crate::profile::{
-    extract_font_identity_name, format_positioned_unit_list, glyph_has_ink, EncodingClass,
-    FontProfile, GlyphRuleSpec, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
+    compile_profile_for_font, extract_font_identity_name, format_positioned_unit_list,
+    glyph_has_ink, parse_positioned_unit_list, EncodingClass, FontProfile, GlyphRuleSpec,
+    PositionalForms, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
 };
 use crate::shaper::utn57_shaper;
 
@@ -137,9 +144,7 @@ pub fn inspect_font(font_bytes: &[u8], face_index: u32) -> Result<FontInspection
         }
     }
 
-    let has_dynamic_layout = layout_tables
-        .iter()
-        .any(|t| t == "GSUB" || t == "morx");
+    let has_dynamic_layout = layout_tables.iter().any(|t| t == "GSUB" || t == "morx");
 
     let inferred_encoding_class = infer_encoding_class(
         &font_name,
@@ -221,9 +226,8 @@ pub fn generate_draft_profile(
     profile_id_opt: Option<&str>,
 ) -> Result<FontProfile, Error> {
     let report = inspect_font(font_bytes, face_index)?;
-    let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
-        Error::InvalidFont("failed to load font / 无法加载字体".to_owned())
-    })?;
+    let font = Font::new(font_bytes.to_vec(), face_index)
+        .ok_or_else(|| Error::InvalidFont("failed to load font / 无法加载字体".to_owned()))?;
 
     let profile_id = profile_id_opt
         .map(str::to_owned)
@@ -258,7 +262,9 @@ pub fn generate_draft_profile(
     }
 
     let rules = match report.inferred_encoding_class {
-        EncodingClass::Unicode => generate_unicode_rules(&font, num_glyphs, &gid_to_name, &gid_to_cps)?,
+        EncodingClass::Unicode => {
+            generate_unicode_rules(&font, num_glyphs, &gid_to_name, &gid_to_cps)?
+        }
         EncodingClass::Pua | EncodingClass::Z52 | EncodingClass::LatinMapped => {
             generate_codepoint_rules(
                 &font,
@@ -310,45 +316,372 @@ fn sanitize_profile_id(name: &str) -> String {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-struct SemanticTarget {
-    kind_rank: u8,
-    units: String,
-    joining: Option<String>,
-}
-
-impl SemanticTarget {
-    fn from_parts(kind: RuleKind, units: String, joining: Option<String>) -> Self {
-        let kind_rank = match kind {
-            RuleKind::Units => 0,
-            RuleKind::Silent => 1,
-            RuleKind::VisibleFvs => 2,
-            RuleKind::Passthrough => 3,
-            RuleKind::NotDef => 4,
-        };
-        Self {
-            kind_rank,
-            units,
-            joining,
-        }
-    }
-
-    fn kind(&self) -> RuleKind {
-        match self.kind_rank {
-            0 => RuleKind::Units,
-            1 => RuleKind::Silent,
-            2 => RuleKind::VisibleFvs,
-            3 => RuleKind::Passthrough,
-            _ => RuleKind::NotDef,
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExactTarget {
+    Units(PositionalForms),
+    Control(WrittenUnit),
+    NonUnit(RuleKind),
 }
 
 #[derive(Default)]
 struct GidInference {
-    exact_target: Option<SemanticTarget>,
-    probe_votes: BTreeMap<SemanticTarget, usize>,
+    exact_target: Option<ExactTarget>,
+    /// Per-slot votes `[isol, init, medi, fina]` mapping unit-sequence string -> count.
+    slot_votes: [BTreeMap<String, usize>; 4],
+    control_votes: BTreeMap<WrittenUnit, usize>,
+    /// `0 = Silent`, `1 = VisibleFvs`
+    non_unit_votes: BTreeMap<u8, usize>,
     probes: Vec<ShapingProbe>,
+    reached_by_fvs_free_probe: bool,
+}
+
+const fn slot_idx(pos: Position) -> usize {
+    match pos {
+        Position::Isol => 0,
+        Position::Init => 1,
+        Position::Medi => 2,
+        Position::Fina => 3,
+    }
+}
+
+const SLOT_NAMES: [&str; 4] = ["isol", "init", "medi", "fina"];
+
+/// Propagate one canonical `PositionedWrittenUnit` sequence across all 4 subchain slots
+/// (`isol`, `init`, `medi`, `fina`) using UTN #57 crownless visual-equivalence rules:
+/// - Single crownless closed-tail units (`Aa`, `I` at `Isol|Fina`, `U` at `Isol|Fina`):
+///   `{ isol: "<U>:isol", init: "<U>:isol", medi: "<U>:fina", fina: "<U>:fina" }`
+/// - Single or multi-unit sequences starting with crownless open-bottom vowel/glide
+///   (`O`, `I`, `Y`, `W` at `Init|Medi`, e.g. `O:medi`, `I:medi`, `O:medi I:medi`):
+///   leading unit uses `:init` in `(isol, init)` and `:medi` in `(medi, fina)`
+/// - All other shapes (crowned `A:init`, consonants `B:init`/`B:medi`/`B:fina`, bowed ligatures `B:init A:fina`):
+///   uniform across all 4 slots.
+fn derive_positional_forms(positioned: &[PositionedWrittenUnit]) -> PositionalForms {
+    if positioned.is_empty() {
+        return PositionalForms::default();
+    }
+    let first = positioned[0];
+    if positioned.len() == 1 {
+        if matches!(
+            first.unit,
+            WrittenUnit::Aa | WrittenUnit::I | WrittenUnit::U
+        ) && matches!(first.position, UnitPosition::Isol | UnitPosition::Fina)
+        {
+            let u = first.unit.as_str();
+            let isol_s = format!("{u}:isol");
+            let fina_s = format!("{u}:fina");
+            return PositionalForms::new(isol_s.clone(), isol_s, fina_s.clone(), fina_s);
+        }
+        if matches!(
+            first.unit,
+            WrittenUnit::O | WrittenUnit::I | WrittenUnit::Y | WrittenUnit::W
+        ) && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
+        {
+            let u = first.unit.as_str();
+            let init_s = format!("{u}:init");
+            let medi_s = format!("{u}:medi");
+            return PositionalForms::new(init_s.clone(), init_s, medi_s.clone(), medi_s);
+        }
+        return PositionalForms::uniform(format_positioned_unit(first.unit, first.position));
+    }
+
+    if matches!(
+        first.unit,
+        WrittenUnit::O | WrittenUnit::I | WrittenUnit::Y | WrittenUnit::W
+    ) && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
+    {
+        let mut init_vec = positioned.to_vec();
+        init_vec[0] = PositionedWrittenUnit::new(first.unit, UnitPosition::Init);
+        let mut medi_vec = positioned.to_vec();
+        medi_vec[0] = PositionedWrittenUnit::new(first.unit, UnitPosition::Medi);
+        let init_s = format_positioned_unit_list(&init_vec);
+        let medi_s = format_positioned_unit_list(&medi_vec);
+        return PositionalForms::new(init_s.clone(), init_s, medi_s.clone(), medi_s);
+    }
+
+    PositionalForms::uniform(format_positioned_unit_list(positioned))
+}
+
+fn derive_positional_forms_from_str(spec: &str) -> PositionalForms {
+    match parse_positioned_unit_list(spec) {
+        Ok(list) => derive_positional_forms(&list),
+        Err(_) => PositionalForms::uniform(spec),
+    }
+}
+
+/// Partition bucket for full-font `0 .. num_glyphs` GID accounting.
+/// 全字体 `0 .. num_glyphs` 完整字形审计的四分类互斥分桶。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GidBucket {
+    /// Mapped to active shaping rules (`units` / `control` / `silent` / `visible_fvs` / `passthrough` / `not_def`).
+    /// 已映射为胡都木有效塑形规则（`units` / `control` / `silent` / `visible_fvs` 等）。
+    MappedHudum,
+    /// Unmapped Hudum candidate (Hudum `cmap`, Hudum glyph name, or `GSUB`-reachable from pure Hudum inputs).
+    /// 未被探针命中的胡都木候选字形（含胡都木 `cmap`、胡都木字形名、或从纯胡都木码位经 `GSUB` 可达的变体）。
+    UnmappedHudum,
+    /// Mapped exclusively via Private Use Area `U+E000..=U+F8FF` on a `Unicode` font (deferred to standalone PUA profile).
+    /// 在 `Unicode` 字体中仅绑定了私用区 `U+E000..=U+F8FF` 码位、与 Unicode 胡都木塑形无关的字形（留待独立 `menk-pua` 配置处理）。
+    PuaOnly,
+    /// `.notdef` (`GID #0`), whitespace, punctuation/digits, Latin/CJK, or Extended Mongolian (`U+1843..U+18AA`).
+    /// `.notdef`（`GID #0`）、空白、标点数字、拉丁/汉字，或非纯胡都木可达的托忒/锡伯/满/阿礼嘎礼扩展字形。
+    ExcludedOther,
+}
+
+/// Per-GID audit and calibration record covering a single glyph (`0 .. num_glyphs - 1`).
+/// 单个 `GID`（`0 .. num_glyphs - 1`）的完整审计与标定元数据记录。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GidAuditEntry {
+    /// Glyph ID (`0 .. num_glyphs - 1`) / 字形编号。
+    pub gid: u16,
+    /// Full-font accounting bucket / 所属四分类审计分桶。
+    pub bucket: GidBucket,
+    /// Non-synthesized `post` / `CFF` glyph name, if present / 非合成真实字形名（若有）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glyph_name: Option<String>,
+    /// Candidate `glyph_names` to emit on export (includes `u18..` <-> `uni18..` alias when applicable) / 导出规则使用的字形名锚点列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rule_glyph_names: Vec<String>,
+    /// All `cmap` Unicode/PUA codepoints mapped to this GID formatted as `"U+XXXX"` / 该 GID 在 `cmap` 中映射的全部码位。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cmap_codepoints: Vec<String>,
+    /// Whether this glyph draws visible ink outlines / 是否包含可见笔墨轮廓。
+    pub has_ink: bool,
+    /// Whether this GID is reachable in `GSUB` from pure Hudum base/control codepoints / 是否可从纯胡都木码位经 `GSUB` 派生。
+    pub in_hudum_gsub_closure: bool,
+    /// Active rule kind (`None` means `ignore / unmapped`, excluded from JSON profile export) / 当前规则类别（`None` 表示忽略/未分配）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RuleKind>,
+    /// 4-slot positioned written units when `kind == Some(RuleKind::Units)` / 四槽位字形单元映射。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forms: Option<PositionalForms>,
+    /// Structural control unit when `kind == Some(RuleKind::Control)` / 结构控制单元名（`Mvs`/`Nirugu`/`Zwnj`）。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub control: String,
+    /// Dynamic shaping probes hitting this exact GID / 命中该 GID 的动态塑形探针列表。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub probes: Vec<ShapingProbe>,
+    /// Flagged `true` when human verification or unit assignment is needed / 是否需要人工复核或分配单元。
+    pub review: bool,
+    /// Diagnostic / probe / collision / unmapped explanation note / 探针来源、同字母冲突或未映射原因说明。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+/// Complete `0 .. num_glyphs` accounting report for a font against a [`FontProfile`].
+/// 字体全量 `0 .. num_glyphs` GID 四分类完整对账报告。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontGidAuditReport {
+    /// Internal PostScript or family name / 字体内部标识名称。
+    pub font_name: String,
+    /// Profile encoding class / 配置编码流派类别。
+    pub encoding_class: EncodingClass,
+    /// Total glyph count (`entries.len()`) / 字体总字形数。
+    pub num_glyphs: usize,
+    /// Count of GIDs in [`GidBucket::MappedHudum`] / 已映射胡都木字形数。
+    pub mapped_hudum_count: usize,
+    /// Count of [`GidBucket::MappedHudum`] GIDs flagged `review == true` / 已映射但需人工复核的字形数。
+    pub review_mapped_count: usize,
+    /// Count of GIDs in [`GidBucket::UnmappedHudum`] / 未映射胡都木候选字形数。
+    pub unmapped_hudum_count: usize,
+    /// Count of GIDs in [`GidBucket::PuaOnly`] / 纯私用区字形数。
+    pub pua_only_count: usize,
+    /// Count of GIDs in [`GidBucket::ExcludedOther`] / 其他非胡都木排除字形数。
+    pub excluded_other_count: usize,
+    /// Per-GID entries in strict ascending order `0 .. num_glyphs - 1` / 按 GID 严格升序排列的全量条目。
+    pub entries: Vec<GidAuditEntry>,
+}
+
+fn is_hudum_unicode_cp(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x180A..=0x180F | 0x1820..=0x1842 | 0x200C..=0x200D | 0x202F | 0x25CC
+    )
+}
+
+/// Extract all 4-hex-digit `18XX` codepoints embedded after `uni` / `U` / `u` prefixes in a glyph name
+/// (including concatenated ligatures such as `uni18201843` -> `[0x1820, 0x1843]`).
+fn extract_18xx_codepoints_from_name(name: &str) -> Vec<u32> {
+    let bytes = name.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let prefix_len = if bytes[i..].starts_with(b"uni18")
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            Some(3usize)
+        } else if (bytes[i..].starts_with(b"U18") || bytes[i..].starts_with(b"u18"))
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        {
+            Some(1usize)
+        } else {
+            None
+        };
+
+        if let Some(plen) = prefix_len {
+            let mut cur = i + plen;
+            let mut parsed_any = false;
+            while cur + 4 <= bytes.len() && &bytes[cur..cur + 2] == b"18" {
+                if let Ok(hex_str) = std::str::from_utf8(&bytes[cur..cur + 4]) {
+                    if hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        if let Ok(cp) = u32::from_str_radix(hex_str, 16) {
+                            out.push(cp);
+                            parsed_any = true;
+                            cur += 4;
+                            continue;
+                        }
+                    }
+                }
+                break;
+            }
+            if parsed_any {
+                i = cur;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Returns `true` if `name` is a real (non-component, non-synthetic) pure Hudum glyph name,
+/// excluding Extended Mongolian (`U+1843..U+18AA`, `_LVS` Todo long vowel sign, `U+1807` Sibe)
+/// and punctuation/digits (`U+1800..U+1809`, `U+1810..U+1819`).
+fn is_pure_hudum_glyph_name(name: &str) -> bool {
+    if name.is_empty() || name == ".notdef" || name.starts_with('_') {
+        return false;
+    }
+    if let Some(digits) = name.strip_prefix("glyph") {
+        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let upper = name.to_ascii_uppercase();
+    // Exclude Todo Long Vowel Sign (`U+1843`, `LVS`) contextual glyphs unless GSUB-reachable from pure Hudum.
+    if upper.ends_with("_LVS") || upper.contains("_LVS_") || upper.contains(".LVS") {
+        return false;
+    }
+    let cps = extract_18xx_codepoints_from_name(name);
+    if !cps.is_empty() {
+        return cps
+            .iter()
+            .all(|&cp| (0x180A..=0x180F).contains(&cp) || (0x1820..=0x1842).contains(&cp));
+    }
+    [
+        "FVS1", "FVS2", "FVS3", "FVS4", "UFVS1", "UFVS2", "UFVS3", "UFVS4", "DFVS1", "DFVS2",
+        "DFVS3", "DFVS4", "MVS", "UMVS", "DMVS", "MSC", "MMSC", "DMSC", "NNBSP", "NIRUGU", "ZWJ",
+        "ZWNJ", "DZWJ", "DZWNJ", "U200C", "U200D", "U202F",
+    ]
+    .iter()
+    .any(|tok| {
+        upper == *tok
+            || upper.starts_with(&format!("{tok}."))
+            || upper.starts_with(&format!("{tok}_"))
+    })
+}
+
+/// Compute the transitive `GSUB` glyph closure starting from pure Hudum base & control `cmap` GIDs
+/// (`U+180A..=U+180F`, `U+1820..=U+1842`, `U+200C..=U+200D`, `U+202F`, `U+25CC`), covering
+/// `SingleSubst`, `MultipleSubst`, `AlternateSubst`, `LigatureSubst`, `Context`, `ChainedContext`,
+/// `ReverseChainSingleSubst`, and `Extension` subtables.
+fn compute_hudum_gsub_closure(
+    font_ref: &FontRef<'_>,
+    gid_to_cps: &HashMap<u16, Vec<u32>>,
+) -> HashSet<u16> {
+    let mut seeds: IntSet<GlyphId> = IntSet::empty();
+    for (&gid, cps) in gid_to_cps {
+        if gid != 0 && cps.iter().any(|&cp| is_hudum_unicode_cp(cp)) {
+            seeds.insert(GlyphId::new(u32::from(gid)));
+        }
+    }
+    if seeds.is_empty() {
+        return HashSet::new();
+    }
+
+    if let Ok(gsub) = font_ref.gsub() {
+        // Start strictly from top-level feature lookups (`collect_lookups(&IntSet::all())`) so nested
+        // contextual child lookups (e.g. Todo `U+1843` LVS lookahead rules) only fire when their
+        // parent `Context`/`ChainedContext` backtrack/input/lookahead conditions match `seeds`.
+        let mut lookups = gsub
+            .collect_lookups(&IntSet::all())
+            .unwrap_or_else(|_| IntSet::empty());
+        if lookups.is_empty() {
+            if let Ok(lookup_list) = gsub.lookup_list() {
+                let count = lookup_list.lookup_count();
+                if count > 0 {
+                    lookups.insert_range(0..=count - 1);
+                }
+            }
+        }
+        if gsub.closure_glyphs(&lookups, &mut seeds).is_err() {
+            // Fault-tolerant per-lookup fallback if a single malformed lookup errors out.
+            if let Ok(lookup_list) = gsub.lookup_list() {
+                let count = lookup_list.lookup_count();
+                for _stage in 0..8 {
+                    let prev_len = seeds.len();
+                    for idx in 0..count {
+                        let mut one = IntSet::empty();
+                        one.insert(idx);
+                        let _ = gsub.closure_glyphs(&one, &mut seeds);
+                    }
+                    if seeds.len() == prev_len {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    seeds
+        .iter()
+        .filter_map(|gid| u16::try_from(gid.to_u32()).ok())
+        .filter(|&g| g != 0)
+        .collect()
+}
+
+fn build_portable_glyph_names(gname: &str) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    names.insert(gname.to_owned());
+    // Add `mongfontbuilder` <-> Noto alias (`uni18XX.` <-> `u18XX.`) when applicable.
+    if let Some(rest) = gname.strip_prefix("uni18") {
+        if rest.len() >= 3 && rest.as_bytes()[2] == b'.' {
+            names.insert(format!("u18{rest}"));
+        }
+    } else if let Some(rest) = gname.strip_prefix("u18") {
+        if rest.len() >= 3 && rest.as_bytes()[2] == b'.' {
+            names.insert(format!("uni18{rest}"));
+        }
+    }
+    names.into_iter().collect()
+}
+
+fn infer_base_hudum_letter_cp(
+    gid: u16,
+    gid_to_name: &HashMap<u16, String>,
+    gid_to_cps: &HashMap<u16, Vec<u32>>,
+    probes: &[ShapingProbe],
+) -> Option<u32> {
+    if let Some(name) = gid_to_name.get(&gid) {
+        if let Some(&first_cp) = extract_18xx_codepoints_from_name(name).first() {
+            if (0x1820..=0x1842).contains(&first_cp) {
+                return Some(first_cp);
+            }
+        }
+    }
+    if let Some(cps) = gid_to_cps.get(&gid) {
+        if let Some(&cp) = cps.iter().find(|&&c| (0x1820..=0x1842).contains(&c)) {
+            return Some(cp);
+        }
+    }
+    if let Some(p) = probes.first() {
+        let idx = p.cluster.unwrap_or(0);
+        if let Some(ch) = p.text.chars().nth(idx) {
+            let cp = ch as u32;
+            if (0x1820..=0x1842).contains(&cp) {
+                return Some(cp);
+            }
+        }
+    }
+    None
 }
 
 fn generate_unicode_rules(
@@ -369,7 +702,8 @@ fn generate_unicode_rules(
     // 第一轮：直接解析明确的 `post` / `CFF` 字形名称（如 Noto / `mongfontbuilder` 标准名及通用控制符名）。
     for gid in 1..(num_glyphs.min(u16::MAX as usize) as u16) {
         if let Some(name) = gid_to_name.get(&gid) {
-            if let Some(target) = parse_known_glyph_name(font, gid, name, &hudum_vocab, &hud_inventory)
+            if let Some(target) =
+                parse_known_glyph_name(font, gid, name, &hudum_vocab, &hud_inventory)
             {
                 per_gid.entry(gid).or_default().exact_target = Some(target);
             }
@@ -378,48 +712,18 @@ fn generate_unicode_rules(
         if let Some(cps) = gid_to_cps.get(&gid) {
             for &cp in cps {
                 let direct_target = match cp {
-                    0x25CC => Some(SemanticTarget::from_parts(
-                        RuleKind::VisibleFvs,
-                        String::new(),
-                        None,
-                    )),
-                    0x180A => Some(SemanticTarget::from_parts(
-                        RuleKind::Units,
-                        "Nirugu".to_owned(),
-                        None,
-                    )),
-                    0x200C => Some(SemanticTarget::from_parts(
-                        RuleKind::Units,
-                        "Zwnj".to_owned(),
-                        None,
-                    )),
-                    0x200D => Some(SemanticTarget::from_parts(
-                        RuleKind::Silent,
-                        String::new(),
-                        None,
-                    )),
-                    0x180B..=0x180F => {
-                        let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid)))
-                            && cp != 0x180E
-                        {
+                    0x25CC => Some(ExactTarget::NonUnit(RuleKind::VisibleFvs)),
+                    0x180A => Some(ExactTarget::Control(WrittenUnit::Nirugu)),
+                    0x200C | 0x200D => Some(ExactTarget::NonUnit(RuleKind::Silent)),
+                    0x180E | 0x202F => Some(ExactTarget::Control(WrittenUnit::Mvs)),
+                    0x180B..=0x180D | 0x180F => {
+                        let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
                             RuleKind::VisibleFvs
-                        } else if cp == 0x180E {
-                            RuleKind::Units
                         } else {
                             RuleKind::Silent
                         };
-                        let units = if cp == 0x180E {
-                            "Mvs".to_owned()
-                        } else {
-                            String::new()
-                        };
-                        Some(SemanticTarget::from_parts(kind, units, None))
+                        Some(ExactTarget::NonUnit(kind))
                     }
-                    0x202F => Some(SemanticTarget::from_parts(
-                        RuleKind::Units,
-                        "Mvs".to_owned(),
-                        None,
-                    )),
                     _ => None,
                 };
                 if let Some(t) = direct_target {
@@ -433,7 +737,7 @@ fn generate_unicode_rules(
     }
 
     // Pass 2: Run canonical shaping probes to attach portable `ShapingProbe`s AND infer vendor/nameless glyphs!
-    // 第二轮：运行内置标准蒙古文探针词库，为已有规则挂载便携 `probes`（通吃无名字形 `.otf`），并为蒙科立/奥云/德力海/Baiti 推断映射！
+    // 第二轮：运行内置标准蒙古文探针词库，为已有规则挂载便携 `probes`（通吃无名字形 `.otf`），并为蒙科立/奥云/德力海/Baiti 按槽位推断映射！
     let language = Language::new("mn");
     let shaper_font = ShaperFont::new(font);
 
@@ -443,14 +747,13 @@ fn generate_unicode_rules(
         if let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) {
             for (g_idx, &(gid, cluster)) in glyphs.iter().enumerate() {
                 if cluster == 1 && gid != 0 {
-                    let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-                        RuleKind::VisibleFvs
+                    let rank = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
+                        1u8 // VisibleFvs
                     } else {
-                        RuleKind::Silent
+                        0u8 // Silent
                     };
-                    let target = SemanticTarget::from_parts(kind, String::new(), None);
                     let entry = per_gid.entry(gid).or_default();
-                    *entry.probe_votes.entry(target).or_insert(0) += 1;
+                    *entry.non_unit_votes.entry(rank).or_insert(0) += 1;
                     push_gid_probe(
                         &mut entry.probes,
                         ShapingProbe {
@@ -465,9 +768,10 @@ fn generate_unicode_rules(
         }
     }
 
-    // 2b. Canonical word & syllable probe suite.
+    // 2b. Canonical word & syllable probe suite (using `shape_detailed_raw` so raw HUD inventory
+    //     units like `A:isol`, `G:fina`, `H:medi`, `Hx:medi`, `B2`, `Dd`, `Cr` are preserved before E1-E9 expansion).
     for probe_str in build_canonical_probe_words() {
-        let Ok(tokens) = utn57_shaper().shape_detailed(&probe_str) else {
+        let Ok(tokens) = utn57_shaper().shape_detailed_raw(&probe_str) else {
             continue;
         };
         let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) else {
@@ -486,100 +790,287 @@ fn generate_unicode_rules(
         );
     }
 
-    // Consolidate per-GID inferences into portable family-level `GlyphRuleSpec` rules.
-    // Keep 1 clean representative probe per distinct GID so nameless `post v3.0` fonts bind 100% of variant GIDs!
-    // 将单字形推断结果归并为家族级规则，并为每个不同的 GID 保留 1 条最优探针，确保 `post v3.0` 无名黑盒字体 100% 命中全部变体字形！
-    #[derive(Default)]
-    struct MergedRule {
-        glyph_names: BTreeSet<String>,
-        probes: Vec<ShapingProbe>,
-        fallback_gids: Vec<u16>,
-        review: bool,
-        sample_notes: Vec<String>,
+    // Consolidate per-GID inferences in strict ascending GID order (one rule per mapped GID, never hiding sibling GIDs!).
+    // 按严格 GID 升序逐字形生成独立规则（一 GID 一规则，绝不合并隐藏同目标兄弟字形！）。
+    #[derive(Clone)]
+    enum ResolvedPayload {
+        Units(PositionalForms),
+        Control(WrittenUnit),
+        NonUnit(RuleKind),
     }
 
-    let mut merged: BTreeMap<SemanticTarget, MergedRule> = BTreeMap::new();
+    struct ResolvedGid {
+        gid: u16,
+        payload: ResolvedPayload,
+        is_inferred: bool,
+        slot_conflict_notes: Vec<String>,
+        base_cp: Option<u32>,
+    }
 
     let mut sorted_gids: Vec<u16> = per_gid.keys().copied().collect();
     sorted_gids.sort_unstable();
 
+    let mut resolved: Vec<ResolvedGid> = Vec::with_capacity(sorted_gids.len());
+    let mut base_slot_groups: HashMap<(u32, usize, String), Vec<u16>> = HashMap::new();
+
     for gid in sorted_gids {
+        if gid == 0 {
+            continue;
+        }
         let inf = &per_gid[&gid];
-        let (target, needs_review) = if let Some(exact) = &inf.exact_target {
-            (exact.clone(), false)
-        } else if !inf.probe_votes.is_empty() {
-            let total_distinct = inf.probe_votes.len();
-            let best = inf
-                .probe_votes
+        let mut slot_conflict_notes: Vec<String> = Vec::new();
+
+        let (payload, is_inferred) = if let Some(exact) = &inf.exact_target {
+            let p = match exact {
+                ExactTarget::Units(forms) => ResolvedPayload::Units(forms.clone()),
+                ExactTarget::Control(u) => ResolvedPayload::Control(*u),
+                ExactTarget::NonUnit(k) => ResolvedPayload::NonUnit(k.clone()),
+            };
+            (p, false)
+        } else if inf.slot_votes.iter().any(|m| !m.is_empty()) {
+            // Resolve per-slot winners `[isol, init, medi, fina]`.
+            let mut observed: [Option<(String, usize)>; 4] = [None, None, None, None];
+            for s in 0..4 {
+                if !inf.slot_votes[s].is_empty() {
+                    if inf.slot_votes[s].len() > 1 {
+                        let detail = inf.slot_votes[s]
+                            .iter()
+                            .map(|(u, c)| format!("{u}:{c}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        slot_conflict_notes.push(format!("{}({detail})", SLOT_NAMES[s]));
+                    }
+                    let best = inf.slot_votes[s]
+                        .iter()
+                        .max_by_key(|(_, &cnt)| cnt)
+                        .map(|(u, &cnt)| (u.clone(), cnt))
+                        .unwrap();
+                    observed[s] = Some(best);
+                }
+            }
+
+            // Pick the highest-vote observed slot as the propagation seed, then overlay all observed slots.
+            let seed_spec = observed
+                .iter()
+                .filter_map(|o| o.as_ref())
+                .max_by_key(|(_, cnt)| *cnt)
+                .map(|(u, _)| u.as_str())
+                .unwrap_or("A:isol");
+
+            let propagated = derive_positional_forms_from_str(seed_spec);
+            let expected_arr = [
+                &propagated.isol,
+                &propagated.init,
+                &propagated.medi,
+                &propagated.fina,
+            ];
+            for s in 0..4 {
+                if let Some((obs_u, _)) = &observed[s] {
+                    if obs_u != expected_arr[s] {
+                        slot_conflict_notes.push(format!(
+                            "cross-slot {}: '{}' vs propagated '{}'",
+                            SLOT_NAMES[s], obs_u, expected_arr[s]
+                        ));
+                    }
+                }
+            }
+
+            let forms = PositionalForms {
+                isol: observed[0]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.isol),
+                init: observed[1]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.init),
+                medi: observed[2]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.medi),
+                fina: observed[3]
+                    .as_ref()
+                    .map(|(u, _)| u.clone())
+                    .unwrap_or(propagated.fina),
+            };
+            (ResolvedPayload::Units(forms), true)
+        } else if !inf.control_votes.is_empty() {
+            if inf.control_votes.len() > 1 {
+                slot_conflict_notes.push("multiple control votes".to_owned());
+            }
+            let best = *inf
+                .control_votes
                 .iter()
                 .max_by_key(|(_, &cnt)| cnt)
-                .map(|(t, _)| t.clone())
-                .unwrap();
-            (best, total_distinct > 1)
+                .unwrap()
+                .0;
+            (ResolvedPayload::Control(best), true)
+        } else if !inf.non_unit_votes.is_empty() {
+            let best_rank = *inf
+                .non_unit_votes
+                .iter()
+                .max_by_key(|(_, &cnt)| cnt)
+                .unwrap()
+                .0;
+            let kind = if best_rank == 1 {
+                RuleKind::VisibleFvs
+            } else {
+                RuleKind::Silent
+            };
+            (ResolvedPayload::NonUnit(kind), true)
         } else {
             continue;
         };
 
-        let bucket = merged.entry(target).or_default();
-        if needs_review {
-            bucket.review = true;
-        }
-        if let Some(gname) = gid_to_name.get(&gid) {
-            bucket.glyph_names.insert(gname.clone());
-            // Also add mongfontbuilder <-> Noto alias (`uniXXXX.` <-> `uXXXX.`) when applicable!
-            // 自动补充 Noto 与 `mongfontbuilder` 常见命名前缀同义词（`uni1820.` <-> `u1820.`），增强跨字体兼容性！
-            if let Some(rest) = gname.strip_prefix("uni18") {
-                bucket.glyph_names.insert(format!("u18{rest}"));
-            } else if let Some(rest) = gname.strip_prefix("u18") {
-                if rest.len() >= 3 && rest.as_bytes()[2] == b'.' {
-                    bucket.glyph_names.insert(format!("uni18{rest}"));
+        let base_cp = if let ResolvedPayload::Units(forms) = &payload {
+            let cp = infer_base_hudum_letter_cp(gid, gid_to_name, gid_to_cps, &inf.probes);
+            if let Some(c) = cp {
+                let slot_strs = [&forms.isol, &forms.init, &forms.medi, &forms.fina];
+                for (s, slot_val) in slot_strs.iter().enumerate() {
+                    if !inf.slot_votes[s].is_empty() {
+                        base_slot_groups
+                            .entry((c, s, (*slot_val).clone()))
+                            .or_default()
+                            .push(gid);
+                    }
                 }
             }
-        }
-        if let Some(best_probe) = inf.probes.first() {
-            if !bucket
-                .probes
-                .iter()
-                .any(|p| p.text == best_probe.text && p.glyph_index == best_probe.glyph_index)
-            {
-                bucket.probes.push(best_probe.clone());
-            }
-            if bucket.sample_notes.len() < 2 {
-                let sample = format!("{}[{}]", best_probe.text, best_probe.glyph_index);
-                if !bucket.sample_notes.contains(&sample) {
-                    bucket.sample_notes.push(sample);
-                }
-            }
-        }
-        if !gid_to_name.contains_key(&gid) && inf.probes.is_empty() {
-            bucket.fallback_gids.push(gid);
-        }
-    }
-
-    let mut out_rules = Vec::with_capacity(merged.len());
-    for (target, item) in merged {
-        let gid = if item.glyph_names.is_empty() && item.probes.is_empty() {
-            item.fallback_gids.first().copied()
+            cp
         } else {
             None
         };
-        let note = if item.review && !item.sample_notes.is_empty() {
-            format!(
-                "inferred from probes ({}) / 由探针自动推断，建议核对",
-                item.sample_notes.join(", ")
-            )
+
+        resolved.push(ResolvedGid {
+            gid,
+            payload,
+            is_inferred,
+            slot_conflict_notes,
+            base_cp,
+        });
+    }
+
+    let inferred_gids: HashSet<u16> = resolved
+        .iter()
+        .filter(|r| r.is_inferred)
+        .map(|r| r.gid)
+        .collect();
+
+    let mut out_rules = Vec::with_capacity(resolved.len());
+    for item in resolved {
+        let gid = item.gid;
+        let inf = &per_gid[&gid];
+
+        let conflicting_votes = item.is_inferred && !item.slot_conflict_notes.is_empty();
+        let fvs_only = item.is_inferred && !inf.probes.is_empty() && !inf.reached_by_fvs_free_probe;
+
+        let mut collision_siblings: Vec<u16> = Vec::new();
+        let mut collided_slots: Vec<String> = Vec::new();
+        if let (Some(cp), ResolvedPayload::Units(forms)) = (item.base_cp, &item.payload) {
+            let slot_strs = [&forms.isol, &forms.init, &forms.medi, &forms.fina];
+            let mut sib_set = std::collections::BTreeSet::new();
+            for (s, slot_val) in slot_strs.iter().enumerate() {
+                if !inf.slot_votes[s].is_empty() {
+                    if let Some(group) = base_slot_groups.get(&(cp, s, (*slot_val).clone())) {
+                        if group.len() > 1 && group.iter().any(|g| inferred_gids.contains(g)) {
+                            collided_slots.push(format!("{}={}", SLOT_NAMES[s], slot_val));
+                            for &sg in group {
+                                if sg != gid {
+                                    sib_set.insert(sg);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            collision_siblings = sib_set.into_iter().collect();
+        }
+        let has_collision = !collision_siblings.is_empty();
+        let needs_review = conflicting_votes || fvs_only || has_collision;
+
+        let glyph_names = gid_to_name
+            .get(&gid)
+            .map(|n| build_portable_glyph_names(n))
+            .unwrap_or_default();
+
+        let codepoints = if glyph_names.is_empty() && inf.probes.is_empty() {
+            gid_to_cps
+                .get(&gid)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|&cp| {
+                    !(0xE000..=0xF8FF).contains(&cp)
+                        && matches!(cp, 0x180A..=0x180F | 0x200C..=0x200D | 0x202F | 0x25CC)
+                })
+                .map(|cp| format!("U+{cp:04X}"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let fallback_gid =
+            if glyph_names.is_empty() && codepoints.is_empty() && inf.probes.is_empty() {
+                Some(gid)
+            } else {
+                None
+            };
+
+        let mut reasons: Vec<String> = Vec::new();
+        if let Some(p) = inf.probes.first() {
+            reasons.push(format!("probe {}[{}]", p.text, p.glyph_index));
+        }
+        if conflicting_votes {
+            reasons.push(format!(
+                "within-slot probe conflict ({}) / 同槽位探针投票分歧",
+                item.slot_conflict_notes.join("; ")
+            ));
+        }
+        if fvs_only {
+            reasons.push("only reached via explicit FVS probe / 仅由显式 FVS 探针触发".to_owned());
+        }
+        if has_collision {
+            let sib_desc = collision_siblings
+                .iter()
+                .take(5)
+                .map(|&sg| match gid_to_name.get(&sg) {
+                    Some(n) => format!("#{sg}({n})"),
+                    None => format!("#{sg}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let suffix = if collision_siblings.len() > 5 {
+                format!(", +{} more", collision_siblings.len() - 5)
+            } else {
+                String::new()
+            };
+            let cp = item.base_cp.unwrap_or(0);
+            reasons.push(format!(
+                "same-letter slot collision on U+{cp:04X} ({}) with {sib_desc}{suffix} / 同字母多字形在同一位置槽位归入相同目标，请核对变体差异",
+                collided_slots.join(", ")
+            ));
+        }
+
+        let note = if needs_review {
+            format!("GID #{gid}: {}", reasons.join("; "))
         } else {
             String::new()
         };
+
+        let (kind, forms, control) = match item.payload {
+            ResolvedPayload::Units(f) => (RuleKind::Units, Some(f), String::new()),
+            ResolvedPayload::Control(u) => (RuleKind::Control, None, u.as_str().to_owned()),
+            ResolvedPayload::NonUnit(k) => (k, None, String::new()),
+        };
+
         out_rules.push(GlyphRuleSpec {
-            kind: target.kind(),
-            units: target.units,
-            joining: target.joining,
-            glyph_names: item.glyph_names.into_iter().collect(),
-            codepoints: Vec::new(),
-            probes: item.probes,
-            gid,
-            review: item.review,
+            kind,
+            forms,
+            control,
+            glyph_names,
+            codepoints,
+            probes: inf.probes.clone(),
+            gid: fallback_gid,
+            review: needs_review,
             note,
         });
     }
@@ -598,7 +1089,9 @@ fn generate_codepoint_rules(
         for &cp in cps {
             let include = match encoding_class {
                 EncodingClass::Pua => (0xE000..=0xF8FF).contains(&cp),
-                EncodingClass::Z52 => (0x1820..=0x18AA).contains(&cp) || (0xE000..=0xF8FF).contains(&cp),
+                EncodingClass::Z52 => {
+                    (0x1820..=0x18AA).contains(&cp) || (0xE000..=0xF8FF).contains(&cp)
+                }
                 EncodingClass::LatinMapped => (0x0021..=0x007E).contains(&cp),
                 EncodingClass::Unicode => false,
             };
@@ -617,28 +1110,28 @@ fn generate_codepoint_rules(
                 .as_deref()
                 .is_some_and(|n| n.to_ascii_lowercase().contains("birga"));
 
-        let (kind, units, review, note) = if is_known_punct {
+        let (kind, forms, review, note) = if is_known_punct {
             (
                 RuleKind::Passthrough,
-                String::new(),
+                None,
                 true,
                 format!("PUA punctuation candidate U+{cp:04X} / 疑似标点码位，请核对"),
             )
         } else {
             (
                 RuleKind::Units,
-                "A:isol".to_owned(),
+                Some(PositionalForms::uniform("A:isol")),
                 true,
                 format!(
-                    "TODO: fill PositionedWrittenUnit for U+{cp:04X} (gid #{gid}) / 待填写该码位对应的字形单元"
+                    "TODO: fill 4-slot PositionedWrittenUnits for U+{cp:04X} (gid #{gid}) / 待填写该码位对应的四槽位字形单元"
                 ),
             )
         };
 
         rules.push(GlyphRuleSpec {
             kind,
-            units,
-            joining: None,
+            forms,
+            control: String::new(),
             glyph_names: gname_opt.into_iter().collect(),
             codepoints: vec![format!("U+{cp:04X}")],
             probes: Vec::new(),
@@ -734,19 +1227,22 @@ fn align_probe_tokens_and_glyphs(
         token_spans.push((start, cursor, tok));
     }
 
+    let probe_has_fvs = has_fvs_char(probe_str);
     // Group output glyphs into non-silent primary glyphs + zero-ink trailing FVS/helper glyphs.
     let mut g_idx = 0usize;
     while g_idx < glyphs.len() {
         let (gid, c_start) = glyphs[g_idx];
         let ch = chars.get(c_start).copied().unwrap_or('\0');
 
-        // Zero-ink FVS / ZWJ helper glyph -> Silent.
-        if matches!(ch as u32, 0x180B..=0x180D | 0x180F | 0x200D)
+        // Zero-ink FVS / ZWNJ / ZWJ helper glyph -> Silent.
+        if matches!(ch as u32, 0x180B..=0x180D | 0x180F | 0x200C | 0x200D)
             && !glyph_has_ink(font, GlyphId::new(u32::from(gid)))
         {
-            let target = SemanticTarget::from_parts(RuleKind::Silent, String::new(), None);
             let entry = per_gid.entry(gid).or_default();
-            *entry.probe_votes.entry(target).or_insert(0) += 1;
+            if !probe_has_fvs {
+                entry.reached_by_fvs_free_probe = true;
+            }
+            *entry.non_unit_votes.entry(0).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
                 ShapingProbe {
@@ -766,12 +1262,14 @@ fn align_probe_tokens_and_glyphs(
             let (ngid, nc) = glyphs[next_g];
             let nch = chars.get(nc).copied().unwrap_or('\0');
             let is_zero_fvs = (nc == c_start
-                || matches!(nch as u32, 0x180B..=0x180D | 0x180F | 0x200D))
+                || matches!(nch as u32, 0x180B..=0x180D | 0x180F | 0x200C | 0x200D))
                 && !glyph_has_ink(font, GlyphId::new(u32::from(ngid)));
             if is_zero_fvs {
-                let target = SemanticTarget::from_parts(RuleKind::Silent, String::new(), None);
                 let entry = per_gid.entry(ngid).or_default();
-                *entry.probe_votes.entry(target).or_insert(0) += 1;
+                if !probe_has_fvs {
+                    entry.reached_by_fvs_free_probe = true;
+                }
+                *entry.non_unit_votes.entry(0).or_insert(0) += 1;
                 push_gid_probe(
                     &mut entry.probes,
                     ShapingProbe {
@@ -800,9 +1298,24 @@ fn align_probe_tokens_and_glyphs(
                 .map(|&(_, _, t)| t)
                 .collect();
 
-            if let Some(target) = infer_target_from_covered_tokens(&covered, hud_inventory) {
+            if let Some(obs) = infer_probe_observation(&covered, hud_inventory) {
                 let entry = per_gid.entry(gid).or_default();
-                *entry.probe_votes.entry(target).or_insert(0) += 1;
+                if !probe_has_fvs {
+                    entry.reached_by_fvs_free_probe = true;
+                }
+                match obs {
+                    ProbeObservation::SlotUnits(slot, units_str) => {
+                        *entry.slot_votes[slot_idx(slot)]
+                            .entry(units_str)
+                            .or_insert(0) += 1;
+                    }
+                    ProbeObservation::Control(ctrl) => {
+                        *entry.control_votes.entry(ctrl).or_insert(0) += 1;
+                    }
+                    ProbeObservation::Silent => {
+                        *entry.non_unit_votes.entry(0).or_insert(0) += 1;
+                    }
+                }
                 push_gid_probe(
                     &mut entry.probes,
                     ShapingProbe {
@@ -816,10 +1329,11 @@ fn align_probe_tokens_and_glyphs(
         } else if c_end == c_start && matches!(ch, '\u{180E}' | '\u{202F}') {
             // Shared-cluster MVS + chachlag vowel (`[mvs.vert, U1820_MVS]` both at cluster `c_start`):
             // the leading glyph at `g_idx` is the `Mvs` separator glyph itself.
-            // 共享字符簇的 MVS + 隔音尾元音（如 `[mvs.vert, U1820_MVS]` 同属簇 `c_start`）：前导字形即为 `Mvs` 分隔字形。
-            let target = SemanticTarget::from_parts(RuleKind::Units, "Mvs".to_owned(), None);
             let entry = per_gid.entry(gid).or_default();
-            *entry.probe_votes.entry(target).or_insert(0) += 1;
+            if !probe_has_fvs {
+                entry.reached_by_fvs_free_probe = true;
+            }
+            *entry.control_votes.entry(WrittenUnit::Mvs).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
                 ShapingProbe {
@@ -835,52 +1349,38 @@ fn align_probe_tokens_and_glyphs(
     }
 }
 
-fn infer_target_from_covered_tokens(
+enum ProbeObservation {
+    SlotUnits(Position, String),
+    Control(WrittenUnit),
+    Silent,
+}
+
+fn infer_probe_observation(
     covered: &[&TokenDetail],
     hud_inventory: &HashSet<(WrittenUnit, Position)>,
-) -> Option<SemanticTarget> {
+) -> Option<ProbeObservation> {
     if covered.is_empty() {
         return None;
     }
     if covered.len() == 1 {
         let tok = covered[0];
         match tok.cp {
-            '\u{180E}' | '\u{202F}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Units,
-                    "Mvs".to_owned(),
-                    None,
-                ))
-            }
-            '\u{180A}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Units,
-                    "Nirugu".to_owned(),
-                    None,
-                ))
-            }
-            '\u{200C}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Units,
-                    "Zwnj".to_owned(),
-                    None,
-                ))
-            }
-            '\u{200D}' => {
-                return Some(SemanticTarget::from_parts(
-                    RuleKind::Silent,
-                    String::new(),
-                    None,
-                ))
-            }
+            '\u{180E}' | '\u{202F}' => return Some(ProbeObservation::Control(WrittenUnit::Mvs)),
+            '\u{180A}' => return Some(ProbeObservation::Control(WrittenUnit::Nirugu)),
+            '\u{200C}' | '\u{200D}' => return Some(ProbeObservation::Silent),
             _ => {}
         }
     }
 
-    // Filter to letter tokens with non-empty `written` units (ignoring ZWJ padding tokens).
     let letter_toks: Vec<&&TokenDetail> = covered
         .iter()
-        .filter(|t| !t.written.is_empty() && !matches!(t.cp, '\u{200D}' | '\u{200C}' | '\u{180E}' | '\u{202F}' | '\u{180A}'))
+        .filter(|t| {
+            !t.written.is_empty()
+                && !matches!(
+                    t.cp,
+                    '\u{200D}' | '\u{200C}' | '\u{180E}' | '\u{202F}' | '\u{180A}'
+                )
+        })
         .collect();
     if letter_toks.is_empty() {
         return None;
@@ -892,10 +1392,15 @@ fn infer_target_from_covered_tokens(
         .collect();
     let first_pos = letter_toks[0].position;
     let last_pos = letter_toks[letter_toks.len() - 1].position;
-    let effective_joining = combine_token_positions(first_pos, last_pos);
+    let effective_slot = combine_token_positions(first_pos, last_pos);
     let first_cp = letter_toks[0].cp;
 
-    build_letter_semantic_target(&units, None, effective_joining, Some(first_cp), hud_inventory)
+    let positioned =
+        build_positioned_letter_units(&units, None, effective_slot, Some(first_cp), hud_inventory)?;
+    Some(ProbeObservation::SlotUnits(
+        effective_slot,
+        format_positioned_unit_list(&positioned),
+    ))
 }
 
 fn combine_token_positions(first: Position, last: Position) -> Position {
@@ -908,28 +1413,36 @@ fn combine_token_positions(first: Position, last: Position) -> Position {
     }
 }
 
-fn build_letter_semantic_target(
+fn build_positioned_letter_units(
     units: &[WrittenUnit],
     explicit_form: Option<Position>,
-    joining: Position,
+    slot: Position,
     source_cp: Option<char>,
     hud_inventory: &HashSet<(WrittenUnit, Position)>,
-) -> Option<SemanticTarget> {
+) -> Option<Vec<PositionedWrittenUnit>> {
     if units.is_empty() {
         return None;
     }
-    let positioned: Vec<PositionedWrittenUnit> = if units.len() == 1 {
+    if units.len() == 1 {
         let u = units[0];
         let form = if let Some(f) = explicit_form {
-            f
-        } else if joining == Position::Isol
-            && ((u == WrittenUnit::A && source_cp.is_some_and(|c| !matches!(c, '\u{1820}' | '\u{1821}')))
+            if hud_inventory.contains(&(u, f)) {
+                f
+            } else if matches!(u, WrittenUnit::Zr | WrittenUnit::Cr)
+                && hud_inventory.contains(&(u, Position::Init))
+            {
+                Position::Init
+            } else {
+                return None;
+            }
+        } else if slot == Position::Isol
+            && ((u == WrittenUnit::A
+                && source_cp.is_some_and(|c| !matches!(c, '\u{1820}' | '\u{1821}')))
                 || (u == WrittenUnit::I && source_cp.is_some_and(|c| c != '\u{1822}')))
         {
-            // Consonant borrowing single tooth `A:init` or `I:init` when isolated (e.g. `u1828.A.init._isol`, `u1835.I.init._isol`).
             Position::Init
-        } else if hud_inventory.contains(&(u, joining)) {
-            joining
+        } else if hud_inventory.contains(&(u, slot)) {
+            slot
         } else if hud_inventory.contains(&(u, Position::Init)) {
             Position::Init
         } else if hud_inventory.contains(&(u, Position::Medi)) {
@@ -944,13 +1457,14 @@ fn build_letter_semantic_target(
         if !hud_inventory.contains(&(u, form)) {
             return None;
         }
-        vec![PositionedWrittenUnit::new(u, to_unit_position(form))]
+        Some(vec![PositionedWrittenUnit::new(u, to_unit_position(form))])
     } else {
-        let first_p = match joining {
+        let joined_pos = explicit_form.unwrap_or(slot);
+        let first_p = match joined_pos {
             Position::Isol | Position::Init => Position::Init,
             _ => Position::Medi,
         };
-        let last_p = match joining {
+        let last_p = match joined_pos {
             Position::Isol | Position::Fina => Position::Fina,
             _ => Position::Medi,
         };
@@ -968,34 +1482,8 @@ fn build_letter_semantic_target(
             }
             out.push(PositionedWrittenUnit::new(u, to_unit_position(p)));
         }
-        out
-    };
-
-    let units_str = format_positioned_unit_list(&positioned);
-
-    // Check if default inferred joining span matches `joining`; only emit explicit `joining` when needed!
-    let default_joining = if positioned.len() == 1 {
-        positioned[0].position
-    } else {
-        match (positioned[0].position, positioned[positioned.len() - 1].position) {
-            (UnitPosition::Init, UnitPosition::Fina) => UnitPosition::Isol,
-            (UnitPosition::Init, _) => UnitPosition::Init,
-            (_, UnitPosition::Fina) => UnitPosition::Fina,
-            _ => UnitPosition::Medi,
-        }
-    };
-    let target_unit_pos = to_unit_position(joining);
-    let joining_override = if default_joining != target_unit_pos {
-        Some(position_tag(joining).to_owned())
-    } else {
-        None
-    };
-
-    Some(SemanticTarget::from_parts(
-        RuleKind::Units,
-        units_str,
-        joining_override,
-    ))
+        Some(out)
+    }
 }
 
 fn to_unit_position(pos: Position) -> UnitPosition {
@@ -1004,15 +1492,6 @@ fn to_unit_position(pos: Position) -> UnitPosition {
         Position::Init => UnitPosition::Init,
         Position::Medi => UnitPosition::Medi,
         Position::Fina => UnitPosition::Fina,
-    }
-}
-
-fn position_tag(pos: Position) -> &'static str {
-    match pos {
-        Position::Isol => "isol",
-        Position::Init => "init",
-        Position::Medi => "medi",
-        Position::Fina => "fina",
     }
 }
 
@@ -1038,6 +1517,10 @@ fn build_hudum_unit_vocab() -> Vec<(&'static str, WrittenUnit)> {
         })
         .map(|u| (u.as_str(), u))
         .collect();
+    // Noto Hudum uses `L2`, `S3`, and `K2Vi` as stylistic glyph names for `L`, `S`, and `K2`.
+    v.push(("L2", WrittenUnit::L));
+    v.push(("S3", WrittenUnit::S));
+    v.push(("K2Vi", WrittenUnit::K2));
     v.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(b.0)));
     v
 }
@@ -1098,43 +1581,23 @@ fn parse_known_glyph_name(
     name: &str,
     vocab: &[(&'static str, WrittenUnit)],
     hud_inventory: &HashSet<(WrittenUnit, Position)>,
-) -> Option<SemanticTarget> {
+) -> Option<ExactTarget> {
     if name.starts_with('_') || name == ".notdef" {
         return None;
     }
 
     match name {
         "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "MVS"
-        | "MSC" | "MMSC" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Mvs".to_owned(),
-                None,
-            ))
+        | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
+        "nirugu" | "NIRUGU" | "uni180A.nirugu" | "U180A" | "U180A_ISOL" | "U180A_INIT"
+        | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
+            return Some(ExactTarget::Control(WrittenUnit::Nirugu))
         }
-        "nirugu" | "nirugu.extend" | "NIRUGU" | "uni180A.nirugu" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Nirugu".to_owned(),
-                None,
-            ))
-        }
-        "zwnj" | "ZWNJ" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Zwnj".to_owned(),
-                None,
-            ))
-        }
-        "zwj" | "zwj.ignored" | "zwnj.ignored" | "nirugu.ignored" | "lvs.ignored" | "ZWJ"
-        | "zerowidth" | "masculine" | "feminine" | ".null" | "NUL" | "NULL"
-        | "nonmarkingreturn" | "fvs1.effective" | "fvs2.effective" | "fvs3.effective"
-        | "fvs4.effective" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Silent,
-                String::new(),
-                None,
-            ))
+        "nirugu.extend" | "zwnj" | "zwnj.ignored" | "ZWNJ" | "zwj" | "zwj.ignored"
+        | "nirugu.ignored" | "lvs.ignored" | "ZWJ" | "zerowidth" | "masculine" | "feminine"
+        | ".null" | "NUL" | "NULL" | "nonmarkingreturn" | "fvs1.effective" | "fvs2.effective"
+        | "fvs3.effective" | "fvs4.effective" => {
+            return Some(ExactTarget::NonUnit(RuleKind::Silent))
         }
         "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "DZWJ" | "DZWNJ"
         | "DMVS" | "DMSC" | "fvs1.ignored" | "fvs2.ignored" | "fvs3.ignored" | "fvs4.ignored"
@@ -1144,28 +1607,19 @@ fn parse_known_glyph_name(
             } else {
                 RuleKind::Silent
             };
-            return Some(SemanticTarget::from_parts(kind, String::new(), None));
+            return Some(ExactTarget::NonUnit(kind));
         }
         "N.fina.mvs" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "N:fina".to_owned(),
-                None,
-            ))
+            return Some(ExactTarget::Units(PositionalForms::uniform("N:fina")));
         }
         "Hx.fina.mvs" => {
-            return Some(SemanticTarget::from_parts(
-                RuleKind::Units,
-                "Hx:fina".to_owned(),
-                None,
-            ))
+            return Some(ExactTarget::Units(PositionalForms::uniform("Hx:fina")));
         }
         _ => {}
     }
 
     let parts: Vec<&str> = name.split('.').collect();
     if parts.len() >= 3 && (parts[0].starts_with("uni18") || parts[0].starts_with("u18")) {
-        // Filter out non-Hudum single codepoints (`U+1843..U+18AA` Todo/Sibe/Manchu/AliGali and `U+1807`).
         let first_hex = parts[0]
             .split('_')
             .next()
@@ -1179,7 +1633,7 @@ fn parse_known_glyph_name(
         }
         let units = segment_hudum_units(parts[1], vocab)?;
         let form = parse_pos_str(parts[2])?;
-        let joining = if parts.len() >= 4 {
+        let slot = if parts.len() >= 4 {
             parts[3]
                 .strip_prefix('_')
                 .and_then(parse_pos_str)
@@ -1187,13 +1641,17 @@ fn parse_known_glyph_name(
         } else {
             form
         };
-        return build_letter_semantic_target(&units, Some(form), joining, None, hud_inventory);
+        let positioned =
+            build_positioned_letter_units(&units, Some(form), slot, None, hud_inventory)?;
+        return Some(ExactTarget::Units(derive_positional_forms(&positioned)));
     }
 
     if parts.len() == 2 {
         let units = segment_hudum_units(parts[0], vocab)?;
         let form = parse_pos_str(parts[1])?;
-        return build_letter_semantic_target(&units, Some(form), form, None, hud_inventory);
+        let positioned =
+            build_positioned_letter_units(&units, Some(form), form, None, hud_inventory)?;
+        return Some(ExactTarget::Units(derive_positional_forms(&positioned)));
     }
 
     None
@@ -1211,9 +1669,7 @@ fn parse_known_glyph_name(
 fn build_canonical_probe_words() -> Vec<String> {
     let mut probes = Vec::with_capacity(640);
 
-    let hudum_letters: Vec<char> = (0x1820u32..=0x1842u32)
-        .filter_map(char::from_u32)
-        .collect();
+    let hudum_letters: Vec<char> = (0x1820u32..=0x1842u32).filter_map(char::from_u32).collect();
 
     // 1. Bare letters in isolated, initial, medial (pre-vocalic & pre-consonantal), and final contexts.
     // 1. 无变体选择符的基础字母（孤立、词首、元音前/辅音前词中、词尾语境）。
@@ -1252,39 +1708,43 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{1824}\u{1822}",                                 // ui
             "\u{1825}\u{1822}",                                 // oei
             "\u{1826}\u{1822}",                                 // uei
-            "\u{1830}\u{1820}\u{1822}\u{1828}",                 // sain (medi double-shin I / 词中双齿 I)
-            "\u{1832}\u{1821}\u{1822}\u{1828}",                 // tein (medi fem double-shin I / 阴性词中双齿 I)
-            "\u{1830}\u{1820}\u{1822}",                         // sai (fina double-shin I / 词尾双元音)
-            "\u{1832}\u{1821}\u{1822}",                         // tei
-            "\u{1829}",                                         // ng isol
-            "\u{1829}\u{1820}",                                 // nga
-            "\u{1820}\u{1829}\u{182D}\u{180E}\u{1820}",         // angg-a
-            "\u{1821}\u{1829}\u{182D}\u{180E}\u{1821}",         // engg-e
+            "\u{1830}\u{1820}\u{1822}\u{1828}", // sain (medi double-shin I / 词中双齿 I)
+            "\u{1832}\u{1821}\u{1822}\u{1828}", // tein (medi fem double-shin I / 阴性词中双齿 I)
+            "\u{1830}\u{1820}\u{1822}",         // sai (fina double-shin I / 词尾双元音)
+            "\u{1832}\u{1821}\u{1822}",         // tei
+            "\u{1829}",                         // ng isol
+            "\u{1829}\u{1820}",                 // nga
+            "\u{1820}\u{1829}\u{182D}\u{180E}\u{1820}", // angg-a
+            "\u{1821}\u{1829}\u{182D}\u{180E}\u{1821}", // engg-e
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}", // monggol
-            "\u{1830}\u{1822}\u{1828}\u{180E}\u{1820}",         // sin-a (N.fina.mvs + mvs + Aa.isol)
+            "\u{1830}\u{1822}\u{1828}\u{180E}\u{1820}", // sin-a (N.fina.mvs + mvs + Aa.isol)
             "\u{182A}\u{1820}\u{1822}\u{1828}\u{180E}\u{1820}", // bain-a
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}", // monggol-i
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}\u{180B}", // monggol-i(FVS1)
-            "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1824}", // monggol-u
+            "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1824}",         // monggol-u
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1824}\u{1828}", // monggol-un
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1826}\u{1828}", // ger-uen
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1826}\u{1828}",                         // ger-uen
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}\u{1828}", // monggol-in
-            "\u{1820}\u{182C}\u{1820}\u{202F}\u{1836}\u{1822}\u{1828}", // aqa-yin
-            "\u{1821}\u{182C}\u{1821}\u{202F}\u{1836}\u{1822}\u{1828}", // eke-yin
-            "\u{1824}\u{182F}\u{1824}\u{1830}\u{202F}\u{1832}\u{1824}", // ulus-tu
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1832}\u{1826}", // ger-tue
+            "\u{1820}\u{182C}\u{1820}\u{202F}\u{1836}\u{1822}\u{1828}",                 // aqa-yin
+            "\u{1821}\u{182C}\u{1821}\u{202F}\u{1836}\u{1822}\u{1828}",                 // eke-yin
+            "\u{1824}\u{182F}\u{1824}\u{1830}\u{202F}\u{1832}\u{1824}",                 // ulus-tu
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1832}\u{1826}",                         // ger-tue
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1833}\u{1824}", // monggol-du
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1833}\u{1826}", // ger-due
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1833}\u{1826}",                         // ger-due
             "\u{182D}\u{1820}\u{1836}\u{1820}\u{1837}\u{202F}\u{1820}\u{1834}\u{1820}", // gayar-aca
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1821}\u{1834}\u{1821}", // ger-ece
-            "\u{182D}\u{1820}\u{1837}\u{202F}\u{182A}\u{1820}\u{1837}", // gar-bar
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{182A}\u{1821}\u{1837}", // ger-ber
-            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1822}\u{1836}\u{1820}\u{1837}", // gar-iyar
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}", // ger-iyer
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1821}\u{1834}\u{1821}",                 // ger-ece
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{182A}\u{1820}\u{1837}",                 // gar-bar
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{182A}\u{1821}\u{1837}",                 // ger-ber
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1822}\u{1836}\u{1820}\u{1837}",         // gar-iyar
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}",         // ger-iyer
             "\u{182D}\u{1820}\u{1837}\u{202F}\u{182F}\u{1824}\u{182D}\u{180E}\u{1820}", // gar-lug-a
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{182F}\u{1826}\u{182D}\u{180E}\u{1821}", // ger-lueg-e
-            "\u{1830}\u{180A}\u{1820}",                         // nirugu
-            "\u{182A}\u{200C}\u{1820}",                         // zwnj
+            "\u{180A}",                 // nirugu isol
+            "\u{180A}\u{1820}",         // nirugu init
+            "\u{1830}\u{180A}\u{1820}", // nirugu medi
+            "\u{1830}\u{180A}",         // nirugu fina
+            "\u{1830}\u{180A}\u{180B}", // nirugu fina_ex
+            "\u{182A}\u{200C}\u{1820}", // zwnj
         ]
         .into_iter()
         .map(str::to_owned),
@@ -1348,6 +1808,348 @@ fn build_canonical_probe_words() -> Vec<String> {
     probes
 }
 
+/// Audit every glyph (`0 .. num_glyphs - 1`) of a font against `profile`, partitioning 100% of GIDs
+/// into 4 mutually-exclusive buckets (`mapped_hudum`, `unmapped_hudum`, `pua_only`, `excluded_other`).
+///
+/// 对字体的全部字形（`0 .. num_glyphs - 1`）执行 100% 完整对账审计，按互斥四分类归入
+/// `mapped_hudum`（已映射胡都木）、`unmapped_hudum`（未映射胡都木候选）、`pua_only`（纯私用区）、`excluded_other`（其他非胡都木）。
+pub fn audit_font_gids(
+    font_bytes: &[u8],
+    face_index: u32,
+    profile: &FontProfile,
+) -> Result<FontGidAuditReport, Error> {
+    let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
+        Error::InvalidFont(
+            "failed to parse font for GID audit / 无法解析字体以执行全字形审计".to_owned(),
+        )
+    })?;
+    let font_ref = FontRef::from_index(font_bytes, face_index)
+        .map_err(|e| Error::InvalidFont(format!("FontRef error: {e}")))?;
+
+    let font_name = extract_font_identity_name(&font);
+    let num_glyphs = font.num_glyphs() as usize;
+
+    let mut gid_to_name: HashMap<u16, String> = HashMap::new();
+    let mut name_to_gids: HashMap<String, Vec<u16>> = HashMap::new();
+    for (gid, gname) in font.glyph_names() {
+        if !gname.is_synthesized() {
+            if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                let s = gname.as_str().to_owned();
+                gid_to_name.insert(id16, s.clone());
+                name_to_gids.entry(s).or_default().push(id16);
+            }
+        }
+    }
+
+    let charmap = font.charmap();
+    let mut gid_to_cps: HashMap<u16, Vec<u32>> = HashMap::new();
+    for (cp, gid) in charmap.iter_unicodes() {
+        if let Ok(id16) = u16::try_from(gid.to_u32()) {
+            if id16 != 0 {
+                gid_to_cps.entry(id16).or_default().push(cp);
+            }
+        }
+    }
+    for cps in gid_to_cps.values_mut() {
+        cps.sort_unstable();
+        cps.dedup();
+    }
+
+    let hudum_gsub_closure = compute_hudum_gsub_closure(&font_ref, &gid_to_cps);
+
+    #[derive(Clone)]
+    struct BoundRuleInfo {
+        kind: RuleKind,
+        forms: Option<PositionalForms>,
+        control: String,
+        probes: Vec<ShapingProbe>,
+        review: bool,
+        note: String,
+    }
+
+    let language = Language::new(&profile.language);
+    let shaper_font = ShaperFont::new(&font);
+    let mut bound_by_gid: HashMap<u16, BoundRuleInfo> = HashMap::new();
+
+    let mut bind_rule = |spec: &GlyphRuleSpec, is_override: bool| -> Result<(), Error> {
+        let mut matched_gids: Vec<u16> = Vec::new();
+        let mut from_probe = false;
+
+        for gname in &spec.glyph_names {
+            if let Some(gids) = name_to_gids.get(gname) {
+                matched_gids.extend(gids.iter().copied());
+            }
+        }
+        if matched_gids.is_empty() {
+            for cp_s in &spec.codepoints {
+                let cp = crate::profile::parse_codepoint_str(cp_s)?;
+                if let Some(gid) = charmap.map_unicode(cp) {
+                    if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                        if (id16 as usize) < num_glyphs && id16 != 0 {
+                            matched_gids.push(id16);
+                        }
+                    }
+                }
+            }
+        }
+        if matched_gids.is_empty() {
+            from_probe = true;
+            for p in &spec.probes {
+                if let Some(gid) =
+                    crate::profile::run_single_probe(&font, &shaper_font, language.as_ref(), p)
+                {
+                    if (gid as usize) < num_glyphs && gid != 0 {
+                        matched_gids.push(gid);
+                    }
+                }
+            }
+        }
+        if matched_gids.is_empty()
+            && spec.glyph_names.is_empty()
+            && spec.codepoints.is_empty()
+            && spec.probes.is_empty()
+        {
+            if let Some(gid) = spec.gid {
+                if (gid as usize) < num_glyphs && gid != 0 {
+                    matched_gids.push(gid);
+                }
+            }
+        }
+
+        matched_gids.sort_unstable();
+        matched_gids.dedup();
+        let multi_gid_rule = matched_gids.len() > 1;
+
+        for gid in matched_gids {
+            if from_probe && !is_override && bound_by_gid.contains_key(&gid) {
+                continue;
+            }
+            let effective_kind = if spec.kind == RuleKind::VisibleFvs
+                && !glyph_has_ink(&font, GlyphId::new(u32::from(gid)))
+            {
+                RuleKind::Silent
+            } else {
+                spec.kind.clone()
+            };
+
+            // Isolate probes that specifically produce `gid` when expanding a multi-GID rule.
+            let specific_probes = if multi_gid_rule && !spec.probes.is_empty() {
+                spec.probes
+                    .iter()
+                    .filter(|p| {
+                        crate::profile::run_single_probe(&font, &shaper_font, language.as_ref(), p)
+                            == Some(gid)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                spec.probes.clone()
+            };
+
+            bound_by_gid.insert(
+                gid,
+                BoundRuleInfo {
+                    kind: effective_kind,
+                    forms: spec.forms.clone(),
+                    control: spec.control.clone(),
+                    probes: specific_probes,
+                    review: spec.review,
+                    note: spec.note.clone(),
+                },
+            );
+        }
+        Ok(())
+    };
+
+    for rule in &profile.rules {
+        bind_rule(rule, false)?;
+    }
+    let font_ident = font_name.to_ascii_lowercase();
+    for ov in &profile.overrides {
+        if font_ident.contains(&ov.font_name_contains.to_ascii_lowercase()) {
+            for rule in &ov.rules {
+                bind_rule(rule, true)?;
+            }
+        }
+    }
+
+    let mut entries = Vec::with_capacity(num_glyphs);
+    let mut mapped_hudum_count = 0usize;
+    let mut review_mapped_count = 0usize;
+    let mut unmapped_hudum_count = 0usize;
+    let mut pua_only_count = 0usize;
+    let mut excluded_other_count = 0usize;
+
+    for gid_usize in 0..num_glyphs {
+        let gid = u16::try_from(gid_usize).unwrap_or(u16::MAX);
+        let has_ink = gid_usize != 0 && glyph_has_ink(&font, GlyphId::new(gid_usize as u32));
+        let in_gsub = hudum_gsub_closure.contains(&gid);
+        let glyph_name = gid_to_name.get(&gid).cloned();
+        let rule_glyph_names = glyph_name
+            .as_deref()
+            .map(build_portable_glyph_names)
+            .unwrap_or_default();
+        let cps = gid_to_cps.get(&gid).cloned().unwrap_or_default();
+        let cmap_codepoints: Vec<String> = cps.iter().map(|c| format!("U+{c:04X}")).collect();
+
+        if gid_usize == 0 {
+            excluded_other_count += 1;
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::ExcludedOther,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: false,
+                kind: None,
+                forms: None,
+                control: String::new(),
+                probes: Vec::new(),
+                review: false,
+                note: ".notdef (GID #0) / 缺字占位符".to_owned(),
+            });
+            continue;
+        }
+
+        if let Some(bound) = bound_by_gid.remove(&gid) {
+            mapped_hudum_count += 1;
+            if bound.review {
+                review_mapped_count += 1;
+            }
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::MappedHudum,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: in_gsub,
+                kind: Some(bound.kind),
+                forms: bound.forms,
+                control: bound.control,
+                probes: bound.probes,
+                review: bound.review,
+                note: bound.note,
+            });
+            continue;
+        }
+
+        let has_hudum_cmap = cps.iter().any(|&c| is_hudum_unicode_cp(c));
+        let has_hudum_name = glyph_name.as_deref().is_some_and(is_pure_hudum_glyph_name);
+
+        if profile.encoding_class == EncodingClass::Unicode
+            && (has_hudum_cmap || in_gsub || has_hudum_name)
+        {
+            unmapped_hudum_count += 1;
+            let reason = if cps.iter().any(|&c| (0x1820..=0x1842).contains(&c)) {
+                "Unmapped Hudum: nominal base cmap glyph (normally substituted by GSUB isol/init/medi/fina) / 胡都木基础码位默认字形（正常由 GSUB 替换；若需兜底可填四槽位单元）"
+            } else if in_gsub {
+                "Unmapped Hudum: GSUB-reachable from pure Hudum inputs (missed by probe corpus — assign 4-slot units, control, or silent!) / 胡都木 GSUB 可达变体（探针未命中，请核对轮廓并填写四槽位单元！）"
+            } else {
+                "Unmapped Hudum: Hudum glyph name but unreferenced in GSUB closure (orphan/unused variant?) / 胡都木命名但未在 GSUB 闭包中引用（疑似冗余字形）"
+            };
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::UnmappedHudum,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: in_gsub,
+                kind: None,
+                forms: None,
+                control: String::new(),
+                probes: Vec::new(),
+                review: true,
+                note: reason.to_owned(),
+            });
+            continue;
+        }
+
+        if profile.encoding_class == EncodingClass::Unicode
+            && !cps.is_empty()
+            && cps.iter().all(|&c| (0xE000..=0xF8FF).contains(&c))
+        {
+            pua_only_count += 1;
+            entries.push(GidAuditEntry {
+                gid,
+                bucket: GidBucket::PuaOnly,
+                glyph_name,
+                rule_glyph_names,
+                cmap_codepoints,
+                has_ink,
+                in_hudum_gsub_closure: false,
+                kind: None,
+                forms: None,
+                control: String::new(),
+                probes: Vec::new(),
+                review: false,
+                note: "PUA-only glyph (deferred to standalone menk-pua profile) / 纯私用区字形（留待独立 menk-pua 配置）".to_owned(),
+            });
+            continue;
+        }
+
+        excluded_other_count += 1;
+        let name_cps = glyph_name
+            .as_deref()
+            .map(extract_18xx_codepoints_from_name)
+            .unwrap_or_default();
+        let is_ext_mong = cps
+            .iter()
+            .chain(name_cps.iter())
+            .any(|&c| (0x1843..=0x18AA).contains(&c) || c == 0x1807)
+            || glyph_name
+                .as_deref()
+                .is_some_and(|n| n.to_ascii_uppercase().contains("LVS"));
+        let is_mong_punct_digit = cps
+            .iter()
+            .chain(name_cps.iter())
+            .any(|&c| (0x1800..=0x1809).contains(&c) || (0x1810..=0x1819).contains(&c));
+
+        let other_note = if is_ext_mong {
+            "Excluded: Extended Mongolian (Todo/Sibe/Manchu/AliGali) / 托忒/锡伯/满/阿礼嘎礼扩展字形"
+        } else if is_mong_punct_digit {
+            "Excluded: Mongolian punctuation or digit (passthrough) / 蒙古文标点或数字（原样透传）"
+        } else {
+            "Excluded: Non-Hudum punctuation / Latin / CJK / helper / 非胡都木符号、外文或底层组件"
+        };
+
+        entries.push(GidAuditEntry {
+            gid,
+            bucket: GidBucket::ExcludedOther,
+            glyph_name,
+            rule_glyph_names,
+            cmap_codepoints,
+            has_ink,
+            in_hudum_gsub_closure: false,
+            kind: None,
+            forms: None,
+            control: String::new(),
+            probes: Vec::new(),
+            review: false,
+            note: other_note.to_owned(),
+        });
+    }
+
+    debug_assert_eq!(
+        mapped_hudum_count + unmapped_hudum_count + pua_only_count + excluded_other_count,
+        num_glyphs
+    );
+
+    Ok(FontGidAuditReport {
+        font_name,
+        encoding_class: profile.encoding_class,
+        num_glyphs,
+        mapped_hudum_count,
+        review_mapped_count,
+        unmapped_hudum_count,
+        pua_only_count,
+        excluded_other_count,
+        entries,
+    })
+}
+
 // ============================================================================
 // Local Offline Interactive HTML/SVG Calibration Page Generator
 // 本地离线交互式 HTML/SVG 字形轮廓标定工作台生成器（绝不提交至公开仓库）
@@ -1384,20 +2186,20 @@ impl OutlinePen for FlipYSvgPen {
     fn move_to(&mut self, x: f32, y: f32) {
         let (sx, sy) = (x, -y);
         self.record(sx, sy);
-        let _ = write!(self.path, "M{sx:.1} {sy:.1}");
+        let _ = write!(self.path, "M{sx:.0} {sy:.0}");
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
         let (sx, sy) = (x, -y);
         self.record(sx, sy);
-        let _ = write!(self.path, "L{sx:.1} {sy:.1}");
+        let _ = write!(self.path, "L{sx:.0} {sy:.0}");
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
         let (scx, scy, sx, sy) = (cx0, -cy0, x, -y);
         self.record(scx, scy);
         self.record(sx, sy);
-        let _ = write!(self.path, "Q{scx:.1} {scy:.1} {sx:.1} {sy:.1}");
+        let _ = write!(self.path, "Q{scx:.0} {scy:.0} {sx:.0} {sy:.0}");
     }
 
     fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
@@ -1407,7 +2209,7 @@ impl OutlinePen for FlipYSvgPen {
         self.record(sx, sy);
         let _ = write!(
             self.path,
-            "C{scx0:.1} {scy0:.1} {scx1:.1} {scy1:.1} {sx:.1} {sy:.1}"
+            "C{scx0:.0} {scy0:.0} {scx1:.0} {scy1:.0} {sx:.0} {sy:.0}"
         );
     }
 
@@ -1416,7 +2218,11 @@ impl OutlinePen for FlipYSvgPen {
     }
 }
 
-fn extract_glyph_svg(font_ref: &FontRef<'_>, upem: u16, gid: GlyphId) -> Option<(String, [f32; 4])> {
+fn extract_glyph_svg(
+    font_ref: &FontRef<'_>,
+    upem: u16,
+    gid: GlyphId,
+) -> Option<(String, [i32; 4])> {
     let mut pen = FlipYSvgPen::new();
     if let Ok(tables) = OutlineTables::new(font_ref) {
         let mut outline = Outline::<Unscaled>::new();
@@ -1439,229 +2245,1784 @@ fn extract_glyph_svg(font_ref: &FontRef<'_>, upem: u16, gid: GlyphId) -> Option<
         return None;
     }
     let pad = f32::from(upem) * 0.08;
-    let w = (pen.max_x - pen.min_x).max(1.0) + pad * 2.0;
-    let h = (pen.max_y - pen.min_y).max(1.0) + pad * 2.0;
-    Some((pen.path, [pen.min_x - pad, pen.min_y - pad, w, h]))
+    let bx = (pen.min_x - pad).floor() as i32;
+    let by = (pen.min_y - pad).floor() as i32;
+    let bw = ((pen.max_x - pen.min_x).max(1.0) + pad * 2.0).ceil() as i32;
+    let bh = ((pen.max_y - pen.min_y).max(1.0) + pad * 2.0).ceil() as i32;
+    Some((pen.path, [bx, by, bw, bh]))
+}
+
+/// Serialize a value to JSON safely for embedding inside an HTML `<script>` block
+/// (preventing `</script>` or `<!--` breakout from untrusted font metadata strings).
+fn safe_script_json<T: Serialize>(value: &T) -> Result<String, Error> {
+    let raw = serde_json::to_string(value)?;
+    Ok(raw.replace("</", "<\\/").replace("<!--", "<\\!--"))
 }
 
 /// Render a local offline interactive HTML/SVG calibration page for human verification and editing
-/// of a [`FontProfile`].
+/// of a [`FontProfile`], featuring strict per-GID ascending cards and 100% full-font GID accounting.
 ///
 /// **Copyright Notice**: Because this HTML embeds vector glyph previews extracted from `font_bytes`,
 /// save it only to a gitignored local scratch path (such as `var/calibration/`). Never commit it!
 ///
-/// 生成本地离线交互式 HTML/SVG 字形标定网页，供人工直观核对竖排字形轮廓并一键导出修改后的 JSON。
+/// 生成按 `GID` 严格升序排列且覆盖 100% 全量字形对账的本地离线 HTML/SVG 可视化人工标定工作台。
 /// **版权提示**：该网页包含从本地字体提取的矢量预览路径，请仅保存在被 `.gitignore` 忽略的本地目录（如 `var/calibration/`），切勿提交至公开仓库！
 pub fn render_calibration_html(
     font_bytes: &[u8],
     face_index: u32,
     profile: &FontProfile,
 ) -> Result<String, Error> {
+    render_calibration_html_with_options(font_bytes, face_index, profile, None, None)
+}
+
+fn render_calibration_html_with_options(
+    font_bytes: &[u8],
+    face_index: u32,
+    profile: &FontProfile,
+    save_token: Option<&str>,
+    csp_nonce: Option<&str>,
+) -> Result<String, Error> {
     let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
-        Error::InvalidFont("failed to parse font for HTML calibration / 无法解析字体以生成标定页".to_owned())
+        Error::InvalidFont(
+            "failed to parse font for HTML calibration / 无法解析字体以生成标定页".to_owned(),
+        )
     })?;
     let font_ref = FontRef::from_index(font_bytes, face_index)
         .map_err(|e| Error::InvalidFont(format!("FontRef error: {e}")))?;
 
-    let font_name = extract_font_identity_name(&font);
     let upem = font.units_per_em();
-
-    let mut name_to_gid: HashMap<String, u16> = HashMap::new();
-    for (gid, gname) in font.glyph_names() {
-        if !gname.is_synthesized() {
-            if let Ok(id16) = u16::try_from(gid.to_u32()) {
-                name_to_gid.entry(gname.as_str().to_owned()).or_insert(id16);
-            }
-        }
-    }
-    let charmap = font.charmap();
-    let language = Language::new(&profile.language);
-    let shaper_font = ShaperFont::new(&font);
+    let audit = audit_font_gids(font_bytes, face_index, profile)?;
 
     #[derive(Serialize)]
-    struct CardPreview {
-        rule_index: usize,
-        gid: Option<u16>,
-        svg_path: String,
-        bbox: [f32; 4],
+    struct ProfileMeta<'a> {
+        schema: &'a str,
+        id: &'a str,
+        description: &'a str,
+        encoding_class: EncodingClass,
+        language: &'a str,
+        overrides: &'a [crate::profile::FontOverrideSpec],
     }
 
-    let mut previews = Vec::with_capacity(profile.rules.len());
-    for (r_idx, rule) in profile.rules.iter().enumerate() {
-        let mut rep_gid: Option<u16> = rule
-            .glyph_names
-            .iter()
-            .find_map(|n| name_to_gid.get(n).copied());
-        if rep_gid.is_none() {
-            rep_gid = rule.codepoints.iter().find_map(|cp_s| {
-                crate::profile::parse_codepoint_str(cp_s)
-                    .ok()
-                    .and_then(|cp| charmap.map_unicode(cp))
-                    .and_then(|g| u16::try_from(g.to_u32()).ok())
-            });
-        }
-        if rep_gid.is_none() {
-            rep_gid = rule.probes.iter().find_map(|p| {
-                shape_probe_raw(&shaper_font, language.as_ref(), &p.text)
-                    .and_then(|gs| gs.get(p.glyph_index).map(|&(gid, _)| gid))
-            });
-        }
-        if rep_gid.is_none() {
-            rep_gid = rule.gid;
-        }
+    #[derive(Serialize)]
+    struct HtmlGidCard {
+        gid: u16,
+        bucket: GidBucket,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gname: Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        rnames: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        cps: Vec<String>,
+        gsub: bool,
+        kind: String,
+        forms: PositionalForms,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        control: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        probes: Vec<ShapingProbe>,
+        review: bool,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(skip_serializing_if = "String::is_empty")]
+        svg: String,
+        bbox: [i32; 4],
+    }
 
-        let (svg_path, bbox) = rep_gid
-            .and_then(|gid| extract_glyph_svg(&font_ref, upem, GlyphId::new(u32::from(gid))))
-            .unwrap_or_else(|| (String::new(), [0.0, 0.0, 100.0, 100.0]));
+    let mut cards = Vec::with_capacity(audit.entries.len());
+    for entry in &audit.entries {
+        let (svg, bbox) = if entry.has_ink {
+            extract_glyph_svg(&font_ref, upem, GlyphId::new(u32::from(entry.gid)))
+                .unwrap_or_else(|| (String::new(), [0, 0, 100, 100]))
+        } else {
+            (String::new(), [0, 0, 100, 100])
+        };
 
-        previews.push(CardPreview {
-            rule_index: r_idx,
-            gid: rep_gid,
-            svg_path,
+        let kind_str = match &entry.kind {
+            Some(RuleKind::Units) => "units",
+            Some(RuleKind::Control) => "control",
+            Some(RuleKind::Silent) => "silent",
+            Some(RuleKind::Passthrough) => "passthrough",
+            Some(RuleKind::VisibleFvs) => "visible_fvs",
+            Some(RuleKind::NotDef) => "not_def",
+            None => "ignore",
+        }
+        .to_owned();
+
+        cards.push(HtmlGidCard {
+            gid: entry.gid,
+            bucket: entry.bucket,
+            gname: entry.glyph_name.clone(),
+            rnames: entry.rule_glyph_names.clone(),
+            cps: entry.cmap_codepoints.clone(),
+            gsub: entry.in_hudum_gsub_closure,
+            kind: kind_str,
+            forms: entry.forms.clone().unwrap_or_default(),
+            control: entry.control.clone(),
+            probes: entry.probes.clone(),
+            review: entry.review,
+            note: entry.note.clone(),
+            svg,
             bbox,
         });
     }
 
-    let profile_json = serde_json::to_string(profile)?;
-    let previews_json = serde_json::to_string(&previews)?;
-    let escaped_font_name = html_escape(&font_name);
-    let escaped_profile_id = html_escape(&profile.id);
+    let meta = ProfileMeta {
+        schema: &profile.schema,
+        id: &profile.id,
+        description: &profile.description,
+        encoding_class: profile.encoding_class,
+        language: &profile.language,
+        overrides: &profile.overrides,
+    };
 
+    let meta_json = safe_script_json(&meta)?;
+    let cards_json = safe_script_json(&cards)?;
+    let escaped_font_name = html_escape(&audit.font_name);
+    let escaped_profile_id = html_escape(&profile.id);
+    let total_gids = audit.num_glyphs;
+    let save_token_meta = match save_token {
+        Some(tok) => format!(
+            "\n<meta name=\"m-save-token\" content=\"{}\">",
+            html_escape(tok)
+        ),
+        None => String::new(),
+    };
+    let nonce_attr = match csp_nonce {
+        Some(n) => format!(" nonce=\"{}\"", html_escape(n)),
+        None => String::new(),
+    };
+
+    // TODO(security): Standalone offline local calibration HTML (`file://`) embeds an inline `<script>`
+    // so it operates with zero network dependencies; when served over `http://127.0.0.1` via `--serve`,
+    // `csp_nonce` locks both `<style>` and `<script>` via strict `Content-Security-Policy` nonces.
+    // All untrusted font strings are script-safe JSON-escaped (`<\/`) and rendered strictly via DOM
+    // `textContent` / `createElementNS` (zero `innerHTML`, zero `alert()`/`confirm()`/`prompt()`).
     Ok(format!(
         r#"<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Mongol Font Profile Calibration / 蒙古文字体映射标定台 — {escaped_profile_id}</title>
-<style>
-  :root {{ --bg:#0f172a; --card:#1e293b; --border:#334155; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --warn:#f59e0b; }}
+<meta name="viewport" content="width=device-width, initial-scale=1">{save_token_meta}
+<title>Mongol Font Profile Calibration / 蒙古文字体全字形标定台 — {escaped_profile_id}</title>
+<style{nonce_attr}>
+  :root {{
+    --m-bg: #0f172a;
+    --m-panel: #1e293b;
+    --m-card: #1e293b;
+    --m-input: #0b1120;
+    --m-border: #334155;
+    --m-text: #f8fafc;
+    --m-muted: #94a3b8;
+    --m-accent: #38bdf8;
+    --m-warn: #f59e0b;
+    --m-danger: #f87171;
+    --m-ok: #34d399;
+    --m-pua: #a78bfa;
+    --m-svg-bg: #020617;
+    --m-svg-fill: #f1f5f9;
+  }}
+  @media (prefers-color-scheme: light) {{
+    :root {{
+      --m-bg: #f8fafc;
+      --m-panel: #ffffff;
+      --m-card: #ffffff;
+      --m-input: #f1f5f9;
+      --m-border: #cbd5e1;
+      --m-text: #0f172a;
+      --m-muted: #475569;
+      --m-accent: #0284c7;
+      --m-warn: #d97706;
+      --m-danger: #dc2626;
+      --m-ok: #059669;
+      --m-pua: #7c3aed;
+      --m-svg-bg: #f1f5f9;
+      --m-svg-fill: #0f172a;
+    }}
+  }}
   * {{ box-sizing: border-box; }}
-  body {{ margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); padding:20px; }}
-  header {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px 20px; margin-bottom:16px; }}
-  h1 {{ margin:0 0 6px 0; font-size:18px; }}
-  .warn-banner {{ color:var(--warn); font-size:13px; margin-top:6px; }}
-  .toolbar {{ display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:12px; }}
-  button, select, input[type="search"] {{ background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; }}
-  button.primary {{ background:var(--accent); color:#0f172a; font-weight:600; border:none; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fill, minmax(270px, 1fr)); gap:12px; }}
-  .card {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }}
-  .card.review {{ border-color:var(--warn); }}
-  .svg-box {{ height:120px; background:#020617; border-radius:6px; display:flex; align-items:center; justify-content:center; overflow:hidden; }}
-  svg {{ width:100px; height:100px; fill:#e2e8f0; transition:transform 0.15s ease; }}
-  body.vertical svg {{ transform: rotate(90deg); }}
-  .meta {{ font-size:11px; color:var(--muted); word-break:break-all; }}
-  .field {{ display:flex; gap:6px; align-items:center; font-size:12px; }}
-  .field input[type="text"], .field select {{ flex:1; padding:4px 6px; font-size:12px; background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:4px; }}
+  .m-hidden {{ display: none !important; }}
+  body {{
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: var(--m-bg);
+    color: var(--m-text);
+    padding: 14px 20px 36px;
+    line-height: 1.45;
+  }}
+  header {{
+    background: var(--m-panel);
+    border: 1px solid var(--m-border);
+    border-radius: 10px;
+    padding: 14px 18px;
+    margin-bottom: 10px;
+  }}
+  .m-sticky-bar {{
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    background: var(--m-panel);
+    border: 1px solid var(--m-border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 14px;
+    box-shadow: 0 4px 14px rgba(2, 6, 23, 0.28);
+  }}
+  .m-title-row {{
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }}
+  .m-brand-icon {{
+    width: 20px;
+    height: 20px;
+    fill: var(--m-accent);
+    flex-shrink: 0;
+  }}
+  h1 {{ margin: 0; font-size: 17px; font-weight: 650; }}
+  .m-warn-banner {{ color: var(--m-warn); font-size: 12.5px; margin-top: 6px; }}
+  .m-ledger {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-top: 10px;
+    padding: 9px 12px;
+    background: var(--m-input);
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-pill-btn {{
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--m-border);
+    background: var(--m-panel);
+    color: var(--m-text);
+    font-size: 12px;
+    cursor: pointer;
+  }}
+  .m-pill-btn:hover {{ border-color: var(--m-accent); }}
+  .m-pill-mapped {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-pill-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
+  .m-pill-unmapped {{ border-color: var(--m-danger); color: var(--m-danger); font-weight: 600; }}
+  .m-pill-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
+  .m-save-row {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--m-border);
+  }}
+  .m-save-actions {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }}
+  .m-save-pill {{
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--m-border);
+    background: var(--m-input);
+    color: var(--m-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-save-pill.is-dirty {{
+    border-color: var(--m-ok);
+    color: var(--m-ok);
+    font-weight: 600;
+  }}
+  .m-toolbar {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }}
+  button, select, input[type="search"] {{
+    background: var(--m-input);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    cursor: pointer;
+  }}
+  input[type="search"] {{ cursor: text; min-width: 220px; flex: 1; }}
+  button.m-primary {{
+    background: var(--m-accent);
+    color: #ffffff;
+    font-weight: 600;
+    border-color: transparent;
+  }}
+  button.m-save-cta {{
+    background: var(--m-ok);
+    color: #ffffff;
+    font-weight: 650;
+    border-color: transparent;
+    padding: 6px 14px;
+  }}
+  button.m-danger-btn {{
+    border-color: var(--m-danger);
+    color: var(--m-danger);
+  }}
+  .m-confirm-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--m-warn);
+    background: var(--m-input);
+    color: var(--m-warn);
+    font-size: 12.5px;
+  }}
+  .m-status-msg {{
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 12.5px;
+    border: 1px solid var(--m-border);
+    background: var(--m-input);
+  }}
+  .m-status-msg.is-error {{ border-color: var(--m-danger); color: var(--m-danger); }}
+  .m-status-msg.is-ok {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-status-msg.is-info {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-modal-backdrop {{
+    position: fixed;
+    inset: 0;
+    z-index: 80;
+    background: rgba(2, 6, 23, 0.75);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }}
+  .m-modal-panel {{
+    background: var(--m-panel);
+    border: 1px solid var(--m-border);
+    border-radius: 10px;
+    width: 100%;
+    max-width: 860px;
+    max-height: 92%;
+    overflow-y: auto;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 0 12px 32px rgba(2, 6, 23, 0.55);
+  }}
+  .m-modal-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    border-bottom: 1px solid var(--m-border);
+    padding-bottom: 10px;
+  }}
+  .m-modal-head h2 {{ margin: 0; font-size: 15.5px; font-weight: 650; }}
+  .m-io-sec {{
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    background: var(--m-input);
+  }}
+  .m-io-title {{ font-size: 13px; font-weight: 600; }}
+  .m-io-hint {{ font-size: 11.5px; color: var(--m-muted); }}
+  .m-io-btns {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+  .m-json-area {{
+    width: 100%;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
+    background: var(--m-card);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    padding: 8px;
+    resize: vertical;
+  }}
+  .m-pager {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+    font-size: 12.5px;
+    color: var(--m-muted);
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-pager-btns {{ display: flex; gap: 6px; align-items: center; }}
+  .m-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+    gap: 12px;
+  }}
+  .m-card {{
+    background: var(--m-card);
+    border: 1px solid var(--m-border);
+    border-radius: 8px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }}
+  .m-card.is-review {{ border-color: var(--m-warn); box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.2); }}
+  .m-card.is-unmapped {{ border-color: var(--m-danger); box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.25); }}
+  .m-card-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
+  }}
+  .m-gid-tag {{ font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }}
+  .m-badges {{ display: flex; gap: 4px; flex-wrap: wrap; }}
+  .m-badge {{
+    font-size: 10.5px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--m-border);
+    color: var(--m-muted);
+  }}
+  .m-badge.b-mapped {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-badge.b-unmapped {{ border-color: var(--m-danger); color: var(--m-danger); font-weight: 600; }}
+  .m-badge.b-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
+  .m-badge.b-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
+  .m-badge.b-gsub {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-svg-box {{
+    height: 116px;
+    background: var(--m-svg-bg);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }}
+  .m-glyph-svg {{
+    width: 96px;
+    height: 96px;
+    fill: var(--m-svg-fill);
+    transition: transform 0.15s ease;
+  }}
+  body.vertical .m-glyph-svg {{ transform: rotate(90deg); }}
+  .m-zero-ink {{ font-size: 11.5px; color: var(--m-muted); }}
+  .m-meta-line {{
+    font-size: 11.5px;
+    color: var(--m-muted);
+    word-break: break-word;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .m-probe-line {{
+    font-size: 13px;
+    color: var(--m-text);
+    background: var(--m-input);
+    border-radius: 4px;
+    padding: 4px 7px;
+    word-break: break-word;
+    font-family: "Noto Sans Mongolian", "Menk Qagan Tig", "Mongolian Baiti", sans-serif;
+  }}
+  .m-note-box {{
+    font-size: 11px;
+    color: var(--m-warn);
+    word-break: break-word;
+  }}
+  .m-field {{ display: flex; gap: 6px; align-items: center; font-size: 11.5px; }}
+  .m-field label {{ width: 58px; color: var(--m-muted); flex-shrink: 0; }}
+  .m-field input[type="text"], .m-field select {{
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    font-size: 12px;
+    background: var(--m-input);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 4px;
+  }}
+  .m-slots-grid {{
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px 7px;
+    padding: 6px;
+    background: var(--m-input);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+  }}
+  .m-slot-cell {{
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }}
+  .m-slot-lbl {{
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--m-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }}
+  .m-slot-inp {{
+    width: 100%;
+    padding: 4px 6px;
+    font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: var(--m-card);
+    color: var(--m-text);
+    border: 1px solid var(--m-border);
+    border-radius: 4px;
+  }}
+  .m-slot-inp.is-empty-slot {{
+    border-color: var(--m-danger);
+    box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.35);
+  }}
+  .m-check-row {{
+    font-size: 11.5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    color: var(--m-muted);
+    margin-top: 2px;
+  }}
+  .m-chk-left {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }}
 </style>
 </head>
 <body class="vertical">
 <header>
-  <h1>Mongol Font Shaper Calibration Studio / 蒙古文字体字形映射人工标定台 — <code>{escaped_profile_id}</code> ({escaped_font_name})</h1>
-  <div class="warn-banner">⚠️ Local Calibration Only (Copyright Notice): This HTML embeds local font outline previews — do NOT commit to public Git (export pure JSON profile instead). / 仅供本地标定核对（版权提示）：此 HTML 含有本地字体轮廓预览，请勿提交到公开 Git 仓库（导出纯 JSON 配置文件即可安全提交）。</div>
-  <div class="toolbar">
-    <button id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
-    <select id="filterMode">
-      <option value="all">Show All Rules / 显示全部规则</option>
-      <option value="review">Needs Review Only / 仅看需复核项 (review=true)</option>
-      <option value="units">Units Only / 仅看字形单元</option>
-    </select>
-    <input type="search" id="searchBox" placeholder="Search unit, glyph name, U+XXXX / 搜索字形名或单元..." />
-    <span id="statsLabel" style="font-size:12px;color:var(--muted)"></span>
-    <button class="primary" id="exportBtn">Export Profile JSON / 导出修改后的 JSON 配置</button>
+  <div class="m-title-row">
+    <svg class="m-brand-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h10v2h-4v14h4v2H7v-2h4V5H7V3z"/></svg>
+    <h1>Mongol Font Shaper Calibration Studio / 蒙古文字体全字形标定台 — <code>{escaped_profile_id}</code> ({escaped_font_name})</h1>
   </div>
+  <div class="m-warn-banner">⚠️ Local Calibration Only (Copyright Notice): This HTML embeds local font outline previews — do NOT commit to public Git (export pure JSON profile instead). / 仅供本地标定核对（版权提示）：此 HTML 含有本地字体矢量轮廓预览，请勿提交到公开 Git 仓库（导出纯 JSON 配置文件即可安全提交）。</div>
+  <div class="m-ledger" id="ledgerBar"></div>
 </header>
-<div class="grid" id="cardGrid"></div>
-<script>
-const PROFILE = {profile_json};
-const PREVIEWS = {previews_json};
 
+<div class="m-sticky-bar">
+  <div class="m-save-row">
+    <div class="m-save-actions">
+      <button type="button" class="m-save-cta" id="saveBtn">💾 Save / 保存 (⌘S)</button>
+      <button type="button" class="m-primary" id="exportBtn">📄 导出 / 复制 JSON</button>
+      <button type="button" class="m-danger-btn" id="resetDraftBtn">🗑️ 重置草稿</button>
+    </div>
+    <span class="m-save-pill" id="saveStatePill">💾 本地进度：未修改</span>
+  </div>
+  <div class="m-toolbar">
+    <button type="button" id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
+    <select id="filterMode" aria-label="Filter GIDs">
+      <option value="hudum_all" selected>All Hudum (Mapped + 🚨 Unmapped) / 全部胡都木字形</option>
+      <option value="review_unmapped">Needs Review + 🚨 Unmapped Only / 仅看需复核与未映射</option>
+      <option value="unmapped_only">🚨 Unmapped Hudum Only / 仅看未映射胡都木候选</option>
+      <option value="mapped_only">Mapped Hudum Only / 仅看已映射胡都木</option>
+      <option value="pua_only">PUA-Only (Deferred to menk-pua) / 仅看纯私用区字形</option>
+      <option value="excluded_other">Excluded / Non-Hudum / 其他非胡都木字形</option>
+      <option value="all_gids">All {total_gids} GIDs (0 .. N-1) / 全字体总表</option>
+    </select>
+    <select id="sortMode" aria-label="Sort order">
+      <option value="gid_asc" selected>Sort: GID Ascending (Default) / 按 GID 升序</option>
+      <option value="by_unit">Sort: By Unit -> GID / 按字形单元排序</option>
+    </select>
+    <select id="pageSizeSel" aria-label="Cards per page">
+      <option value="120" selected>120 / page</option>
+      <option value="250">250 / page</option>
+      <option value="400">400 / page</option>
+    </select>
+    <input type="search" id="searchBox" placeholder="Search #GID, glyph name, unit, U+XXXX, probe / 搜索编号、字形名、单元..." />
+  </div>
+  <div class="m-confirm-bar m-hidden" id="resetConfirmBar">
+    <span id="resetConfirmText">确认清空所有本地未导出的草稿修改并恢复初始状态？ / Clear all local draft edits and restore initial state?</span>
+    <div class="m-save-actions">
+      <button type="button" class="m-danger-btn" id="confirmResetYesBtn">确认清空 / Confirm Reset</button>
+      <button type="button" id="confirmResetNoBtn">取消 / Cancel</button>
+    </div>
+  </div>
+  <div class="m-status-msg m-hidden" id="statusMsg"></div>
+</div>
+
+<div class="m-modal-backdrop m-hidden" id="ioDrawer" role="dialog" aria-modal="true" aria-labelledby="ioModalTitle">
+  <div class="m-modal-panel">
+    <div class="m-modal-head">
+      <h2 id="ioModalTitle">📄 导出 / 复制 / 导入 JSON 配置 (WebView 安全面板 · 绝不离开当前页)</h2>
+      <button type="button" id="closeIoBtn">✕ 关闭 (Esc)</button>
+    </div>
+    <div class="m-io-sec">
+      <div class="m-io-title" id="exportSummaryLine">导出当前完整 FontProfile JSON</div>
+      <div class="m-io-hint">💡 在 Orca 内嵌浏览器或 file:// 模式下，点击「📋 一键复制完整 JSON」100% 可靠且绝不会丢失当前页面；也可在启动时加 <code>--serve</code> 实现 ⌘S 直接写入磁盘文件。</div>
+      <div class="m-io-btns">
+        <button type="button" class="m-primary" id="copyJsonBtn">📋 一键复制完整 JSON</button>
+        <button type="button" id="downloadJsonBtn">⬇️ 下载 .profile.json 文件</button>
+      </div>
+      <textarea class="m-json-area" id="exportJsonArea" rows="9" readonly aria-label="Exported Profile JSON"></textarea>
+    </div>
+    <div class="m-io-sec">
+      <div class="m-io-title">📥 导入已有 JSON 进度 (支持 *.profile.json 或 *.state.json)</div>
+      <div class="m-io-btns">
+        <input type="file" id="importFileInput" accept=".json,application/json" aria-label="Select JSON file to import" />
+        <button type="button" class="m-primary" id="applyImportBtn">📥 应用导入的 JSON</button>
+      </div>
+      <textarea class="m-json-area" id="importJsonArea" rows="5" placeholder="在此粘贴已有的 *.profile.json 或 *.state.json 文本后点击「📥 应用导入的 JSON」..."></textarea>
+    </div>
+    <div class="m-status-msg m-hidden" id="modalStatusMsg"></div>
+  </div>
+</div>
+
+<div class="m-hidden" id="downloadSandbox"></div>
+
+<div class="m-pager">
+  <span id="pagerInfo"></span>
+  <div class="m-pager-btns">
+    <button type="button" id="prevPageBtn">&larr; Prev</button>
+    <span id="pageIndicator"></span>
+    <button type="button" id="nextPageBtn">Next &rarr;</button>
+  </div>
+</div>
+
+<div class="m-grid" id="cardGrid"></div>
+
+<script{nonce_attr}>
+const PROFILE_META = {meta_json};
+const CARDS = {cards_json};
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft');
+const SAVE_TOKEN_EL = document.querySelector('meta[name="m-save-token"]');
+const SAVE_TOKEN = SAVE_TOKEN_EL ? (SAVE_TOKEN_EL.getAttribute('content') || '') : '';
+
+const ledgerBar = document.getElementById('ledgerBar');
 const grid = document.getElementById('cardGrid');
 const filterMode = document.getElementById('filterMode');
+const sortMode = document.getElementById('sortMode');
+const pageSizeSel = document.getElementById('pageSizeSel');
 const searchBox = document.getElementById('searchBox');
-const statsLabel = document.getElementById('statsLabel');
+const pagerInfo = document.getElementById('pagerInfo');
+const pageIndicator = document.getElementById('pageIndicator');
+const prevPageBtn = document.getElementById('prevPageBtn');
+const nextPageBtn = document.getElementById('nextPageBtn');
+const statusMsg = document.getElementById('statusMsg');
+const saveStatePill = document.getElementById('saveStatePill');
+const resetConfirmBar = document.getElementById('resetConfirmBar');
+const ioDrawer = document.getElementById('ioDrawer');
+const exportSummaryLine = document.getElementById('exportSummaryLine');
+const exportJsonArea = document.getElementById('exportJsonArea');
+const importJsonArea = document.getElementById('importJsonArea');
+const importFileInput = document.getElementById('importFileInput');
+const modalStatusMsg = document.getElementById('modalStatusMsg');
+const downloadSandbox = document.getElementById('downloadSandbox');
 
-function renderCards() {{
-  const mode = filterMode.value;
-  const q = searchBox.value.trim().toLowerCase();
-  grid.innerHTML = '';
-  let shown = 0, reviewCount = 0;
-  PROFILE.rules.forEach((r, idx) => {{
-    if (r.review) reviewCount++;
-    if (mode === 'review' && !r.review) return;
-    if (mode === 'units' && r.kind !== 'units') return;
-    const hay = [r.units || '', ...(r.glyph_names || []), ...(r.codepoints || []), r.note || ''].join(' ').toLowerCase();
-    if (q && !hay.includes(q)) return;
-    shown++;
-    const pv = PREVIEWS[idx] || {{ bbox:[0,0,100,100], svg_path:'' }};
-    const [bx, by, bw, bh] = pv.bbox;
-    const card = document.createElement('div');
-    card.className = 'card' + (r.review ? ' review' : '');
-    const anchors = [
-      pv.gid != null ? ('GID #' + pv.gid) : '',
-      (r.glyph_names || []).slice(0, 2).join(', '),
-      (r.codepoints || []).join(', ')
-    ].filter(Boolean).join(' · ');
-    card.innerHTML = `
-      <div class="svg-box">
-        ${{pv.svg_path ? `<svg viewBox="${{bx}} ${{by}} ${{bw}} ${{bh}}"><path d="${{pv.svg_path}}"/></svg>` : `<span style="color:#64748b;font-size:12px">(Zero-ink / 无轮廓)</span>`}}
-      </div>
-      <div class="meta">${{anchors}}</div>
-      <div class="field"><label>Kind/类别</label>
-        <select data-idx="${{idx}}" data-key="kind">
-          ${{['units','silent','passthrough','visible_fvs','not_def'].map(k => `<option value="${{k}}" ${{r.kind===k?'selected':''}}>${{k}}</option>`).join('')}}
-        </select>
-      </div>
-      <div class="field"><label>Units/单元</label>
-        <input type="text" data-idx="${{idx}}" data-key="units" value="${{(r.units || '').replace(/"/g, '&quot;')}}" placeholder="e.g. B:init A:medi" />
-      </div>
-      <div class="field"><label>Join/连写</label>
-        <input type="text" data-idx="${{idx}}" data-key="joining" value="${{(r.joining || '').replace(/"/g, '&quot;')}}" placeholder="auto (or isol|init|medi|fina)" />
-      </div>
-      <label style="font-size:12px;display:flex;align-items:center;gap:6px;color:#cbd5e1">
-        <input type="checkbox" data-idx="${{idx}}" data-key="review" ${{r.review ? 'checked' : ''}} />
-        Needs Review / 待复核
-      </label>
-    `;
-    grid.appendChild(card);
+let currentPage = 0;
+let filteredList = [];
+let statusTimer = null;
+
+// Capture immutable initial baseline before applying localStorage so diffs and resets are exact.
+const INITIAL_MAP = new Map();
+const GNAME_TO_GID = new Map();
+for (let i = 0; i < CARDS.length; i++) {{
+  const c = CARDS[i];
+  if (!c.forms) c.forms = {{ isol: '', init: '', medi: '', fina: '' }};
+  INITIAL_MAP.set(c.gid, {{
+    gname: c.gname || '',
+    kind: c.kind || 'ignore',
+    forms: {{
+      isol: c.forms.isol || '',
+      init: c.forms.init || '',
+      medi: c.forms.medi || '',
+      fina: c.forms.fina || ''
+    }},
+    control: c.control || '',
+    note: c.note || '',
+    review: !!c.review
   }});
-  statsLabel.textContent = `Showing ${{shown}} / ${{PROFILE.rules.length}} rules (Pending review / 待复核: ${{reviewCount}})`;
+  if (c.gname) GNAME_TO_GID.set(c.gname, c.gid);
+  if (Array.isArray(c.rnames)) {{
+    for (const rn of c.rnames) {{
+      if (!GNAME_TO_GID.has(rn)) GNAME_TO_GID.set(rn, c.gid);
+    }}
+  }}
 }}
 
-grid.addEventListener('change', (e) => {{
-  const t = e.target;
-  const idx = Number(t.dataset.idx);
-  const key = t.dataset.key;
-  if (Number.isNaN(idx) || !key) return;
-  const rule = PROFILE.rules[idx];
-  if (key === 'review') {{
-    rule.review = t.checked;
-  }} else if (key === 'joining') {{
-    const v = t.value.trim();
-    if (v) rule.joining = v; else delete rule.joining;
-  }} else {{
-    rule[key] = t.value.trim();
+const GID_TO_CARD = new Map();
+for (let i = 0; i < CARDS.length; i++) {{
+  GID_TO_CARD.set(CARDS[i].gid, CARDS[i]);
+}}
+
+function formatTimeHMS(d) {{
+  const pad = n => String(n).padStart(2, '0');
+  return pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+}}
+
+function effectiveBucket(c) {{
+  if (c.kind !== 'ignore') return 'mapped_hudum';
+  if (c.bucket === 'mapped_hudum') return 'unmapped_hudum';
+  return c.bucket;
+}}
+
+function showBanner(el, msg, tone, autoHideMs) {{
+  if (!msg) {{
+    el.className = 'm-status-msg m-hidden';
+    el.textContent = '';
+    return;
   }}
-  renderCards();
-}});
+  const cls = tone === 'ok' ? 'is-ok' : (tone === 'info' ? 'is-info' : 'is-error');
+  el.className = 'm-status-msg ' + cls;
+  el.textContent = msg;
+  if (el === statusMsg) {{
+    if (statusTimer) clearTimeout(statusTimer);
+    if (autoHideMs && autoHideMs > 0) {{
+      statusTimer = setTimeout(() => {{
+        statusMsg.className = 'm-status-msg m-hidden';
+      }}, autoHideMs);
+    }}
+  }}
+}}
+
+function setStatusError(msg) {{
+  showBanner(statusMsg, msg, 'error', 0);
+}}
+
+function computeCardDiff(c) {{
+  const base = INITIAL_MAP.get(c.gid);
+  if (!base) return null;
+  const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+  const same = (c.kind || 'ignore') === base.kind
+    && (f.isol || '') === base.forms.isol
+    && (f.init || '') === base.forms.init
+    && (f.medi || '') === base.forms.medi
+    && (f.fina || '') === base.forms.fina
+    && (c.control || '') === base.control
+    && (c.note || '') === base.note
+    && (!!c.review) === base.review;
+  if (same) return null;
+  return {{
+    gname: c.gname || '',
+    kind: c.kind || 'ignore',
+    forms: {{
+      isol: f.isol || '',
+      init: f.init || '',
+      medi: f.medi || '',
+      fina: f.fina || ''
+    }},
+    control: c.control || '',
+    note: c.note || '',
+    review: !!c.review
+  }};
+}}
+
+function buildDiffSnapshot() {{
+  const edits = {{}};
+  let count = 0;
+  for (let i = 0; i < CARDS.length; i++) {{
+    const c = CARDS[i];
+    const d = computeCardDiff(c);
+    if (d) {{
+      edits[String(c.gid)] = d;
+      count++;
+    }}
+  }}
+  const now = new Date();
+  return {{
+    version: 2,
+    profile_id: PROFILE_META.id || 'draft',
+    saved_at: now.toISOString(),
+    time_hms: formatTimeHMS(now),
+    edit_count: count,
+    edits
+  }};
+}}
+
+function updateSavePill(count, hms, extraPrefix) {{
+  const srvTag = SAVE_TOKEN ? '🟢 直写服务 · ' : '';
+  if (count > 0) {{
+    saveStatePill.className = 'm-save-pill is-dirty';
+    saveStatePill.textContent = (extraPrefix || (srvTag + '✅ 已自动保存本地进度')) + ' (' + count + ' 项修改 · ' + hms + ')';
+  }} else {{
+    saveStatePill.className = 'm-save-pill';
+    saveStatePill.textContent = srvTag + '💾 本地进度：未修改';
+  }}
+}}
+
+function persistToLocalStorage() {{
+  const snap = buildDiffSnapshot();
+  try {{
+    if (snap.edit_count === 0) {{
+      localStorage.removeItem(STORAGE_KEY);
+    }} else {{
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
+    }}
+    updateSavePill(snap.edit_count, snap.time_hms, '');
+  }} catch (_err) {{
+    saveStatePill.className = 'm-save-pill';
+    saveStatePill.textContent = '⚠️ localStorage 不可用，请用「📄 导出 / 复制 JSON」保存';
+  }}
+  return snap;
+}}
+
+function applyCardEditObject(targetCard, ed) {{
+  if (!targetCard || !ed || typeof ed !== 'object') return false;
+  if (typeof ed.kind === 'string') targetCard.kind = ed.kind;
+  if (ed.forms && typeof ed.forms === 'object') {{
+    targetCard.forms = {{
+      isol: typeof ed.forms.isol === 'string' ? ed.forms.isol : (targetCard.forms.isol || ''),
+      init: typeof ed.forms.init === 'string' ? ed.forms.init : (targetCard.forms.init || ''),
+      medi: typeof ed.forms.medi === 'string' ? ed.forms.medi : (targetCard.forms.medi || ''),
+      fina: typeof ed.forms.fina === 'string' ? ed.forms.fina : (targetCard.forms.fina || '')
+    }};
+  }}
+  if (typeof ed.control === 'string') targetCard.control = ed.control;
+  if (typeof ed.note === 'string') targetCard.note = ed.note;
+  if (typeof ed.review === 'boolean') targetCard.review = ed.review;
+  return true;
+}}
+
+function restoreFromLocalStorage() {{
+  try {{
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) {{
+      updateSavePill(0, '', '');
+      return;
+    }}
+    const parsed = JSON.parse(raw);
+    const editsObj = (parsed && typeof parsed === 'object' && parsed.edits && typeof parsed.edits === 'object')
+      ? parsed.edits
+      : parsed;
+    if (!editsObj || typeof editsObj !== 'object') return;
+    let applied = 0;
+    for (const [gidStr, ed] of Object.entries(editsObj)) {{
+      const gidNum = Number(gidStr);
+      let target = Number.isInteger(gidNum) ? GID_TO_CARD.get(gidNum) : null;
+      if (target && ed && ed.gname && target.gname && ed.gname !== target.gname) {{
+        const byNameGid = GNAME_TO_GID.get(ed.gname);
+        target = byNameGid !== undefined ? GID_TO_CARD.get(byNameGid) : null;
+      }} else if (!target && ed && ed.gname) {{
+        const byNameGid = GNAME_TO_GID.get(ed.gname);
+        target = byNameGid !== undefined ? GID_TO_CARD.get(byNameGid) : null;
+      }}
+      if (target && applyCardEditObject(target, ed)) {{
+        applied++;
+      }}
+    }}
+    const snap = buildDiffSnapshot();
+    const hms = (parsed && parsed.time_hms) ? parsed.time_hms : snap.time_hms;
+    updateSavePill(snap.edit_count, hms, '');
+    if (applied > 0 && snap.edit_count > 0) {{
+      showBanner(statusMsg, '✅ 已自动恢复上次保存的本地进度（共 ' + snap.edit_count + ' 项修改 · ' + hms + '）', 'ok', 5000);
+    }}
+  }} catch (_err) {{
+    updateSavePill(0, '', '');
+  }}
+}}
+
+function makePill(label, cls, targetFilter) {{
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'm-pill-btn ' + (cls || '');
+  btn.textContent = label;
+  btn.addEventListener('click', () => {{
+    filterMode.value = targetFilter;
+    currentPage = 0;
+    recomputeAndRender();
+  }});
+  return btn;
+}}
+
+function updateLedger() {{
+  let mapped = 0, reviewMapped = 0, unmapped = 0, pua = 0, other = 0;
+  for (let i = 0; i < CARDS.length; i++) {{
+    const c = CARDS[i];
+    const b = effectiveBucket(c);
+    if (b === 'mapped_hudum') {{
+      mapped++;
+      if (c.review) reviewMapped++;
+    }} else if (b === 'unmapped_hudum') {{
+      unmapped++;
+    }} else if (b === 'pua_only') {{
+      pua++;
+    }} else {{
+      other++;
+    }}
+  }}
+  ledgerBar.replaceChildren();
+  ledgerBar.appendChild(makePill('Total GIDs: ' + CARDS.length, '', 'all_gids'));
+  const eq = document.createElement('span');
+  eq.textContent = '=';
+  ledgerBar.appendChild(eq);
+  ledgerBar.appendChild(makePill('Hudum Mapped: ' + mapped, 'm-pill-mapped', 'mapped_only'));
+  ledgerBar.appendChild(makePill('Review: ' + reviewMapped + ' (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
+  const p1 = document.createElement('span');
+  p1.textContent = '+';
+  ledgerBar.appendChild(p1);
+  ledgerBar.appendChild(makePill('🚨 Unmapped Hudum: ' + unmapped, 'm-pill-unmapped', 'unmapped_only'));
+  const p2 = document.createElement('span');
+  p2.textContent = '+';
+  ledgerBar.appendChild(p2);
+  ledgerBar.appendChild(makePill('PUA-only: ' + pua, 'm-pill-pua', 'pua_only'));
+  const p3 = document.createElement('span');
+  p3.textContent = '+';
+  ledgerBar.appendChild(p3);
+  ledgerBar.appendChild(makePill('Non-Hudum/Other: ' + other, '', 'excluded_other'));
+}}
+
+function matchesFilter(c, mode) {{
+  const b = effectiveBucket(c);
+  if (mode === 'hudum_all') return b === 'mapped_hudum' || b === 'unmapped_hudum';
+  if (mode === 'review_unmapped') return b === 'unmapped_hudum' || (b === 'mapped_hudum' && c.review);
+  if (mode === 'unmapped_only') return b === 'unmapped_hudum';
+  if (mode === 'mapped_only') return b === 'mapped_hudum';
+  if (mode === 'pua_only') return b === 'pua_only';
+  if (mode === 'excluded_other') return b === 'excluded_other';
+  return true;
+}}
+
+function matchesQuery(c, q) {{
+  if (!q) return true;
+  const gidTag = '#' + c.gid;
+  if (gidTag === q || String(c.gid) === q) return true;
+  const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+  const hay = [
+    gidTag,
+    c.gname || '',
+    ...(c.rnames || []),
+    ...(c.cps || []),
+    c.kind || '',
+    c.control || '',
+    f.isol || '',
+    f.init || '',
+    f.medi || '',
+    f.fina || '',
+    c.note || '',
+    ...(c.probes || []).map(p => p.text)
+  ].join(' ').toLowerCase();
+  return hay.includes(q);
+}}
+
+// Deterministic UTN #57 crownless visual-equivalence 4-slot helper when typing into an empty unmapped card.
+function derivePositionalFormsJs(spec) {{
+  const tokens = spec.trim().split(/[\s,]+/).filter(Boolean);
+  if (tokens.length === 0) return {{ isol: '', init: '', medi: '', fina: '' }};
+  const firstParts = tokens[0].split(':');
+  const u = firstParts[0];
+  const p = firstParts[1] || '';
+  if (tokens.length === 1) {{
+    if ((u === 'Aa' || u === 'I' || u === 'U') && (p === 'isol' || p === 'fina')) {{
+      return {{ isol: u + ':isol', init: u + ':isol', medi: u + ':fina', fina: u + ':fina' }};
+    }}
+    if ((u === 'O' || u === 'I' || u === 'Y' || u === 'W') && (p === 'init' || p === 'medi')) {{
+      return {{ isol: u + ':init', init: u + ':init', medi: u + ':medi', fina: u + ':medi' }};
+    }}
+    const s = tokens.join(' ');
+    return {{ isol: s, init: s, medi: s, fina: s }};
+  }}
+  if ((u === 'O' || u === 'I' || u === 'Y' || u === 'W') && (p === 'init' || p === 'medi')) {{
+    const rest = tokens.slice(1).join(' ');
+    const initS = u + ':init ' + rest;
+    const mediS = u + ':medi ' + rest;
+    return {{ isol: initS, init: initS, medi: mediS, fina: mediS }};
+  }}
+  const s = tokens.join(' ');
+  return {{ isol: s, init: s, medi: s, fina: s }};
+}}
+
+function syncCardAppearance(cardEl, badgeWrap, c) {{
+  const b = effectiveBucket(c);
+  cardEl.className = 'm-card'
+    + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
+  badgeWrap.replaceChildren();
+
+  const bSpan = document.createElement('span');
+  if (b === 'mapped_hudum') {{
+    bSpan.className = 'm-badge b-mapped';
+    bSpan.textContent = 'Mapped';
+  }} else if (b === 'unmapped_hudum') {{
+    bSpan.className = 'm-badge b-unmapped';
+    bSpan.textContent = '🚨 Unmapped Hudum';
+  }} else if (b === 'pua_only') {{
+    bSpan.className = 'm-badge b-pua';
+    bSpan.textContent = 'PUA-only';
+  }} else {{
+    bSpan.className = 'm-badge';
+    bSpan.textContent = 'Excluded';
+  }}
+  badgeWrap.appendChild(bSpan);
+
+  if (c.gsub) {{
+    const gSpan = document.createElement('span');
+    gSpan.className = 'm-badge b-gsub';
+    gSpan.textContent = 'GSUB';
+    badgeWrap.appendChild(gSpan);
+  }}
+  if (c.review) {{
+    const rSpan = document.createElement('span');
+    rSpan.className = 'm-badge b-review';
+    rSpan.textContent = 'Review';
+    badgeWrap.appendChild(rSpan);
+  }}
+}}
+
+function buildCardElement(c) {{
+  if (!c.forms) c.forms = {{ isol: '', init: '', medi: '', fina: '' }};
+  const card = document.createElement('div');
+  card.id = 'gid-card-' + c.gid;
+
+  const head = document.createElement('div');
+  head.className = 'm-card-head';
+  const gidSpan = document.createElement('span');
+  gidSpan.className = 'm-gid-tag';
+  gidSpan.textContent = 'GID #' + c.gid;
+  const badgeWrap = document.createElement('div');
+  badgeWrap.className = 'm-badges';
+  head.appendChild(gidSpan);
+  head.appendChild(badgeWrap);
+  card.appendChild(head);
+
+  syncCardAppearance(card, badgeWrap, c);
+
+  const svgBox = document.createElement('div');
+  svgBox.className = 'm-svg-box';
+  if (c.svg) {{
+    const svgEl = document.createElementNS(SVG_NS, 'svg');
+    svgEl.setAttribute('class', 'm-glyph-svg');
+    svgEl.setAttribute('viewBox', c.bbox.join(' '));
+    const pathEl = document.createElementNS(SVG_NS, 'path');
+    pathEl.setAttribute('d', c.svg);
+    svgEl.appendChild(pathEl);
+    svgBox.appendChild(svgEl);
+  }} else {{
+    const zero = document.createElement('span');
+    zero.className = 'm-zero-ink';
+    zero.textContent = '(Zero-ink / 无可见轮廓)';
+    svgBox.appendChild(zero);
+  }}
+  card.appendChild(svgBox);
+
+  const meta = document.createElement('div');
+  meta.className = 'm-meta-line';
+  const namePart = c.gname ? c.gname : '(nameless)';
+  const cpPart = (c.cps && c.cps.length) ? (' · cmap: ' + c.cps.join(', ')) : '';
+  meta.textContent = namePart + cpPart;
+  card.appendChild(meta);
+
+  if (c.probes && c.probes.length > 0) {{
+    const pDiv = document.createElement('div');
+    pDiv.className = 'm-probe-line';
+    pDiv.textContent = 'Probes: ' + c.probes.map(p => p.text + '[' + p.glyph_index + ']').join('  ·  ');
+    card.appendChild(pDiv);
+  }}
+
+  if (c.note) {{
+    const nDiv = document.createElement('div');
+    nDiv.className = 'm-note-box';
+    nDiv.textContent = c.note;
+    card.appendChild(nDiv);
+  }}
+
+  // Kind / Status selector
+  const kindRow = document.createElement('div');
+  kindRow.className = 'm-field';
+  const kindLbl = document.createElement('label');
+  kindLbl.textContent = 'Kind/状态';
+  const kindSel = document.createElement('select');
+  const kindOptions = [
+    ['ignore', 'ignore / unmapped (不导出)'],
+    ['units', 'units (四槽位字形单元)'],
+    ['control', 'control (控制符 Mvs/Nirugu)'],
+    ['silent', 'silent (静默零宽)'],
+    ['passthrough', 'passthrough (原样透传)'],
+    ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
+    ['not_def', 'not_def (缺字报错)']
+  ];
+  for (const [val, text] of kindOptions) {{
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    if (c.kind === val) opt.selected = true;
+    kindSel.appendChild(opt);
+  }}
+  kindRow.appendChild(kindLbl);
+  kindRow.appendChild(kindSel);
+  card.appendChild(kindRow);
+
+  // 4-slot PositionalForms 2x2 grid (`isol`, `init`, `medi`, `fina`)
+  const slotsGrid = document.createElement('div');
+  slotsGrid.className = 'm-slots-grid';
+  const slotDefs = [
+    ['isol', 'isol (孤立)'],
+    ['init', 'init (词首)'],
+    ['medi', 'medi (词中)'],
+    ['fina', 'fina (词尾)']
+  ];
+  const slotInputs = {{}};
+  for (const [sKey, sLabel] of slotDefs) {{
+    const cell = document.createElement('div');
+    cell.className = 'm-slot-cell';
+    const lbl = document.createElement('span');
+    lbl.className = 'm-slot-lbl';
+    lbl.textContent = sLabel;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'm-slot-inp';
+    inp.setAttribute('data-slot', sKey);
+    inp.value = c.forms[sKey] || '';
+    inp.placeholder = 'e.g. O:' + (sKey === 'isol' ? 'init' : (sKey === 'fina' ? 'medi' : sKey));
+    slotInputs[sKey] = inp;
+    cell.appendChild(lbl);
+    cell.appendChild(inp);
+    slotsGrid.appendChild(cell);
+  }}
+  card.appendChild(slotsGrid);
+
+  // Control unit selector (`Mvs`, `Nirugu`)
+  const ctrlRow = document.createElement('div');
+  ctrlRow.className = 'm-field';
+  const ctrlLbl = document.createElement('label');
+  ctrlLbl.textContent = 'Control';
+  const ctrlSel = document.createElement('select');
+  for (const cu of ['Mvs', 'Nirugu']) {{
+    const opt = document.createElement('option');
+    opt.value = cu;
+    opt.textContent = cu;
+    if ((c.control || 'Mvs') === cu) opt.selected = true;
+    ctrlSel.appendChild(opt);
+  }}
+  ctrlRow.appendChild(ctrlLbl);
+  ctrlRow.appendChild(ctrlSel);
+  card.appendChild(ctrlRow);
+
+  function syncModeVisibility() {{
+    const showSlots = (c.kind === 'units' || c.kind === 'ignore');
+    slotsGrid.className = showSlots ? 'm-slots-grid' : 'm-slots-grid m-hidden';
+    ctrlRow.className = (c.kind === 'control') ? 'm-field' : 'm-field m-hidden';
+    for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+      const isEmpty = !(c.forms[sKey] && c.forms[sKey].trim());
+      slotInputs[sKey].className = 'm-slot-inp' + ((c.kind === 'units' && isEmpty) ? ' is-empty-slot' : '');
+    }}
+  }}
+  syncModeVisibility();
+
+  // Note input
+  const noteRow = document.createElement('div');
+  noteRow.className = 'm-field';
+  const noteLbl = document.createElement('label');
+  noteLbl.textContent = 'Note/备注';
+  const noteInp = document.createElement('input');
+  noteInp.type = 'text';
+  noteInp.value = c.note || '';
+  noteInp.placeholder = 'Optional note / 人工标定备注';
+  noteRow.appendChild(noteLbl);
+  noteRow.appendChild(noteInp);
+  card.appendChild(noteRow);
+
+  // Review checkbox
+  const chkRow = document.createElement('label');
+  chkRow.className = 'm-check-row';
+  const chkLeft = document.createElement('span');
+  chkLeft.className = 'm-chk-left';
+  const chk = document.createElement('input');
+  chk.type = 'checkbox';
+  chk.checked = !!c.review;
+  const chkTxt = document.createElement('span');
+  chkTxt.textContent = 'Needs Review / 待复核';
+  chkLeft.appendChild(chk);
+  chkLeft.appendChild(chkTxt);
+  chkRow.appendChild(chkLeft);
+  card.appendChild(chkRow);
+
+  kindSel.addEventListener('change', () => {{
+    c.kind = kindSel.value;
+    if (c.kind === 'control' && !c.control) {{
+      c.control = ctrlSel.value || 'Mvs';
+    }}
+    setStatusError('');
+    syncModeVisibility();
+    syncCardAppearance(card, badgeWrap, c);
+    updateLedger();
+    persistToLocalStorage();
+  }});
+
+  for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+    slotInputs[sKey].addEventListener('input', () => {{
+      c.forms[sKey] = slotInputs[sKey].value.trim();
+      syncModeVisibility();
+      persistToLocalStorage();
+    }});
+    slotInputs[sKey].addEventListener('change', () => {{
+      const v = slotInputs[sKey].value.trim();
+      const othersEmpty = ['isol', 'init', 'medi', 'fina']
+        .filter(k => k !== sKey)
+        .every(k => !(c.forms[k] && c.forms[k].trim()));
+      c.forms[sKey] = v;
+      if (v && othersEmpty) {{
+        const autoForms = derivePositionalFormsJs(v);
+        for (const k of ['isol', 'init', 'medi', 'fina']) {{
+          if (!c.forms[k]) {{
+            c.forms[k] = autoForms[k];
+            slotInputs[k].value = autoForms[k];
+          }}
+        }}
+      }}
+      if (v && c.kind === 'ignore') {{
+        c.kind = 'units';
+        kindSel.value = 'units';
+      }}
+      setStatusError('');
+      syncModeVisibility();
+      syncCardAppearance(card, badgeWrap, c);
+      updateLedger();
+      persistToLocalStorage();
+    }});
+  }}
+
+  ctrlSel.addEventListener('change', () => {{
+    c.control = ctrlSel.value;
+    persistToLocalStorage();
+  }});
+
+  noteInp.addEventListener('input', () => {{
+    c.note = noteInp.value.trim();
+    persistToLocalStorage();
+  }});
+  noteInp.addEventListener('change', () => {{
+    c.note = noteInp.value.trim();
+    persistToLocalStorage();
+  }});
+
+  chk.addEventListener('change', () => {{
+    c.review = chk.checked;
+    syncCardAppearance(card, badgeWrap, c);
+    updateLedger();
+    persistToLocalStorage();
+  }});
+
+  return card;
+}}
+
+function renderPage() {{
+  const pageSize = Number(pageSizeSel.value) || 120;
+  const total = filteredList.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (currentPage >= totalPages) currentPage = totalPages - 1;
+  if (currentPage < 0) currentPage = 0;
+
+  const start = currentPage * pageSize;
+  const end = Math.min(total, start + pageSize);
+
+  grid.replaceChildren();
+  const frag = document.createDocumentFragment();
+  for (let i = start; i < end; i++) {{
+    frag.appendChild(buildCardElement(filteredList[i]));
+  }}
+  grid.appendChild(frag);
+
+  pagerInfo.textContent = total === 0
+    ? 'Showing 0 matching GIDs / 无匹配字形'
+    : ('Showing ' + (start + 1) + '–' + end + ' of ' + total + ' matching GIDs (Strict per-GID cards)');
+  pageIndicator.textContent = 'Page ' + (currentPage + 1) + ' / ' + totalPages;
+  prevPageBtn.disabled = currentPage <= 0;
+  nextPageBtn.disabled = currentPage + 1 >= totalPages;
+}}
+
+function recomputeAndRender() {{
+  const mode = filterMode.value;
+  const sort = sortMode.value;
+  const q = searchBox.value.trim().toLowerCase();
+
+  filteredList = CARDS.filter(c => matchesFilter(c, mode) && matchesQuery(c, q));
+  if (sort === 'by_unit') {{
+    filteredList.sort((a, b) => {{
+      const fa = a.forms || {{}};
+      const fb = b.forms || {{}};
+      const ua = fa.medi || fa.init || fa.isol || fa.fina || a.control || ('~' + a.kind);
+      const ub = fb.medi || fb.init || fb.isol || fb.fina || b.control || ('~' + b.kind);
+      if (ua < ub) return -1;
+      if (ua > ub) return 1;
+      return a.gid - b.gid;
+    }});
+  }} else {{
+    filteredList.sort((a, b) => a.gid - b.gid);
+  }}
+
+  updateLedger();
+  renderPage();
+}}
+
+function isPuaCodepointStr(s) {{
+  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
+  const cp = parseInt(hex, 16);
+  return !Number.isNaN(cp) && cp >= 0xE000 && cp <= 0xF8FF;
+}}
+
+function isHudumControlCpStr(s) {{
+  const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
+  const cp = parseInt(hex, 16);
+  return !Number.isNaN(cp) && (
+    (cp >= 0x180A && cp <= 0x180F) || cp === 0x200C || cp === 0x200D || cp === 0x202F || cp === 0x25CC
+  );
+}}
+
+function buildExportProfileResult() {{
+  const exportedRules = [];
+  let pendingReviews = 0;
+  const ordered = [...CARDS].sort((a, b) => a.gid - b.gid);
+  for (const c of ordered) {{
+    if (!c.kind || c.kind === 'ignore') continue;
+    const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+    if (c.kind === 'units') {{
+      for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+        if (!(f[sKey] && f[sKey].trim())) {{
+          return {{
+            ok: false,
+            gid: c.gid,
+            gname: c.gname || 'nameless',
+            slot: sKey,
+            error: 'GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has Kind="units" but empty "' + sKey + '" slot! All 4 slots (isol/init/medi/fina) must be filled. / GID #' + c.gid + ' 的 "' + sKey + '" 槽位为空，四槽位均须填写！'
+          }};
+        }}
+      }}
+    }}
+
+    const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
+    const probes = Array.isArray(c.probes) ? [...c.probes] : [];
+    let codepoints = [];
+    if (PROFILE_META.encoding_class === 'unicode') {{
+      if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
+        codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
+      }}
+    }} else if (Array.isArray(c.cps)) {{
+      codepoints = [...c.cps];
+    }}
+
+    const rule = {{ kind: c.kind }};
+    if (c.kind === 'units') {{
+      rule.forms = {{
+        isol: f.isol.trim(),
+        init: f.init.trim(),
+        medi: f.medi.trim(),
+        fina: f.fina.trim()
+      }};
+    }} else if (c.kind === 'control') {{
+      rule.control = (c.control && c.control.trim()) ? c.control.trim() : 'Mvs';
+    }}
+    if (rnames.length > 0) rule.glyph_names = rnames;
+    if (codepoints.length > 0) rule.codepoints = codepoints;
+    if (probes.length > 0) rule.probes = probes;
+    if (rnames.length === 0 && codepoints.length === 0 && probes.length === 0) {{
+      rule.gid = c.gid;
+    }}
+    if (c.review) {{
+      rule.review = true;
+      pendingReviews++;
+    }}
+    if (c.note && c.note.trim()) {{
+      rule.note = c.note.trim();
+    }}
+    exportedRules.push(rule);
+  }}
+
+  const outProfile = {{
+    schema: PROFILE_META.schema || 'mongol-font-shaper-profile-v1',
+    id: PROFILE_META.id || 'draft',
+    description: PROFILE_META.description || '',
+    encoding_class: PROFILE_META.encoding_class || 'unicode',
+    language: PROFILE_META.language || 'mn',
+    rules: exportedRules
+  }};
+  if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{
+    outProfile.overrides = PROFILE_META.overrides;
+  }}
+  return {{
+    ok: true,
+    profile: outProfile,
+    jsonText: JSON.stringify(outProfile, null, 2) + '\n',
+    ruleCount: exportedRules.length,
+    pendingReviews
+  }};
+}}
+
+function focusBrokenGid(gid) {{
+  filterMode.value = 'all_gids';
+  searchBox.value = '#' + gid;
+  currentPage = 0;
+  recomputeAndRender();
+}}
+
+function openIoDrawer() {{
+  const snap = persistToLocalStorage();
+  const built = buildExportProfileResult();
+  showBanner(modalStatusMsg, '', 'info', 0);
+  if (!built.ok) {{
+    exportSummaryLine.textContent = '⚠️ 存在未填满的四槽位规则，补全后可生成完整 JSON';
+    exportJsonArea.value = '// ' + built.error;
+    showBanner(modalStatusMsg, built.error, 'error', 0);
+  }} else {{
+    exportSummaryLine.textContent = '导出当前完整 FontProfile JSON（共 ' + built.ruleCount + ' 条规则 · ' + built.pendingReviews + ' 条待复核 · ' + snap.edit_count + ' 项本地修改）';
+    exportJsonArea.value = built.jsonText;
+  }}
+  ioDrawer.className = 'm-modal-backdrop';
+}}
+
+function closeIoDrawer() {{
+  ioDrawer.className = 'm-modal-backdrop m-hidden';
+}}
+
+async function copyExportJson() {{
+  const built = buildExportProfileResult();
+  if (!built.ok) {{
+    showBanner(modalStatusMsg, built.error, 'error', 0);
+    focusBrokenGid(built.gid);
+    return;
+  }}
+  exportJsonArea.value = built.jsonText;
+  let copied = false;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {{
+    try {{
+      await navigator.clipboard.writeText(built.jsonText);
+      copied = true;
+    }} catch (_e) {{
+      copied = false;
+    }}
+  }}
+  if (!copied) {{
+    exportJsonArea.focus();
+    exportJsonArea.select();
+    try {{
+      copied = document.execCommand('copy');
+    }} catch (_e) {{
+      copied = false;
+    }}
+  }}
+  if (copied) {{
+    showBanner(modalStatusMsg, '✅ 已一键复制完整 JSON 到剪贴板！（共 ' + built.ruleCount + ' 条规则，' + built.jsonText.length + ' 字符）', 'ok', 0);
+    showBanner(statusMsg, '✅ 已复制完整 JSON 到剪贴板！可直接粘贴保存至 *.profile.json', 'ok', 5000);
+  }} else {{
+    exportJsonArea.focus();
+    exportJsonArea.select();
+    showBanner(modalStatusMsg, '已全选下方文本框，请按 ⌘C / Ctrl+C 复制完整 JSON。', 'info', 0);
+  }}
+}}
+
+async function safeDownloadExportJson() {{
+  persistToLocalStorage();
+  const built = buildExportProfileResult();
+  if (!built.ok) {{
+    showBanner(modalStatusMsg, built.error, 'error', 0);
+    focusBrokenGid(built.gid);
+    return;
+  }}
+  const fileName = (built.profile.id || 'draft') + '.profile.json';
+  if (typeof window.showSaveFilePicker === 'function') {{
+    try {{
+      const handle = await window.showSaveFilePicker({{
+        suggestedName: fileName,
+        types: [{{ description: 'FontProfile JSON', accept: {{ 'application/json': ['.json'] }} }}]
+      }});
+      const writable = await handle.createWritable();
+      await writable.write(built.jsonText);
+      await writable.close();
+      showBanner(modalStatusMsg, '💾 已通过系统文件选择器直接写入磁盘：' + fileName, 'ok', 0);
+      showBanner(statusMsg, '💾 已写入磁盘文件：' + fileName, 'ok', 5000);
+      return;
+    }} catch (err) {{
+      if (err && err.name === 'AbortError') return;
+    }}
+  }}
+
+  // macOS WKWebView `file://` safe download: `blob:` object URLs produce `blob:null/...`
+  // which WebKit's out-of-process downloader writes as a 0-byte file! Embedding the UTF-8 payload
+  // directly inside a `data:application/json;charset=utf-8,` URI writes full bytes even on `file://`.
+  const dataUri = 'data:application/json;charset=utf-8,' + encodeURIComponent(built.jsonText);
+  const a = document.createElement('a');
+  a.href = dataUri;
+  a.download = fileName;
+  a.rel = 'noopener';
+  downloadSandbox.replaceChildren(a);
+  a.click();
+  setTimeout(() => {{
+    if (a.parentNode === downloadSandbox) downloadSandbox.replaceChildren();
+  }}, 1000);
+  showBanner(modalStatusMsg, '⬇️ 已通过内联 UTF-8 Data URI 触发下载 ' + fileName + '（若内嵌视图限制下载，请点击左侧「📋 一键复制完整 JSON」）。', 'info', 0);
+}}
+
+async function handleExplicitSave() {{
+  // Flush any active focused element value first.
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA') && active !== searchBox && active !== importJsonArea && active !== exportJsonArea) {{
+    active.dispatchEvent(new Event('change'));
+  }}
+  const snap = persistToLocalStorage();
+  const built = buildExportProfileResult();
+
+  if (SAVE_TOKEN) {{
+    if (!built.ok) {{
+      showBanner(statusMsg, '✅ 草稿已保存至浏览器本地缓存 (' + snap.edit_count + ' 项修改)，但暂无法直写磁盘 JSON：' + built.error, 'error', 0);
+      focusBrokenGid(built.gid);
+      return;
+    }}
+    try {{
+      const resp = await fetch('/api/save', {{
+        method: 'POST',
+        headers: {{
+          'Content-Type': 'application/json',
+          'X-Calibration-Token': SAVE_TOKEN
+        }},
+        body: JSON.stringify({{ profile: built.profile, state: snap }})
+      }});
+      const data = await resp.json().catch(() => ({{}}));
+      if (!resp.ok || !data.ok) {{
+        showBanner(statusMsg, '⚠️ 本地浏览器缓存已保存 (' + snap.edit_count + ' 项修改)，但写入磁盘失败：' + (data.error || resp.statusText), 'error', 0);
+        return;
+      }}
+      updateSavePill(snap.edit_count, snap.time_hms, '💾 已写入磁盘与本地缓存');
+      showBanner(statusMsg, '💾 已直接写入磁盘 JSON 文件与 .state.json 快照！(' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')', 'ok', 6000);
+      return;
+    }} catch (_netErr) {{
+      showBanner(statusMsg, '✅ 已保存至浏览器本地缓存 (' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')；本地服务连接已断开，请使用「📄 导出 / 复制 JSON」落盘。', 'info', 6000);
+      openIoDrawer();
+      return;
+    }}
+  }}
+
+  if (!built.ok) {{
+    showBanner(statusMsg, '✅ 已保存本地草稿进度！刷新不会丢失 (' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')；注意：' + built.error, 'error', 0);
+    focusBrokenGid(built.gid);
+    return;
+  }}
+
+  if (typeof window.showSaveFilePicker === 'function' && window.location.protocol !== 'file:') {{
+    await safeDownloadExportJson();
+    return;
+  }}
+
+  showBanner(statusMsg, '✅ 已保存！刷新或重开页面不会丢失 (' + snap.edit_count + ' 项修改 · ' + snap.time_hms + ')', 'ok', 6000);
+  openIoDrawer();
+}}
+
+function findMatchingCardForImportedRule(rule) {{
+  if (typeof rule.gid === 'number' && GID_TO_CARD.has(rule.gid)) {{
+    return GID_TO_CARD.get(rule.gid);
+  }}
+  if (Array.isArray(rule.glyph_names)) {{
+    for (const gn of rule.glyph_names) {{
+      const g = GNAME_TO_GID.get(gn);
+      if (g !== undefined && GID_TO_CARD.has(g)) return GID_TO_CARD.get(g);
+    }}
+  }}
+  if (Array.isArray(rule.probes) && rule.probes.length > 0) {{
+    const p0 = rule.probes[0];
+    for (let i = 0; i < CARDS.length; i++) {{
+      const c = CARDS[i];
+      if (Array.isArray(c.probes) && c.probes.some(cp => cp.text === p0.text && cp.glyph_index === p0.glyph_index)) {{
+        return c;
+      }}
+    }}
+  }}
+  if (Array.isArray(rule.codepoints) && rule.codepoints.length > 0) {{
+    const cp0 = rule.codepoints[0];
+    for (let i = 0; i < CARDS.length; i++) {{
+      const c = CARDS[i];
+      if (Array.isArray(c.cps) && c.cps.includes(cp0)) return c;
+    }}
+  }}
+  return null;
+}}
+
+function applyImportedJsonText(rawText) {{
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) {{
+    showBanner(modalStatusMsg, '请先选择 JSON 文件或粘贴 JSON 内容。 / Please select a JSON file or paste JSON text first.', 'error', 0);
+    return;
+  }}
+  let parsed;
+  try {{
+    parsed = JSON.parse(trimmed);
+  }} catch (e) {{
+    showBanner(modalStatusMsg, 'JSON 解析失败 / Invalid JSON: ' + e.message, 'error', 0);
+    return;
+  }}
+
+  // Case 1: Full FontProfile JSON (contains `rules` array)
+  if (parsed && Array.isArray(parsed.rules)) {{
+    for (let i = 0; i < parsed.rules.length; i++) {{
+      const r = parsed.rules[i];
+      if (r && r.kind === 'units') {{
+        const f = r.forms || {{}};
+        for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+          if (!(typeof f[sKey] === 'string' && f[sKey].trim())) {{
+            showBanner(modalStatusMsg, '导入失败：第 ' + (i + 1) + ' 条 units 规则缺少非空 "' + sKey + '" 槽位！', 'error', 0);
+            return;
+          }}
+        }}
+      }}
+    }}
+    // Reset Hudum cards to ignore first so deleted rules in a full profile import are respected,
+    // then overlay every imported rule.
+    for (let i = 0; i < CARDS.length; i++) {{
+      CARDS[i].kind = 'ignore';
+      CARDS[i].review = false;
+    }}
+    let matched = 0;
+    for (const r of parsed.rules) {{
+      const card = findMatchingCardForImportedRule(r);
+      if (!card) continue;
+      card.kind = r.kind || 'units';
+      if (card.kind === 'units' && r.forms) {{
+        card.forms = {{
+          isol: r.forms.isol.trim(),
+          init: r.forms.init.trim(),
+          medi: r.forms.medi.trim(),
+          fina: r.forms.fina.trim()
+        }};
+      }} else if (card.kind === 'control') {{
+        card.control = (r.control || 'Mvs').trim();
+      }}
+      card.review = !!r.review;
+      card.note = typeof r.note === 'string' ? r.note : '';
+      matched++;
+    }}
+    const snap = persistToLocalStorage();
+    recomputeAndRender();
+    openIoDrawer();
+    showBanner(modalStatusMsg, '✅ 成功导入 FontProfile：匹配更新 ' + matched + ' 条字形规则（当前共 ' + snap.edit_count + ' 项修改已存入本地缓存）！', 'ok', 0);
+    showBanner(statusMsg, '✅ 已导入并保存 ' + matched + ' 条规则映射！', 'ok', 5000);
+    return;
+  }}
+
+  // Case 2: State diff snapshot (contains `edits` map or direct GID map)
+  const editsMap = (parsed && typeof parsed === 'object' && parsed.edits && typeof parsed.edits === 'object')
+    ? parsed.edits
+    : (parsed && typeof parsed === 'object' ? parsed : null);
+  if (editsMap) {{
+    let count = 0;
+    for (const [gidStr, ed] of Object.entries(editsMap)) {{
+      const gidNum = Number(gidStr);
+      let card = Number.isInteger(gidNum) ? GID_TO_CARD.get(gidNum) : null;
+      if (!card && ed && ed.gname) {{
+        const g = GNAME_TO_GID.get(ed.gname);
+        if (g !== undefined) card = GID_TO_CARD.get(g);
+      }}
+      if (card && applyCardEditObject(card, ed)) count++;
+    }}
+    const snap = persistToLocalStorage();
+    recomputeAndRender();
+    openIoDrawer();
+    showBanner(modalStatusMsg, '✅ 成功导入进度快照：恢复 ' + count + ' 项字形修改（共 ' + snap.edit_count + ' 项修改已存入本地缓存）！', 'ok', 0);
+    showBanner(statusMsg, '✅ 已导入并恢复 ' + count + ' 项本地进度修改！', 'ok', 5000);
+    return;
+  }}
+
+  showBanner(modalStatusMsg, '未识别的 JSON 结构（需要包含 rules 数组或 edits 字典）。', 'error', 0);
+}}
 
 document.getElementById('toggleOrient').addEventListener('click', (e) => {{
   document.body.classList.toggle('vertical');
   const isV = document.body.classList.contains('vertical');
-  e.target.textContent = isV ? 'Orientation: Vertical (90° CW) / 方向：竖排蒙文' : 'Orientation: Horizontal / 方向：横排原始坐标';
+  e.currentTarget.textContent = isV
+    ? 'Orientation: Vertical (90° CW) / 方向：竖排蒙文'
+    : 'Orientation: Horizontal / 方向：横排原始坐标';
 }});
 
-filterMode.addEventListener('change', renderCards);
-searchBox.addEventListener('input', renderCards);
+document.getElementById('saveBtn').addEventListener('click', () => {{ handleExplicitSave(); }});
+document.getElementById('exportBtn').addEventListener('click', () => {{ openIoDrawer(); }});
+document.getElementById('closeIoBtn').addEventListener('click', () => {{ closeIoDrawer(); }});
+ioDrawer.addEventListener('click', (e) => {{
+  if (e.target === ioDrawer) closeIoDrawer();
+}});
+document.getElementById('copyJsonBtn').addEventListener('click', () => {{ copyExportJson(); }});
+document.getElementById('downloadJsonBtn').addEventListener('click', () => {{ safeDownloadExportJson(); }});
 
-document.getElementById('exportBtn').addEventListener('click', () => {{
-  const blob = new Blob([JSON.stringify(PROFILE, null, 2) + '\n'], {{ type: 'application/json' }});
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = (PROFILE.id || 'draft') + '.profile.json';
-  a.click();
+importFileInput.addEventListener('change', () => {{
+  const f = importFileInput.files && importFileInput.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {{
+    importJsonArea.value = typeof reader.result === 'string' ? reader.result : '';
+    showBanner(modalStatusMsg, '已读取文件 ' + f.name + '，请点击「📥 应用导入的 JSON」生效。', 'info', 0);
+  }};
+  reader.readAsText(f);
+}});
+document.getElementById('applyImportBtn').addEventListener('click', () => {{
+  applyImportedJsonText(importJsonArea.value);
 }});
 
-renderCards();
+document.getElementById('resetDraftBtn').addEventListener('click', () => {{
+  const snap = buildDiffSnapshot();
+  if (snap.edit_count === 0) {{
+    showBanner(statusMsg, '当前没有任何未重置的本地草稿修改。 / No local draft edits to reset.', 'info', 3500);
+    return;
+  }}
+  resetConfirmBar.className = 'm-confirm-bar';
+}});
+document.getElementById('confirmResetNoBtn').addEventListener('click', () => {{
+  resetConfirmBar.className = 'm-confirm-bar m-hidden';
+}});
+document.getElementById('confirmResetYesBtn').addEventListener('click', () => {{
+  for (let i = 0; i < CARDS.length; i++) {{
+    const c = CARDS[i];
+    const base = INITIAL_MAP.get(c.gid);
+    if (base) {{
+      c.kind = base.kind;
+      c.forms = {{ ...base.forms }};
+      c.control = base.control;
+      c.note = base.note;
+      c.review = base.review;
+    }}
+  }}
+  try {{ localStorage.removeItem(STORAGE_KEY); }} catch (_e) {{}}
+  resetConfirmBar.className = 'm-confirm-bar m-hidden';
+  updateSavePill(0, '', '');
+  recomputeAndRender();
+  showBanner(statusMsg, '🗑️ 已清空本地草稿缓存并恢复初始状态。 / Local draft cleared and restored to initial state.', 'info', 4000);
+}});
+
+// Intercept Cmd+S / Ctrl+S globally so browser "Save Webpage" never corrupts or discards JS state!
+document.addEventListener('keydown', (e) => {{
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key && e.key.toLowerCase() === 's') {{
+    e.preventDefault();
+    e.stopPropagation();
+    handleExplicitSave();
+    return;
+  }}
+  if (e.key === 'Escape' && !ioDrawer.classList.contains('m-hidden')) {{
+    e.preventDefault();
+    closeIoDrawer();
+  }}
+}});
+
+filterMode.addEventListener('change', () => {{ currentPage = 0; recomputeAndRender(); }});
+sortMode.addEventListener('change', () => {{ currentPage = 0; recomputeAndRender(); }});
+pageSizeSel.addEventListener('change', () => {{ currentPage = 0; renderPage(); }});
+searchBox.addEventListener('input', () => {{ currentPage = 0; recomputeAndRender(); }});
+
+prevPageBtn.addEventListener('click', () => {{
+  if (currentPage > 0) {{
+    currentPage--;
+    renderPage();
+    window.scrollTo({{ top: 0, behavior: 'smooth' }});
+  }}
+}});
+
+nextPageBtn.addEventListener('click', () => {{
+  currentPage++;
+  renderPage();
+  window.scrollTo({{ top: 0, behavior: 'smooth' }});
+}});
+
+restoreFromLocalStorage();
+recomputeAndRender();
 </script>
 </body>
 </html>
@@ -1669,9 +4030,670 @@ renderCards();
     ))
 }
 
+/// Zero-dependency localhost (`127.0.0.1`) HTTP calibration server for `init-map --serve`.
+///
+/// Serves the interactive calibration studio at `GET /` and writes validated [`FontProfile`]
+/// updates + `.state.json` snapshots (plus optional static `--html` updates) directly to disk
+/// on `POST /api/save`.
+///
+/// 零外部依赖的本地回环（`127.0.0.1`）HTTP 标定直写服务（`init-map --serve`）。
+pub struct CalibrationServer {
+    listener: TcpListener,
+    local_addr: SocketAddr,
+    font_bytes: Vec<u8>,
+    face_index: u32,
+    font: Font,
+    current_profile: FontProfile,
+    output_json_path: PathBuf,
+    state_json_path: PathBuf,
+    html_out_path: Option<PathBuf>,
+    save_token: String,
+}
+
+impl CalibrationServer {
+    const MAX_HEADER_BYTES: usize = 16 * 1024;
+    const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+    /// Bind strictly to `127.0.0.1:<port>` (`port = 0` selects an OS-assigned ephemeral port).
+    /// 严格绑定至本地回环地址 `127.0.0.1:<port>`（传入 `0` 则由操作系统分配临时空闲端口）。
+    pub fn bind(
+        port: u16,
+        font_bytes: Vec<u8>,
+        face_index: u32,
+        initial_profile: FontProfile,
+        output_json_path: PathBuf,
+        html_out_path: Option<PathBuf>,
+    ) -> Result<Self, Error> {
+        let font = Font::new(font_bytes.clone(), face_index).ok_or_else(|| {
+            Error::InvalidFont(format!(
+                "failed to parse font for CalibrationServer at face index {face_index}"
+            ))
+        })?;
+        // Validate initial profile before serving.
+        compile_profile_for_font(&font, &initial_profile)?;
+
+        // Security: strictly bind ONLY to IPv4 loopback `127.0.0.1`, never `0.0.0.0`.
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+        let local_addr = listener.local_addr()?;
+        let state_json_path = derive_state_json_path(&output_json_path);
+        let save_token = generate_ephemeral_hex_token();
+
+        Ok(Self {
+            listener,
+            local_addr,
+            font_bytes,
+            face_index,
+            font,
+            current_profile: initial_profile,
+            output_json_path,
+            state_json_path,
+            html_out_path,
+            save_token,
+        })
+    }
+
+    /// Bound `127.0.0.1:<port>` address.
+    /// 返回实际监听的 `127.0.0.1:<port>` 地址。
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    /// Ephemeral CSRF/session token required in `X-Calibration-Token` on `POST /api/save`.
+    /// `POST /api/save` 所需的进程级临时随机防伪令牌。
+    pub fn save_token(&self) -> &str {
+        &self.save_token
+    }
+
+    /// Derived `.state.json` snapshot path written alongside `output_json_path`.
+    /// 与输出配置同目录伴生保存的 `.state.json` 草稿快照路径。
+    pub fn state_json_path(&self) -> &Path {
+        &self.state_json_path
+    }
+
+    /// Serve incoming HTTP connections until `stop` becomes `true` (or indefinitely when `None`).
+    /// 持续处理本地 HTTP 请求，直至 `stop` 置为 `true`（若为 `None` 则常驻运行直至进程终止）。
+    pub fn serve_until(&mut self, stop: Option<&AtomicBool>) -> Result<(), Error> {
+        self.listener.set_nonblocking(stop.is_some())?;
+        loop {
+            if stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                break;
+            }
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if stop.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                        break;
+                    }
+                    let _ = stream.set_nonblocking(false);
+                    let _ = self.handle_connection(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(Error::Io(err)),
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_connection(&mut self, mut stream: TcpStream) -> Result<(), Error> {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+        let Some(req) =
+            read_http_request(&mut stream, Self::MAX_HEADER_BYTES, Self::MAX_BODY_BYTES)
+        else {
+            return write_http_json(
+                &mut stream,
+                "400 Bad Request",
+                r#"{"ok":false,"error":"malformed or oversized HTTP request"}"#,
+            );
+        };
+
+        let port = self.local_addr.port();
+        if !is_allowed_loopback_host(req.headers.get("host").map(String::as_str), port) {
+            return write_http_json(
+                &mut stream,
+                "403 Forbidden",
+                r#"{"ok":false,"error":"forbidden Host header"}"#,
+            );
+        }
+
+        // Strict HTTP method allow-list: only GET and POST are permitted.
+        match (req.method.as_str(), req.path.as_str()) {
+            ("GET", "/" | "/index.html") => {
+                let nonce = generate_ephemeral_hex_token();
+                let html = render_calibration_html_with_options(
+                    &self.font_bytes,
+                    self.face_index,
+                    &self.current_profile,
+                    Some(&self.save_token),
+                    Some(&nonce),
+                )?;
+                write_http_html(&mut stream, &html, &nonce)
+            }
+            ("GET", "/api/status") => {
+                #[derive(Serialize)]
+                struct StatusResp<'a> {
+                    ok: bool,
+                    profile_id: &'a str,
+                    rules: usize,
+                    pending_review: usize,
+                }
+                let body = serde_json::to_string(&StatusResp {
+                    ok: true,
+                    profile_id: &self.current_profile.id,
+                    rules: self.current_profile.rules.len(),
+                    pending_review: self.current_profile.pending_review_count(),
+                })?;
+                write_http_json(&mut stream, "200 OK", &body)
+            }
+            ("POST", "/api/save") => self.handle_post_save(&mut stream, &req),
+            ("GET" | "POST", _) => write_http_json(
+                &mut stream,
+                "404 Not Found",
+                r#"{"ok":false,"error":"not found"}"#,
+            ),
+            _ => write_http_json(
+                &mut stream,
+                "405 Method Not Allowed",
+                r#"{"ok":false,"error":"method not allowed"}"#,
+            ),
+        }
+    }
+
+    fn handle_post_save(
+        &mut self,
+        stream: &mut TcpStream,
+        req: &ParsedHttpRequest,
+    ) -> Result<(), Error> {
+        let port = self.local_addr.port();
+        if let Some(origin) = req.headers.get("origin") {
+            if !is_allowed_loopback_origin(origin, port) {
+                return write_http_json(
+                    stream,
+                    "403 Forbidden",
+                    r#"{"ok":false,"error":"forbidden Origin header"}"#,
+                );
+            }
+        }
+
+        let provided_tok = req
+            .headers
+            .get("x-calibration-token")
+            .map(String::as_str)
+            .unwrap_or("");
+        if !constant_time_eq(provided_tok, &self.save_token) {
+            return write_http_json(
+                stream,
+                "403 Forbidden",
+                r#"{"ok":false,"error":"missing or invalid X-Calibration-Token"}"#,
+            );
+        }
+
+        let ctype = req
+            .headers
+            .get("content-type")
+            .map(String::as_str)
+            .unwrap_or("");
+        if !ctype.to_ascii_lowercase().starts_with("application/json") {
+            return write_http_json(
+                stream,
+                "400 Bad Request",
+                r#"{"ok":false,"error":"Content-Type must be application/json"}"#,
+            );
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum SavePayload {
+            Wrapped {
+                profile: FontProfile,
+                #[serde(default)]
+                state: Option<serde_json::Value>,
+            },
+            Direct(FontProfile),
+        }
+
+        let parsed: SavePayload = match serde_json::from_slice(&req.body) {
+            Ok(p) => p,
+            Err(err) => {
+                let resp = serde_json::json!({
+                    "ok": false,
+                    "error": format!("invalid JSON payload: {err}")
+                });
+                return write_http_json(stream, "400 Bad Request", &resp.to_string());
+            }
+        };
+
+        let (new_profile, state_val) = match parsed {
+            SavePayload::Wrapped { profile, state } => (profile, state),
+            SavePayload::Direct(profile) => (profile, None),
+        };
+
+        if let Err(err) = compile_profile_for_font(&self.font, &new_profile) {
+            let resp = serde_json::json!({
+                "ok": false,
+                "error": format!("profile validation failed: {err}")
+            });
+            return write_http_json(stream, "400 Bad Request", &resp.to_string());
+        }
+
+        let profile_json = format!("{}\n", new_profile.to_json_pretty()?);
+        atomic_write_bytes(&self.output_json_path, profile_json.as_bytes())?;
+
+        let snapshot_json = match state_val {
+            Some(v) => format!("{}\n", serde_json::to_string_pretty(&v)?),
+            None => {
+                let fallback = serde_json::json!({
+                    "version": 2,
+                    "profile_id": new_profile.id,
+                    "rules": new_profile.rules.len(),
+                    "pending_review": new_profile.pending_review_count(),
+                });
+                format!("{}\n", serde_json::to_string_pretty(&fallback)?)
+            }
+        };
+        atomic_write_bytes(&self.state_json_path, snapshot_json.as_bytes())?;
+
+        self.current_profile = new_profile;
+
+        let mut html_updated = false;
+        if let Some(html_path) = &self.html_out_path {
+            let updated_html =
+                render_calibration_html(&self.font_bytes, self.face_index, &self.current_profile)?;
+            atomic_write_bytes(html_path, updated_html.as_bytes())?;
+            html_updated = true;
+        }
+
+        let resp = serde_json::json!({
+            "ok": true,
+            "rules": self.current_profile.rules.len(),
+            "pending_review": self.current_profile.pending_review_count(),
+            "html_updated": html_updated,
+        });
+        write_http_json(stream, "200 OK", &resp.to_string())
+    }
+}
+
+struct ParsedHttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_http_request(
+    stream: &mut TcpStream,
+    max_header_bytes: usize,
+    max_body_bytes: usize,
+) -> Option<ParsedHttpRequest> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let header_end = loop {
+        if let Some(pos) = find_crlf_crlf(&buf) {
+            break pos;
+        }
+        if buf.len() >= max_header_bytes {
+            return None;
+        }
+        let n = stream.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    let header_str = std::str::from_utf8(&buf[..header_end]).ok()?;
+    let mut lines = header_str.split("\r\n");
+    let req_line = lines.next()?;
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let raw_target = parts.next()?;
+    let path = raw_target
+        .split('?')
+        .next()
+        .unwrap_or(raw_target)
+        .to_owned();
+
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (k, v) = line.split_once(':')?;
+        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
+    }
+
+    let content_len: usize = match headers.get("content-length") {
+        Some(v) => v.parse().ok()?,
+        None => 0,
+    };
+    if content_len > max_body_bytes {
+        return None;
+    }
+
+    let body_start = header_end + 4;
+    let mut body = Vec::with_capacity(content_len);
+    if buf.len() > body_start {
+        let already = (buf.len() - body_start).min(content_len);
+        body.extend_from_slice(&buf[body_start..body_start + already]);
+    }
+    while body.len() < content_len {
+        let want = (content_len - body.len()).min(chunk.len());
+        let n = stream.read(&mut chunk[..want]).ok()?;
+        if n == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    Some(ParsedHttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn find_crlf_crlf(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn is_allowed_loopback_host(host: Option<&str>, port: u16) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    let lower = h.trim().to_ascii_lowercase();
+    lower == format!("127.0.0.1:{port}")
+        || lower == format!("localhost:{port}")
+        || lower == "127.0.0.1"
+        || lower == "localhost"
+}
+
+fn is_allowed_loopback_origin(origin: &str, port: u16) -> bool {
+    let lower = origin.trim().to_ascii_lowercase();
+    lower == format!("http://127.0.0.1:{port}") || lower == format!("http://localhost:{port}")
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if ab.len() != bb.len() || ab.is_empty() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn generate_ephemeral_hex_token() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+    if !filled {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let h1 = RandomState::new()
+            .build_hasher()
+            .finish()
+            .wrapping_add(nanos);
+        let mut hasher2 = RandomState::new().build_hasher();
+        hasher2.write_u64(SEQ.fetch_add(1, Ordering::Relaxed));
+        hasher2.write_u32(std::process::id());
+        let h2 = hasher2.finish();
+        bytes[..8].copy_from_slice(&h1.to_le_bytes());
+        bytes[8..].copy_from_slice(&h2.to_le_bytes());
+    }
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+fn derive_state_json_path(output_json: &Path) -> PathBuf {
+    let s = output_json.to_string_lossy();
+    if let Some(stem) = s.strip_suffix(".profile.json") {
+        PathBuf::from(format!("{stem}.state.json"))
+    } else if let Some(stem) = s.strip_suffix(".json") {
+        PathBuf::from(format!("{stem}.state.json"))
+    } else {
+        PathBuf::from(format!("{s}.state.json"))
+    }
+}
+
+fn atomic_write_bytes(path: &Path, content: &[u8]) -> Result<(), Error> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("calib.out");
+    let tmp_name = format!(".{file_name}.{}.tmp", std::process::id());
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(content)?;
+        f.flush()?;
+    }
+    std::fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+fn write_http_html(stream: &mut TcpStream, html: &str, nonce: &str) -> Result<(), Error> {
+    let body = html.as_bytes();
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: SAMEORIGIN\r\n\
+         Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn write_http_json(stream: &mut TcpStream, status: &str, json_body: &str) -> Result<(), Error> {
+    let body = json_body.as_bytes();
+    let header = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: application/json; charset=utf-8\r\n\
+         Content-Length: {}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         X-Frame-Options: DENY\r\n\
+         Permissions-Policy: camera=(), microphone=(), geolocation=()\r\n\
+         Cache-Control: no-store\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(header.as_bytes())?;
+    stream.write_all(body)?;
+    stream.flush()?;
+    Ok(())
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pure_hudum_glyph_name_filtering() {
+        assert!(is_pure_hudum_glyph_name("U1820"));
+        assert!(is_pure_hudum_glyph_name("U1828_MED1"));
+        assert!(is_pure_hudum_glyph_name("uni1820.medivar2"));
+        assert!(is_pure_hudum_glyph_name("uni18241824"));
+        assert!(is_pure_hudum_glyph_name("U180A_FINA_EX"));
+        assert!(is_pure_hudum_glyph_name("UFVS1"));
+        assert!(is_pure_hudum_glyph_name("UMVS"));
+
+        // Must reject synthetic glyph numbers, component sub-glyphs, Todo LVS, and Extended Mongolian.
+        assert!(!is_pure_hudum_glyph_name(".notdef"));
+        assert!(!is_pure_hudum_glyph_name("_uni182D.Hx.init"));
+        assert!(!is_pure_hudum_glyph_name("glyph01820"));
+        assert!(!is_pure_hudum_glyph_name("U1820_ISOL_LVS"));
+        assert!(!is_pure_hudum_glyph_name("uni18201843.medi"));
+        assert!(!is_pure_hudum_glyph_name("uni1880.fvs1"));
+        assert!(!is_pure_hudum_glyph_name("U1800_1"));
+        assert!(!is_pure_hudum_glyph_name("U1810"));
+    }
+
+    #[test]
+    fn script_json_escapes_closing_tags_and_comments() {
+        let s = safe_script_json(&"</script><!-- test -->").unwrap();
+        assert!(!s.contains("</script>"));
+        assert!(!s.contains("<!--"));
+        assert!(s.contains("<\\/script>"));
+    }
+
+    #[test]
+    fn four_slot_visual_equivalence_propagation() {
+        // Crownless open-bottom O (`U1824_MEDI`) -> `isol: O:init, init: O:init, medi: O:medi, fina: O:medi`
+        assert_eq!(
+            derive_positional_forms_from_str("O:medi"),
+            PositionalForms::new("O:init", "O:init", "O:medi", "O:medi")
+        );
+        // Crownless tail U / I / Aa -> `isol/init: :isol, medi/fina: :fina`
+        assert_eq!(
+            derive_positional_forms_from_str("U:fina"),
+            PositionalForms::new("U:isol", "U:isol", "U:fina", "U:fina")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("I:fina"),
+            PositionalForms::new("I:isol", "I:isol", "I:fina", "I:fina")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("Aa:isol"),
+            PositionalForms::new("Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina")
+        );
+        // Crownless shin I -> `isol/init: I:init, medi/fina: I:medi`
+        assert_eq!(
+            derive_positional_forms_from_str("I:medi"),
+            PositionalForms::new("I:init", "I:init", "I:medi", "I:medi")
+        );
+        // Crowned `A:init` must NOT cross-map to crownless `A:medi`!
+        assert_eq!(
+            derive_positional_forms_from_str("A:init"),
+            PositionalForms::uniform("A:init")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("A:medi"),
+            PositionalForms::uniform("A:medi")
+        );
+        // Bowed ligature `B:init A:fina` stays uniform across all 4 slots.
+        assert_eq!(
+            derive_positional_forms_from_str("B:init A:fina"),
+            PositionalForms::uniform("B:init A:fina")
+        );
+        // Multi-unit crownless `O:medi I:medi` (`OI.medi`) adapts leading `O` at `isol/init`.
+        assert_eq!(
+            derive_positional_forms_from_str("O:medi I:medi"),
+            PositionalForms::new(
+                "O:init I:medi",
+                "O:init I:medi",
+                "O:medi I:medi",
+                "O:medi I:medi"
+            )
+        );
+    }
+
+    #[test]
+    fn nameless_inference_flags_collisions_and_fvs_only_for_review() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let font = Font::new(bytes, 0).unwrap();
+        let num_glyphs = font.num_glyphs() as usize;
+
+        let mut gid_to_cps: HashMap<u16, Vec<u32>> = HashMap::new();
+        for (cp, gid) in font.charmap().iter_unicodes() {
+            if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                if id16 != 0 {
+                    gid_to_cps.entry(id16).or_default().push(cp);
+                }
+            }
+        }
+        // Empty `gid_to_name` simulates vendor/nameless fonts where Pass 1 has no UTN #57 `.Unit.pos` names.
+        let empty_names: HashMap<u16, String> = HashMap::new();
+        let rules = generate_unicode_rules(&font, num_glyphs, &empty_names, &gid_to_cps).unwrap();
+        assert!(!rules.is_empty());
+        assert!(
+            rules
+                .iter()
+                .any(|r| r.review && r.note.contains("collision")),
+            "same-letter target collisions must be flagged review=true"
+        );
+        assert!(
+            rules.iter().any(|r| r.review && r.note.contains("FVS")),
+            "FVS-only inferred variants must be flagged review=true"
+        );
+    }
+
+    #[test]
+    fn u180a_nirugu_glyph_names_resolve_to_control_without_review() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let font = Font::new(bytes, 0).unwrap();
+        let vocab = build_hudum_unit_vocab();
+        let hud_inv: HashSet<(WrittenUnit, Position)> = HashSet::new();
+
+        for gname in [
+            "U180A",
+            "U180A_ISOL",
+            "U180A_INIT",
+            "U180A_MEDI",
+            "U180A_FINA",
+            "U180A_FINA_EX",
+            "nirugu",
+        ] {
+            assert_eq!(
+                parse_known_glyph_name(&font, 1, gname, &vocab, &hud_inv),
+                Some(ExactTarget::Control(WrittenUnit::Nirugu)),
+                "{gname} must resolve to ExactTarget::Control(Nirugu)"
+            );
+        }
+        for silent_gname in ["zwnj", "zwnj.ignored", "ZWNJ", "zwj", "nirugu.extend"] {
+            assert_eq!(
+                parse_known_glyph_name(&font, 1, silent_gname, &vocab, &hud_inv),
+                Some(ExactTarget::NonUnit(RuleKind::Silent)),
+                "{silent_gname} must resolve to Silent in mongol-norm 0.5.0"
+            );
+        }
+    }
 }

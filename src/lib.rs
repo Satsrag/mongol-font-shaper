@@ -41,7 +41,8 @@ pub mod shaper;
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
 pub use init_map::{
-    generate_draft_profile, inspect_font, render_calibration_html, FontInspectionReport,
+    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
+    CalibrationServer, FontGidAuditReport, FontInspectionReport, GidAuditEntry, GidBucket,
 };
 pub use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 pub use pool::{
@@ -49,7 +50,7 @@ pub use pool::{
     SingleDetectionResult,
 };
 pub use profile::{
-    EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, JoiningSpan, RuleKind,
+    EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind,
     ShapingProbe, PROFILE_SCHEMA_V1,
 };
 pub use shaper::{utn57_shaper, FontShaper, ShapedGlyphRecord, ShapedOutput};

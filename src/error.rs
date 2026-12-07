@@ -90,10 +90,7 @@ impl fmt::Display for Error {
                 )
             }
             Self::Normalize(err) => {
-                write!(
-                    f,
-                    "UTN #57 normalization error (UTN #57 规范化错误): {err}"
-                )
+                write!(f, "UTN #57 normalization error (UTN #57 规范化错误): {err}")
             }
             Self::Io(err) => write!(f, "I/O error (读写错误): {err}"),
         }

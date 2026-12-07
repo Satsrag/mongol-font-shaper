@@ -259,8 +259,7 @@ impl FontPool {
             .entries
             .iter()
             .filter(|e| {
-                self.include_latin_mapped
-                    || e.shaper.encoding_class() != EncodingClass::LatinMapped
+                self.include_latin_mapped || e.shaper.encoding_class() != EncodingClass::LatinMapped
             })
             .collect();
 

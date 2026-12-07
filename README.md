@@ -21,12 +21,12 @@ The **same Unicode codepoint sequence** often renders completely different visua
 `mongol-font-shaper` solves this cleanly in pure Rust:
 
 1. **Arbitrary External Font Shaping (`FontShaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52/ASCII fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
-2. **Three Canonical Outputs** (powered by `mongol-norm` with `default-features = false`):
-   - `Vec<PositionedWrittenUnit>` (`FontShaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` positions;
-   - `Vec<WrittenUnit>` (`FontShaper::shape_units`) — canonicalized `WrittenUnit` sequence matching `mongol_norm::Shaper::shape`;
-   - `String` (`FontShaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim, plus explicit `ZWJ` (`U+200D`) dictionary affixes.
-3. **Multi-Font Defect Detection & Corpus Voting (`FontPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), unconsumed dotted-circle variation selectors (`VisibleFvs`), and broken word-boundary joining teeth (`ChainPositionBreak`), and locks the exact font of an entire dictionary or book via `FontPool::detect_corpus`.
-4. **Profile Pre-Generator & Local Visual Calibration Studio (`init-map`)**: Pre-generates family-level `*.profile.json` files from any font—including nameless `post v3.0` `.otf`/`.ttf` black-box fonts via cluster-anchored `ShapingProbe`s—and optionally renders an offline interactive vertical-Mongolian SVG calibration webpage.
+2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.0` with `default-features = false`):
+   - `Vec<PositionedWrittenUnit>` (`FontShaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.0`;
+   - `Vec<WrittenUnit>` (`FontShaper::shape_units`) — canonicalized `WrittenUnit` sequence folded through `mongol_norm::Shaper::canonical_positioned_units` (preserving explicit `U+200C` `ZWNJ` breaks such as Z-Keep `"ᠪ\u{200C}ᠠ\u{180C}"`), matching `mongol_norm::Shaper::shape`;
+   - `String` (`FontShaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
+3. **Multi-Font Defect Detection & Corpus Voting (`FontPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), unconsumed dotted-circle variation selectors (`VisibleFvs`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `FontPool::detect_corpus`.
+4. **Profile Pre-Generator & Visual Calibration Studio (`init-map`)**: Pre-generates per-GID ascending `*.profile.json` files from any font—including nameless `post v3.0` `.otf`/`.ttf` black-box fonts via `Shaper::shape_detailed_raw` alignment and cluster-anchored `ShapingProbe`s—with full-font `0..num_glyphs` GID auditing (`audit_font_gids`), an interactive vertical-Mongolian SVG calibration studio (`localStorage` auto-save + `Cmd+S` / `Ctrl+S`), and a zero-dependency `127.0.0.1` local disk-save server (`--serve` / `--port`).
 
 ---
 
@@ -38,6 +38,52 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 2. **`codepoints`** — Resolves `cmap` entries directly (`U+E234..` Menk-PUA, `U+E000..` ZvvnMod, `U+1877..` Z52, or legacy ASCII).
 3. **`probes` (`ShapingProbe`)** — Shapes canonical miniature Mongolian contexts at load time and matches `(cluster, end_cluster)` spans, binding **100% of contextual glyphs even on nameless `post v3.0` `.otf` / `.ttf` fonts** (such as Noto OTF, `DraftNew-Regular.otf`, and Microsoft `Mongolian Baiti`).
 4. **`gid` + `overrides`** — Optional fallback GID or per-font PostScript-name override for rare single-font quirks.
+
+### 4-Slot Positional Model (`forms`) & Structural Controls
+
+Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots — `isol`, `init`, `medi`, and `fina` — rather than a single unit list with a legacy `Join` / `joining` flag. At shaping time, `FontShaper` splits runs on `Mvs` / `U+200C` (`ZWNJ`), joins across `Nirugu` / `U+200D` (`ZWJ`), and picks the exact `(connects_left, connects_right)` slot for every glyph.
+
+- **`kind: "units"`**: Requires non-empty `forms: { isol, init, medi, fina }` containing letter `PositionedWrittenUnit` tokens (`<Unit>:<isol|init|medi|fina>`). Explicit `Zwj`/`Zwnj` and control tokens are rejected inside letter slots (`mongol-norm 0.5.0`).
+- **`kind: "control"`**: Structural Mongolian controls using `control: "Mvs"` or `control: "Nirugu"` (redundant `Mvs` before chachlag `Aa:isol` is normalized automatically for `mongol-norm 0.5.0`; legacy `"Zwnj"` control rules in older drafts are handled purely as subchain/segment breaks).
+- **`kind: "silent"` / `"visible_fvs"` / `"passthrough"` / `"not_def"`**: Used for consumed zero-ink helpers (effective FVS, `zwj`, `zwnj`, `nirugu.extend`), visible unconsumed FVS placeholders, passthrough punctuation, and `.notdef`.
+
+```json
+{
+  "schema": "mongol-font-shaper-profile-v1",
+  "id": "utn57",
+  "encoding_class": "unicode",
+  "language": "mn",
+  "rules": [
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": ["u1820.Aa.isol", "uni1820.Aa.isol"],
+      "probes": [
+        { "text": "ᠠᠨ᠎ᠠ", "glyph_index": 3, "cluster": 3, "end_cluster": 4 }
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Mvs",
+      "glyph_names": ["nnbsp"]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": ["nirugu"]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": ["zwnj"]
+    }
+  ]
+}
+```
 
 ---
 
@@ -99,18 +145,31 @@ mongol-font-shaper detect \
 > - **Defect Elimination (`Exact`)**: PUA / Z52 codepoints, GB2023-specific `FVS` combinations (`VisibleFvs`), or Baiti word-end medial breaks (`ChainPositionBreak`) immediately eliminate incompatible fonts.
 > - **Ambiguity Notice (`Ambiguous`)**: If an isolated word is clean (`0` defects) under two standards that intentionally assign different shapes (e.g. GB2023 vs GB2010 `-yin` / `-un`), `detect` reports `Ambiguous` and advises running `--corpus` on the surrounding document.
 
-### 4. Pre-Generate Editable Profile & Visual Calibration HTML (`init-map` & `inspect`)
+### 4. Pre-Generate Editable Profile & Visual Calibration Studio (`init-map` & `inspect`)
 
 ```bash
 # Inspect font SFNT tables, glyph names, PUA ranges, and inferred encoding class
 mongol-font-shaper inspect "/path/to/FontFile.ttf"
 
-# Pre-generate a human-editable family profile JSON + local offline SVG calibration HTML
+# Pre-generate a human-editable family profile JSON + local offline SVG calibration studio
 mongol-font-shaper init-map "/path/to/FontFile.ttf" \
   --id my-family \
   --output profiles/my-family.profile.json \
   --html var/calibration/my-family.html
+
+# Start the local 127.0.0.1 disk-save calibration server (resumes existing *.profile.json; ⌘S writes directly to disk)
+mongol-font-shaper init-map "/path/to/FontFile.ttf" \
+  --id my-family \
+  --output profiles/my-family.profile.json \
+  --html var/calibration/my-family.html \
+  --serve --port 7878
 ```
+
+> **Calibration Studio Highlights**:
+> - **100% Full-Font GID Accounting (`audit_font_gids`)**: Audits every glyph `0..num_glyphs` in strict ascending GID order across four mutually exclusive buckets — `mapped_hudum` (with `review` flags), `unmapped_hudum` (Hudum `cmap`, `GSUB` closure, or Hudum glyph names), `pua_only`, and `excluded_other` — with live ledger counters, bucket filters, and pagination.
+> - **2×2 Four-Slot Editor**: Directly edits non-empty `isol` / `init` / `medi` / `fina` slots or `control` (`Mvs` / `Nirugu`) / `silent` / `visible_fvs` / `passthrough` / `not_def` rules (without legacy `Join` controls).
+> - **Real-Time `localStorage` Auto-Save & `Cmd+S` / `Ctrl+S`**: Automatically persists edits to `localStorage` (`mongol-font-shaper:calib:v2:<id>`), intercepts `Cmd+S` / `Ctrl+S` globally, and provides an inline WebView-safe JSON copy/import modal plus macOS WebKit `file://`-safe `data:` URI downloads.
+> - **Zero-Dependency Local Disk-Save Server (`--serve` / `--port`)**: Runs `CalibrationServer` strictly on `127.0.0.1` (default port `7878`, `0` for ephemeral) with nonce CSP and CSRF/Host/Origin checks; `Cmd+S` atomically writes `*.profile.json`, a companion `*.state.json` snapshot, and optional `--html` updates straight to disk (and restarting `--serve` resumes from the existing `*.profile.json`).
 
 ---
 

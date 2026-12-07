@@ -7,7 +7,10 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::error::{format_positioned_unit, Diagnostics, Error};
-use crate::init_map::{generate_draft_profile, inspect_font, render_calibration_html};
+use crate::init_map::{
+    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
+    CalibrationServer,
+};
 use crate::pool::FontPool;
 use crate::profile::{CompiledGlyph, FontProfile};
 use crate::shaper::FontShaper;
@@ -80,7 +83,7 @@ mongol-font-shaper init-map — Pre-generate a human-editable family FontProfile
 mongol-font-shaper init-map — 预生成可人工修改的家族级 FontProfile 映射配置
 
 USAGE / 用法:
-  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--html <CALIB.html>]
+  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--html <CALIB.html>] [--serve] [--port <PORT>]
 
 OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (or pass as first positional arg) / 字体路径
@@ -89,6 +92,10 @@ OPTIONS / 选项:
   -o, --output <FILE>      Output path for *.profile.json / 生成的 JSON 配置文件保存路径
       --html <FILE>        Optional local HTML/SVG visual calibration page path (do NOT commit to git!)
                            可选：生成本地离线 HTML/SVG 竖排字形人工标定网页（含轮廓预览，切勿提交公开仓库！）
+      --serve              Start local 127.0.0.1 HTTP calibration server (⌘S writes directly to disk!)
+                           启动本地 127.0.0.1 标定直写服务（浏览器内按 ⌘S 直接写入磁盘 JSON 文件！）
+      --port <PORT>        Local port on 127.0.0.1 for --serve (default: 7878, 0 = ephemeral)
+                           本地直写服务监听端口（默认 7878，设为 0 则自动分配空闲端口，隐含开启 --serve）
   -h, --help               Show help for 'init-map' / 显示本命令帮助
 ";
 
@@ -180,7 +187,11 @@ fn read_input_source(
     }
 }
 
-fn write_output_dest(output_file: Option<&str>, content: &str, stdout: &mut dyn Write) -> Result<(), String> {
+fn write_output_dest(
+    output_file: Option<&str>,
+    content: &str,
+    stdout: &mut dyn Write,
+) -> Result<(), String> {
     if let Some(path) = output_file {
         std::fs::write(path, content)
             .map_err(|e| format!("failed to write '{path}': {e} / 写入输出文件 '{path}' 失败: {e}"))
@@ -216,9 +227,9 @@ fn cmd_shape(
             }
             "--face-index" => {
                 i += 1;
-                face_index = next_arg(args, i, "--face-index")?
-                    .parse()
-                    .map_err(|_| "invalid --face-index integer / --face-index 必须是非负整数".to_owned())?;
+                face_index = next_arg(args, i, "--face-index")?.parse().map_err(|_| {
+                    "invalid --face-index integer / --face-index 必须是非负整数".to_owned()
+                })?;
             }
             "-p" | "--profile" => {
                 i += 1;
@@ -249,12 +260,13 @@ fn cmd_shape(
     let font_path = font_path.ok_or_else(|| {
         "missing required --font <FILE> option / 缺少必选参数 --font <字体文件>".to_owned()
     })?;
-    let font_bytes = std::fs::read(&font_path)
-        .map_err(|e| format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}"))?;
-    let profile = load_profile_spec(&profile_spec, &font_bytes, face_index)
-        .map_err(|e| e.to_string())?;
-    let shaper = FontShaper::from_bytes(font_bytes, face_index, &profile)
-        .map_err(|e| e.to_string())?;
+    let font_bytes = std::fs::read(&font_path).map_err(|e| {
+        format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
+    })?;
+    let profile =
+        load_profile_spec(&profile_spec, &font_bytes, face_index).map_err(|e| e.to_string())?;
+    let shaper =
+        FontShaper::from_bytes(font_bytes, face_index, &profile).map_err(|e| e.to_string())?;
 
     let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
 
@@ -399,8 +411,7 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
         let font_bytes = std::fs::read(font_path).map_err(|e| {
             format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
         })?;
-        let profile =
-            load_profile_spec(profile_spec, &font_bytes, 0).map_err(|e| e.to_string())?;
+        let profile = load_profile_spec(profile_spec, &font_bytes, 0).map_err(|e| e.to_string())?;
         let shaper = FontShaper::from_bytes(font_bytes, 0, &profile).map_err(|e| e.to_string())?;
         pool.push(label.to_owned(), shaper);
     }
@@ -408,7 +419,9 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
     let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
 
     if corpus_mode {
-        let report = pool.detect_corpus(input.lines()).map_err(|e| e.to_string())?;
+        let report = pool
+            .detect_corpus(input.lines())
+            .map_err(|e| e.to_string())?;
         if json_mode {
             let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
             writeln!(stdout, "{s}").map_err(|e| e.to_string())?;
@@ -487,16 +500,17 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
 fn parse_font_and_profile_pair(rest: &str) -> (&str, &str) {
     // Handle optional `:profile` suffix without breaking Windows `C:\...` drive letters.
     if let Some((left, right)) = rest.rsplit_once(':') {
-        if !left.is_empty() && !(left.len() == 1 && left.as_bytes()[0].is_ascii_alphabetic()) {
+        if !(left.is_empty() || left.len() == 1 && left.as_bytes()[0].is_ascii_alphabetic()) {
             return (left, right);
         }
     }
     let lower = rest.to_ascii_lowercase();
-    let default_prof = if lower.contains("noto") || lower.contains("utn57") || lower.contains("draftnew") {
-        "utn57"
-    } else {
-        "auto"
-    };
+    let default_prof =
+        if lower.contains("noto") || lower.contains("utn57") || lower.contains("draftnew") {
+            "utn57"
+        } else {
+            "auto"
+        };
     (rest, default_prof)
 }
 
@@ -506,6 +520,8 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let mut profile_id: Option<String> = None;
     let mut output_json: Option<String> = None;
     let mut html_out: Option<String> = None;
+    let mut serve_mode = false;
+    let mut serve_port: u16 = 7878;
 
     let mut i = 0;
     while i < args.len() {
@@ -536,6 +552,16 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
                 i += 1;
                 html_out = Some(next_arg(args, i, "--html")?);
             }
+            "--serve" => {
+                serve_mode = true;
+            }
+            "--port" => {
+                i += 1;
+                serve_port = next_arg(args, i, "--port")?
+                    .parse()
+                    .map_err(|_| "invalid --port (expected 0..65535) / 无效的端口号".to_owned())?;
+                serve_mode = true;
+            }
             arg if arg.starts_with('-') => {
                 return Err(format!("unknown option '{arg}' / 未知选项 '{arg}'"));
             }
@@ -543,7 +569,9 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
                 font_path = Some(pos.to_owned());
             }
             other => {
-                return Err(format!("unexpected argument '{other}' / 多余的位置参数 '{other}'"));
+                return Err(format!(
+                    "unexpected argument '{other}' / 多余的位置参数 '{other}'"
+                ));
             }
         }
         i += 1;
@@ -556,10 +584,23 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
         "missing -o / --output <PROFILE.json> / 缺少输出 JSON 路径参数 -o <PROFILE.json>".to_owned()
     })?;
 
-    let font_bytes = std::fs::read(&font_path)
-        .map_err(|e| format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}"))?;
-    let profile = generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
-        .map_err(|e| e.to_string())?;
+    let font_bytes = std::fs::read(&font_path).map_err(|e| {
+        format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
+    })?;
+
+    // In `--serve` mode, if `<output_json>` already exists and is a valid FontProfile, resume from it
+    // instead of overwriting previously saved calibration work!
+    let profile = if serve_mode && Path::new(&output_json).is_file() {
+        match FontProfile::from_path(&output_json) {
+            Ok(existing) => existing,
+            Err(_) => generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
+                .map_err(|e| e.to_string())?,
+        }
+    } else {
+        generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
+            .map_err(|e| e.to_string())?
+    };
+
     let json_text = profile.to_json_pretty().map_err(|e| e.to_string())?;
 
     if let Some(parent) = Path::new(&output_json).parent() {
@@ -580,19 +621,36 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
         std::fs::write(html_path, html).map_err(|e| e.to_string())?;
     }
 
+    let audit = audit_font_gids(&font_bytes, face_index, &profile).map_err(|e| e.to_string())?;
+
     writeln!(
         stdout,
-        "Generated profile '{}' ({:?}): {} rules ({} pending review) -> {}\n已生成家族配置 '{}' ({:?})：共 {} 条规则（{} 条待复核）-> {}",
+        "Generated profile '{}' ({:?}): {} per-GID rules ({} pending review) -> {}\n\
+         Full-Font GID Audit: Total {} = Mapped {} (Review {}) + Unmapped Hudum {} + PUA-only {} + Excluded/Other {}\n\
+         已生成家族配置 '{}' ({:?})：共 {} 条逐 GID 规则（{} 条待复核）-> {}\n\
+         全字形对账：总计 {} = 已映射胡都木 {}（待复核 {}）+ 未映射胡都木候选 {} + 纯私用区 {} + 其他排除 {}",
         profile.id,
         profile.encoding_class,
         profile.rules.len(),
         profile.pending_review_count(),
         output_json,
+        audit.num_glyphs,
+        audit.mapped_hudum_count,
+        audit.review_mapped_count,
+        audit.unmapped_hudum_count,
+        audit.pua_only_count,
+        audit.excluded_other_count,
         profile.id,
         profile.encoding_class,
         profile.rules.len(),
         profile.pending_review_count(),
         output_json,
+        audit.num_glyphs,
+        audit.mapped_hudum_count,
+        audit.review_mapped_count,
+        audit.unmapped_hudum_count,
+        audit.pua_only_count,
+        audit.excluded_other_count,
     )
     .map_err(|e| e.to_string())?;
 
@@ -602,6 +660,27 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
             "Calibration HTML studio written to (DO NOT COMMIT TO GIT) / 本地可视化标定页已写入（切勿提交至 Git）: {html_path}"
         )
         .map_err(|e| e.to_string())?;
+    }
+
+    if serve_mode {
+        let mut server = CalibrationServer::bind(
+            serve_port,
+            font_bytes,
+            face_index,
+            profile,
+            std::path::PathBuf::from(&output_json),
+            html_out.as_ref().map(std::path::PathBuf::from),
+        )
+        .map_err(|e| e.to_string())?;
+        let addr = server.local_addr();
+        writeln!(
+            stdout,
+            "Calibration server listening at http://{addr}/ (press ⌘S in browser to save directly to {output_json}; Ctrl+C to stop)\n\
+             本地标定直写服务已启动：http://{addr}/（在网页中按 ⌘S 即可直接写入 {output_json}；按 Ctrl+C 停止）"
+        )
+        .map_err(|e| e.to_string())?;
+        stdout.flush().map_err(|e| e.to_string())?;
+        server.serve_until(None).map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -637,7 +716,9 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
                 font_path = Some(pos.to_owned());
             }
             other => {
-                return Err(format!("unexpected argument '{other}' / 多余参数 '{other}'"));
+                return Err(format!(
+                    "unexpected argument '{other}' / 多余参数 '{other}'"
+                ));
             }
         }
         i += 1;
@@ -646,8 +727,9 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let font_path = font_path.ok_or_else(|| {
         "missing <FONT_FILE> argument / 缺少输入字体文件路径 <FONT_FILE>".to_owned()
     })?;
-    let font_bytes = std::fs::read(&font_path)
-        .map_err(|e| format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}"))?;
+    let font_bytes = std::fs::read(&font_path).map_err(|e| {
+        format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
+    })?;
     let report = inspect_font(&font_bytes, face_index).map_err(|e| e.to_string())?;
 
     if json_mode {
@@ -689,7 +771,7 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
 }
 
 fn next_arg(args: &[String], idx: usize, flag: &str) -> Result<String, String> {
-    args.get(idx).cloned().ok_or_else(|| {
-        format!("option '{flag}' requires a value / 选项 '{flag}' 需要提供参数值")
-    })
+    args.get(idx)
+        .cloned()
+        .ok_or_else(|| format!("option '{flag}' requires a value / 选项 '{flag}' 需要提供参数值"))
 }
