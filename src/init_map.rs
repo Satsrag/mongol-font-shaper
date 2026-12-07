@@ -515,7 +515,8 @@ fn is_hudum_unicode_cp(cp: u32) -> bool {
 }
 
 /// Extract all 4-hex-digit `18XX` codepoints embedded after `uni` / `U` / `u` prefixes in a glyph name
-/// (including concatenated ligatures such as `uni18201843` -> `[0x1820, 0x1843]`).
+/// (including concatenated ligatures such as `uni18201843` -> `[0x1820, 0x1843]` and `Noto 1.x`
+/// underscore-separated ligatures such as `u182A_1848.fin` -> `[0x182A, 0x1848]`).
 fn extract_18xx_codepoints_from_name(name: &str) -> Vec<u32> {
     let bytes = name.as_bytes();
     let mut out = Vec::new();
@@ -525,8 +526,9 @@ fn extract_18xx_codepoints_from_name(name: &str) -> Vec<u32> {
             && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
         {
             Some(3usize)
-        } else if (bytes[i..].starts_with(b"U18") || bytes[i..].starts_with(b"u18"))
-            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+        } else if ((bytes[i..].starts_with(b"U18") || bytes[i..].starts_with(b"u18"))
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()))
+            || (!out.is_empty() && bytes[i..].starts_with(b"_18"))
         {
             Some(1usize)
         } else {
@@ -868,16 +870,26 @@ fn generate_unicode_rules(
         .into_iter()
         .collect();
     let hudum_vocab = build_hudum_unit_vocab();
+    let is_noto_1x_naming = is_noto_1x_glyph_naming(gid_to_name);
 
     let mut per_gid: HashMap<u16, GidInference> = HashMap::new();
 
-    // Pass 1: Parse explicit glyph names (`post` / `CFF`).
-    // 第一轮：直接解析明确的 `post` / `CFF` 字形名称（如 Noto / `mongfontbuilder` 标准名及通用控制符名）。
+    // Pass 1: Parse explicit glyph names (`post` / `CFF`), including both UTN #57 (`Noto 3.x` / `mongfontbuilder`)
+    // and pre-UTN #57 `Noto Sans Mongolian 1.x / 2.00x` (`u18XX.*` / `u18XX_18YY.*`) naming tables.
+    // 第一轮：直接解析明确的 `post` / `CFF` 字形名称（涵盖 UTN #57 标准命名与早期 `Noto 1.x / 2.00x` 命名体系及控制符）。
     for gid in 1..(num_glyphs.min(u16::MAX as usize) as u16) {
         if let Some(name) = gid_to_name.get(&gid) {
-            if let Some(target) =
-                parse_known_glyph_name(font, gid, name, &hudum_vocab, &hud_inventory)
-            {
+            let parsed_target =
+                parse_known_glyph_name(font, gid, name, &hudum_vocab, &hud_inventory).or_else(
+                    || {
+                        if is_noto_1x_naming {
+                            parse_noto_1x_glyph_name(name)
+                        } else {
+                            None
+                        }
+                    },
+                );
+            if let Some(target) = parsed_target {
                 per_gid.entry(gid).or_default().exact_target = Some(target);
             }
         }
@@ -937,6 +949,25 @@ fn generate_unicode_rules(
                         },
                     );
                 }
+            }
+        }
+    }
+
+    // 2a-bis. Legacy Birga (`U+1800`) + `FVS1..3` / `ZWJ` ligature probes (present in pre-UTN #57 `Noto 1.x` Lookup 0).
+    for mod_cp in ['\u{180B}', '\u{180C}', '\u{180D}', '\u{200D}'] {
+        let probe_str = format!("\u{1800}{mod_cp}");
+        if let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) {
+            if glyphs.len() == 1 && glyphs[0].0 != 0 {
+                let entry = per_gid.entry(glyphs[0].0).or_default();
+                push_gid_probe(
+                    &mut entry.probes,
+                    ShapingProbe {
+                        text: probe_str,
+                        glyph_index: 0,
+                        cluster: Some(0),
+                        end_cluster: Some(2),
+                    },
+                );
             }
         }
     }
@@ -1158,7 +1189,15 @@ fn generate_unicode_rules(
             collision_siblings = sib_set.into_iter().collect();
         }
         let has_collision = !collision_siblings.is_empty();
-        let needs_review = conflicting_votes || fvs_only || has_collision;
+        let noto_1x_div_reason = if is_noto_1x_naming {
+            gid_to_name
+                .get(&gid)
+                .and_then(|n| noto_1x_utn57_divergence_note(n, &inf.probes))
+        } else {
+            None
+        };
+        let needs_review =
+            conflicting_votes || fvs_only || has_collision || noto_1x_div_reason.is_some();
 
         let glyph_names = gid_to_name
             .get(&gid)
@@ -1191,6 +1230,9 @@ fn generate_unicode_rules(
         let mut reasons: Vec<String> = Vec::new();
         if let Some(p) = inf.probes.first() {
             reasons.push(format!("probe {}[{}]", p.text, p.glyph_index));
+        }
+        if let Some(div_msg) = noto_1x_div_reason {
+            reasons.push(div_msg);
         }
         if conflicting_votes {
             reasons.push(format!(
@@ -1874,18 +1916,20 @@ fn parse_known_glyph_name(
     }
 
     match name {
-        "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "MVS"
-        | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
-        "nirugu" | "NIRUGU" | "uni180A.nirugu" | "U180A" | "U180A_ISOL" | "U180A_INIT"
-        | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
+        "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "NNBSP"
+        | "MVS" | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
+        "nirugu" | "NIRUGU" | "uni180A.nirugu" | "u180A" | "uni180A" | "U180A" | "U180A_ISOL"
+        | "U180A_INIT" | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
             return Some(ExactTarget::Control(WrittenUnit::Nirugu))
         }
         "nirugu.extend" | "zwnj" | "zwnj.ignored" | "ZWNJ" | "zwj" | "zwj.ignored"
         | "nirugu.ignored" | "lvs.ignored" | "ZWJ" | "zerowidth" | "masculine" | "feminine"
-        | ".null" | "NUL" | "NULL" | "nonmarkingreturn" | "fvs1.effective" | "fvs2.effective"
-        | "fvs3.effective" | "fvs4.effective" => {
+        | ".null" | "null" | "NUL" | "NULL" | "nonmarkingreturn" | "fvs1.effective"
+        | "fvs2.effective" | "fvs3.effective" | "fvs4.effective" => {
             return Some(ExactTarget::NonUnit(RuleKind::Silent))
         }
+        "u1800.V1" | "u1800.V2" | "u1800.V3" | "u1800.V4" | "uni1800.V1" | "uni1800.V2"
+        | "uni1800.V3" | "uni1800.V4" => return Some(ExactTarget::NonUnit(RuleKind::Passthrough)),
         "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "DZWJ" | "DZWNJ"
         | "DMVS" | "DMSC" | "fvs1.ignored" | "fvs2.ignored" | "fvs3.ignored" | "fvs4.ignored"
         | "fvs1" | "fvs2" | "fvs3" | "fvs4" | "FVS1" | "FVS2" | "FVS3" | "FVS4" => {
@@ -1946,6 +1990,676 @@ fn parse_known_glyph_name(
     }
 
     None
+}
+
+/// Detect pre-UTN #57 `Noto Sans Mongolian 1.x / 2.00x` glyph naming (`u1820.ini` / `u1820.fin`
+/// without 3-part UTN #57 `.A.isol` names).
+fn is_noto_1x_glyph_naming(gid_to_name: &HashMap<u16, String>) -> bool {
+    let mut has_ini = false;
+    let mut has_fin = false;
+    for name in gid_to_name.values() {
+        if name == "u1820.A.isol" || name == "uni1820.A.isol" {
+            return false;
+        }
+        if name == "u1820.ini" {
+            has_ini = true;
+        } else if name == "u1820.fin" {
+            has_fin = true;
+        }
+    }
+    has_ini && has_fin
+}
+
+/// Parse pre-UTN #57 `Noto Sans Mongolian 1.x` (`Version 1.04` / `2.00x`) pure-Hudum glyph names
+/// into outline-verified 4-slot [`PositionalForms`].
+///
+/// Unlike UTN #57 (`Noto 3.x`), `Noto 1.x` uses legacy `.ini`/`.med`/`.fin`/`.V1..3` suffixes where
+/// many shapes diverge from UTN #57 (e.g. `u182C.iniV1` is feminine `G:init`, `u1828.medV1` is
+/// undotted `A:medi`, `u1822.medV1` is `A:medi I:medi`, `u1836.medV2` is upward-tail `I:fina`, and
+/// `u182D_1822.fin` / `.finV1` composite-reference `u182C_1827` `W:fina`).
+fn parse_noto_1x_glyph_name(name: &str) -> Option<ExactTarget> {
+    let spec: String = match name {
+        // 1. Special multi-codepoint / consonant / 2-letter FVS1 ligatures
+        "u1829_182F.med" => "A:medi G:medi L:medi".to_owned(),
+        "u182E_182E.med" => "M:medi M:medi".to_owned(),
+        "u182E_182F.med" => "M:medi L:medi".to_owned(),
+        "u182F_182F.med" => "L:medi L:medi".to_owned(),
+        "u182D_182F.med" => "G:medi L:medi".to_owned(),
+        "u182E_1820_1.finV1" => "M:init Aa:fina".to_owned(),
+        "u182Cv1_1820_1.finV1" => "G:init Aa:fina".to_owned(),
+        "u182A_182F.ini" => "B:init L:medi".to_owned(),
+        "u182A_182F.med" => "B:medi L:medi".to_owned(),
+
+        // 2. Single / base & variant Hudum letters (U+1820..U+1842)
+        // U+1820 A
+        "u1820" => "A:init A:fina".to_owned(),
+        "u1820.V1" => "A:isol".to_owned(),
+        "u1820.ini" => "A:init A:medi".to_owned(),
+        "u1820.iniV1" => "A:init".to_owned(),
+        "u1820.med" => "A:medi".to_owned(),
+        "u1820.medV1" => "A:medi A:medi".to_owned(),
+        "u1820.medV2" => "A:init".to_owned(),
+        "u1820.fin" => "A:fina".to_owned(),
+        "u1820.finV1" => "Aa:fina".to_owned(),
+        // U+1821 E
+        "u1821" => "A:isol".to_owned(),
+        "u1821.ini" => "A:init".to_owned(),
+        "u1821.iniV1" => "A:init A:medi".to_owned(),
+        "u1821.med" => "A:medi".to_owned(),
+        "u1821.fin" => "A:fina".to_owned(),
+        "u1821.finV1" => "Aa:fina".to_owned(),
+        // U+1822 I
+        "u1822" => "A:init I:fina".to_owned(),
+        "u1822.ini" => "A:init I:medi".to_owned(),
+        "u1822.med" => "I:medi".to_owned(),
+        "u1822.medV1" => "A:medi I:medi".to_owned(),
+        "u1822.fin" => "I:fina".to_owned(),
+        // U+1823 O
+        "u1823" => "A:init O:fina".to_owned(),
+        "u1823.ini" => "A:init O:medi".to_owned(),
+        "u1823.med" => "O:medi".to_owned(),
+        "u1823.medV1" => "A:medi O:medi".to_owned(),
+        "u1823.fin" => "U:fina".to_owned(),
+        "u1823.finV1" => "O:fina".to_owned(),
+        // U+1824 U
+        "u1824" => "A:init O:medi".to_owned(),
+        "u1824.iso" => "A:init O:fina".to_owned(),
+        "u1824.ini" => "A:init O:medi".to_owned(),
+        "u1824.med" => "O:medi".to_owned(),
+        "u1824.medV1" => "A:medi O:medi".to_owned(),
+        "u1824.fin" => "U:fina".to_owned(),
+        // U+1825 OE
+        "u1825" => "A:init Ue:fina".to_owned(),
+        "u1825.ini" => "A:init O:medi I:medi".to_owned(),
+        "u1825.med" => "O:medi".to_owned(),
+        "u1825.medV1" => "O:medi I:medi".to_owned(),
+        "u1825.medV2" => "A:medi O:medi I:medi".to_owned(),
+        "u1825.fin" => "U:fina".to_owned(),
+        "u1825.finV1" => "Ue:fina".to_owned(),
+        // U+1826 UE
+        "u1826" => "A:init O:medi I:medi".to_owned(),
+        "u1826.iso" => "A:init Ue:fina".to_owned(),
+        "u1826.isoV1" => "A:init U:fina".to_owned(),
+        "u1826.ini" => "A:init O:medi I:medi".to_owned(),
+        "u1826.iniV1" => "O:init".to_owned(),
+        "u1826.med" => "O:medi".to_owned(),
+        "u1826.medV1" => "O:medi I:medi".to_owned(),
+        "u1826.medV2" => "A:medi O:medi I:medi".to_owned(),
+        "u1826.fin" => "U:fina".to_owned(),
+        "u1826.finV1" => "Ue:fina".to_owned(),
+        // U+1827 EE
+        "u1827" => "A:init W:fina".to_owned(),
+        "u1827.ini" => "A:init W:medi".to_owned(),
+        "u1827.med" => "W:medi".to_owned(),
+        "u1827.fin" => "W:fina".to_owned(),
+        // U+1828 NA
+        "u1828" | "u1828.ini" => "N:init".to_owned(),
+        "u1828.iniV1" => "A:init".to_owned(),
+        "u1828.med" | "u1828.medV3" => "N:medi".to_owned(),
+        "u1828.medV1" => "A:medi".to_owned(),
+        "u1828.medV2" | "u1828.finV1" => "N:fina".to_owned(),
+        "u1828.fin" => "A:fina".to_owned(),
+        // U+1829 ANG
+        "u1829" | "u1829.ini" | "u1829.med" => "A:medi G:medi".to_owned(),
+        "u1829.fin" => "A:medi G:fina".to_owned(),
+        // U+182A BA
+        "u182A" | "u182A.ini" => "B:init".to_owned(),
+        "u182A.med" => "B:medi".to_owned(),
+        "u182A.fin" => "B:fina".to_owned(),
+        "u182A.finV1" => "B2:fina".to_owned(),
+        // U+182B PA
+        "u182B" | "u182B.ini" => "P:init".to_owned(),
+        "u182B.med" => "P:medi".to_owned(),
+        "u182B.fin" => "P:fina".to_owned(),
+        // U+182C QA
+        "u182C" | "u182C.ini" => "H:init".to_owned(),
+        "u182C.isoV1" | "u182C.iniFem" | "u182C.iniV1" => "G:init".to_owned(),
+        "u182C.isoV2" => "Gx:init".to_owned(),
+        "u182C.iniV2" => "Hx:init".to_owned(),
+        "u182C.med" => "H:medi".to_owned(),
+        "u182C.medV1" => "G:medi".to_owned(),
+        "u182C.medV2" => "Hx:medi".to_owned(),
+        "u182C.medV3" | "u182C.finV1" => "Hx:fina".to_owned(),
+        "u182C.fin" => "H:fina".to_owned(),
+        // U+182D GA
+        "u182D" | "u182D.ini" => "Hx:init".to_owned(),
+        "u182D.isoV2" | "u182D.iniFem" | "u182D.iniV2" => "G:init".to_owned(),
+        "u182D.iniV1" => "H:init".to_owned(),
+        "u182D.med" | "u182D.medNV" => "Hx:medi".to_owned(),
+        "u182D.medV1" => "H:medi".to_owned(),
+        "u182D.medV2" => "G:medi".to_owned(),
+        "u182D.medV3" => "Hx:fina".to_owned(),
+        "u182D.fin" => "H:fina".to_owned(),
+        "u182D.finV2" => "G:fina".to_owned(),
+        // U+182E MA
+        "u182E" | "u182E.ini" => "M:init".to_owned(),
+        "u182E.med" => "M:medi".to_owned(),
+        "u182E.fin" => "M:fina".to_owned(),
+        // U+182F LA
+        "u182F" | "u182F.ini" => "L:init".to_owned(),
+        "u182F.med" => "L:medi".to_owned(),
+        "u182F.fin" => "L:fina".to_owned(),
+        // U+1830 SA
+        "u1830" | "u1830.ini" => "S:init".to_owned(),
+        "u1830.med" => "S:medi".to_owned(),
+        "u1830.fin" | "u1830.finV2" => "S:fina".to_owned(),
+        "u1830.finV1" => "Sz:fina".to_owned(),
+        // U+1831 SHA
+        "u1831" | "u1831.ini" => "Sh:init".to_owned(),
+        "u1831.med" => "Sh:medi".to_owned(),
+        "u1831.fin" => "Sh:fina".to_owned(),
+        // U+1832 TA
+        "u1832" | "u1832.ini" => "T:init".to_owned(),
+        "u1832.med" => "D:medi".to_owned(),
+        "u1832.medV1" => "T:medi".to_owned(),
+        "u1832.fin" => "T:fina".to_owned(),
+        // U+1833 DA
+        "u1833" | "u1833.iniV1" => "D:init".to_owned(),
+        "u1833.ini" => "T:init".to_owned(),
+        "u1833.med" => "D:medi".to_owned(),
+        "u1833.medV1" => "Dd:medi".to_owned(),
+        "u1833.fin" => "Dd:fina".to_owned(),
+        "u1833.finV1" => "D:fina".to_owned(),
+        // U+1834 CHA
+        "u1834" | "u1834.ini" => "Ch:init".to_owned(),
+        "u1834.med" => "Ch:medi".to_owned(),
+        "u1834.fin" => "Ch:fina".to_owned(),
+        // U+1835 JA
+        "u1835" | "u1835.ini" => "I:init".to_owned(),
+        "u1835.V1" | "u1835.medV1" => "I:fina".to_owned(),
+        "u1835.med" => "J:medi".to_owned(),
+        "u1835.fin" => "J:fina".to_owned(),
+        // U+1836 YA
+        "u1836" | "u1836.ini" | "u1836.med" => "Y:init".to_owned(),
+        "u1836.iniV1" | "u1836.medV1" => "I:init".to_owned(),
+        "u1836.medV2" | "u1836.fin" => "I:fina".to_owned(),
+        // U+1837 RA
+        "u1837" | "u1837.ini" => "R:init".to_owned(),
+        "u1837.med" => "R:medi".to_owned(),
+        "u1837.fin" => "R:fina".to_owned(),
+        // U+1838 WA
+        "u1838" | "u1838.ini" | "u1838.med" => "W:init".to_owned(),
+        "u1838.fin" => "W:fina".to_owned(),
+        "u1838.finV1" => "U:fina".to_owned(),
+        // U+1839 FA
+        "u1839" | "u1839.ini" => "F:init".to_owned(),
+        "u1839.med" => "F:medi".to_owned(),
+        "u1839.fin" => "F:fina".to_owned(),
+        // U+183A KA
+        "u183A" | "u183A.ini" => "K2:init".to_owned(),
+        "u183A.iniV1" => "G:init".to_owned(),
+        "u183A.med" => "K2:medi".to_owned(),
+        "u183A.medV1" => "G:medi".to_owned(),
+        "u183A.fin" => "K2:fina".to_owned(),
+        // U+183B KHA
+        "u183B" | "u183B.ini" => "K:init".to_owned(),
+        "u183B.med" => "K:medi".to_owned(),
+        "u183B.fin" => "K:fina".to_owned(),
+        // U+183C TSA
+        "u183C" | "u183C.ini" => "C:init".to_owned(),
+        "u183C.med" => "C:medi".to_owned(),
+        "u183C.fin" => "C:fina".to_owned(),
+        // U+183D ZA
+        "u183D" | "u183D.ini" => "Z:init".to_owned(),
+        "u183D.med" => "Z:medi".to_owned(),
+        "u183D.fin" => "Z:fina".to_owned(),
+        // U+183E HAA
+        "u183E" | "u183E.ini" => "A:init Hr:medi".to_owned(),
+        "u183E.med" => "Hr:medi".to_owned(),
+        "u183E.fin" => "Hr:fina".to_owned(),
+        // U+183F ZRA
+        "u183F" | "u183F.ini" => "Rh:init".to_owned(),
+        "u183F.med" => "Rh:medi".to_owned(),
+        "u183F.fin" => "Rh:fina".to_owned(),
+        // U+1840 LHA
+        "u1840" | "u1840.ini" => "L:init Hr:medi".to_owned(),
+        "u1840.med" | "u1840.fin" => "L:medi Hr:medi".to_owned(),
+        // U+1841 ZHI
+        "u1841" | "u1841.ini" | "u1841.med" | "u1841.fin" => "Zr:init".to_owned(),
+        // U+1842 CHI
+        "u1842" | "u1842.ini" | "u1842.med" | "u1842.fin" => "Cr:init".to_owned(),
+
+        // 3. Bowed consonant (`u182A..u182D`, `u1839..u183B`) + vowel (`1820..1827`) ligatures
+        _ => parse_noto_1x_bowed_ligature(name)?,
+    };
+
+    Some(ExactTarget::Units(derive_positional_forms_from_str(&spec)))
+}
+
+fn parse_noto_1x_bowed_ligature(name: &str) -> Option<String> {
+    let (stem_pair, suf) = match name.split_once('.') {
+        Some((a, b)) if !b.contains('.') => (a, b),
+        Some(_) => return None,
+        None => (name, ""),
+    };
+    let (c_stem, v_hex) = stem_pair.split_once('_')?;
+    if v_hex.contains('_') {
+        return None;
+    }
+
+    if let Some(c_unit) = match c_stem {
+        "u182A" => Some("B"),
+        "u182B" => Some("P"),
+        "u1839" => Some("F"),
+        "u183A" => Some("K2"),
+        "u183B" => Some("K"),
+        _ => None,
+    } {
+        let s = match v_hex {
+            "1820" | "1821" => match suf {
+                "" => format!("{c_unit}:init Aa:fina"),
+                "ini" => format!("{c_unit}:init A:medi"),
+                "med" => format!("{c_unit}:medi A:medi"),
+                "fin" => format!("{c_unit}:medi Aa:fina"),
+                _ => return None,
+            },
+            "1822" => match suf {
+                "" => format!("{c_unit}:init I:fina"),
+                "ini" => format!("{c_unit}:init I:medi"),
+                "med" => format!("{c_unit}:medi I:medi"),
+                "fin" => format!("{c_unit}:medi I:fina"),
+                _ => return None,
+            },
+            "1823" | "1824" => match suf {
+                "" => format!("{c_unit}:init O:fina"),
+                "ini" => format!("{c_unit}:init O:medi"),
+                "med" => format!("{c_unit}:medi O:medi"),
+                "fin" => format!("{c_unit}:medi O:fina"),
+                _ => return None,
+            },
+            "1825" | "1826" => match suf {
+                "" => format!("{c_unit}:init O:fina"),
+                "V1" => format!("{c_unit}:init Ue:fina"),
+                "ini" => format!("{c_unit}:init O:medi I:medi"),
+                "med" => format!("{c_unit}:medi O:medi"),
+                "medV1" => format!("{c_unit}:medi O:medi I:medi"),
+                "fin" => format!("{c_unit}:medi O:fina"),
+                "finV1" => format!("{c_unit}:medi Ue:fina"),
+                _ => return None,
+            },
+            "1827" => match suf {
+                "" => format!("{c_unit}:init W:fina"),
+                "ini" => format!("{c_unit}:init W:medi"),
+                "med" => format!("{c_unit}:medi W:medi"),
+                "fin" => format!("{c_unit}:medi W:fina"),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        return Some(s);
+    }
+
+    if matches!(c_stem, "u182C" | "u182D") {
+        if matches!(v_hex, "1821" | "1822" | "1827") {
+            let is_dotted = matches!(suf, "V1" | "iniV1" | "iniV2" | "medV1" | "finV1");
+            let cu = if is_dotted { "Gx" } else { "G" };
+            let base_pos = match suf {
+                "" | "V1" => Position::Isol,
+                "ini" | "iniV1" | "iniV2" => Position::Init,
+                "med" | "medV1" => Position::Medi,
+                "fin" | "finV1" => Position::Fina,
+                _ => return None,
+            };
+            let c_p = if matches!(base_pos, Position::Isol | Position::Init) {
+                "init"
+            } else {
+                "medi"
+            };
+            let v_u = match v_hex {
+                "1821" => {
+                    if matches!(base_pos, Position::Isol | Position::Fina) {
+                        "Aa:fina"
+                    } else {
+                        "A:medi"
+                    }
+                }
+                "1822" => {
+                    // Noto 1.04 glyf composite bug: u182D_1822.fin & .finV1 reference u182C_1827 (W:fina)!
+                    if c_stem == "u182D" && base_pos == Position::Fina {
+                        "W:fina"
+                    } else if matches!(base_pos, Position::Isol | Position::Fina) {
+                        "I:fina"
+                    } else {
+                        "I:medi"
+                    }
+                }
+                "1827" => {
+                    if matches!(base_pos, Position::Isol | Position::Fina) {
+                        "W:fina"
+                    } else {
+                        "W:medi"
+                    }
+                }
+                _ => return None,
+            };
+            return Some(format!("{cu}:{c_p} {v_u}"));
+        }
+
+        if c_stem == "u182C" && v_hex == "1825" {
+            let s = match suf {
+                "" => "G:init Ue:fina",
+                "V1" | "V3" => "G:init O:fina",
+                "V2" => "Gx:init Ue:fina",
+                "ini" => "G:init O:medi I:medi",
+                "iniV1" => "G:init O:medi",
+                "iniV2" => "Gx:init O:medi I:medi",
+                "iniV3" => "Gx:init O:medi",
+                "med" => "G:medi O:medi",
+                "medV1" => "G:medi O:medi I:medi",
+                "medV2" => "Gx:medi O:medi",
+                "medV3" => "Gx:medi O:medi I:medi",
+                "fin" => "G:medi O:fina",
+                "finV1" => "G:medi Ue:fina",
+                "finV2" => "Gx:medi O:fina",
+                "finV3" => "Gx:medi Ue:fina",
+                _ => return None,
+            };
+            return Some(s.to_owned());
+        }
+
+        if c_stem == "u182C" && v_hex == "1826" {
+            let s = match suf {
+                "" => "G:init O:fina",
+                "V1" => "G:init Ue:fina",
+                "V2" => "Gx:init O:fina",
+                "V3" => "Gx:init Ue:fina",
+                "ini" => "G:init O:medi I:medi",
+                "iniV1" => "Gx:init O:medi I:medi",
+                "iniV2" => "G:init O:medi",
+                "iniV3" => "Gx:init O:medi",
+                "med" => "G:medi O:medi",
+                "medV1" => "G:medi O:medi I:medi",
+                "medV2" => "Gx:medi O:medi",
+                "medV3" => "Gx:medi O:medi I:medi",
+                "fin" => "G:medi O:fina",
+                "finV1" => "G:medi Ue:fina",
+                "finV2" => "Gx:medi O:fina",
+                "finV3" => "Gx:medi Ue:fina",
+                _ => return None,
+            };
+            return Some(s.to_owned());
+        }
+
+        if c_stem == "u182D" && matches!(v_hex, "1825" | "1826") {
+            let s = match suf {
+                "" => "G:init O:fina",
+                "V1" => "G:init Ue:fina",
+                "V2" => "Gx:init O:fina",
+                "V3" => "Gx:init Ue:fina",
+                "ini" => "G:init O:medi I:medi",
+                "iniV1" => "Gx:init O:medi I:medi",
+                "med" => "G:medi O:medi",
+                "medV1" => "G:medi O:medi I:medi",
+                "medV2" => "Gx:medi O:medi",
+                "medV3" => "Gx:medi O:medi I:medi",
+                "fin" => "G:medi O:fina",
+                "finV1" => "G:medi Ue:fina",
+                "finV2" => "Gx:medi O:fina",
+                "finV3" => "Gx:medi Ue:fina",
+                _ => return None,
+            };
+            return Some(s.to_owned());
+        }
+    }
+
+    None
+}
+
+/// Return a detailed human-review explanation (`review: true`) whenever a `Noto Sans Mongolian 1.x`
+/// glyph diverges from UTN #57 (`Noto 2.x/3.x`) in FVS, MVS/NNBSP, `QA`/`GA`, `OE`/`UE`, `I`/`Y`/`W`,
+/// `NA`/`DA`/`TA`, or ligature behavior, has a composite outline quirk, or is unprobed in `GSUB`.
+fn noto_1x_utn57_divergence_note(name: &str, probes: &[ShapingProbe]) -> Option<String> {
+    let mut notes: Vec<&'static str> = Vec::new();
+
+    match name {
+        // MVS / NNBSP / Birga
+        "MVS" => notes.push(
+            "UTN #57 divergence [MVS]: U+180E draws a visible [MVS] box glyph and triggers only chachlag (-a/-e), never case suffixes",
+        ),
+        "NNBSP" => notes.push(
+            "UTN #57 divergence [MVS/NNBSP]: U+202F triggers only case suffixes (-un/-yin/-du/-aca), never chachlag (-a/-e)",
+        ),
+        "u1800.V1" | "u1800.V2" | "u1800.V3" | "u1800.V4" => notes.push(
+            "UTN #57 divergence [Birga FVS/ZWJ]: legacy Lookup 0 U+1800 + FVS1..3 / ZWJ Birga ligature",
+        ),
+
+        // A / E variants
+        "u1820.V1" | "u1820.iniV1" | "u1820.medV1" | "u1821.iniV1" => notes.push(
+            "UTN #57 divergence [A/E FVS]: legacy FVS1 override on A/E",
+        ),
+        "u1820.medV2" => notes.push(
+            "UTN #57 divergence [NNBSP -aca / A+FVS2]: Lookup 9 NNBSP -aca initial A or medial A+FVS2 -> crowned A:init",
+        ),
+        "u1820.finV1" | "u1821.finV1" => notes.push(
+            "UTN #57 divergence [MVS/FVS1 chachlag]: triggered only by U+180E MVS or A/E+FVS1 (never by U+202F NNBSP)",
+        ),
+
+        // I / O / U / OE / UE
+        "u1822.med" => notes.push(
+            "UTN #57 divergence [I diphthong/suffix]: post-vocalic medial I (sain, bain-a) and NNBSP -iyar stay single-shin I:medi instead of UTN #57 double-shin I+I",
+        ),
+        "u1822.medV1" => notes.push(
+            "UTN #57 divergence [I+FVS1 / hyphen]: medial I+FVS1 (or Lookup 12 after hyphen/dash) -> crowned A:medi I:medi",
+        ),
+        "u1823.medV1" | "u1824.medV1" => notes.push(
+            "UTN #57 divergence [O/U FVS1 / hyphen]: O/U+FVS1 (or Lookup 12 after hyphen/dash) -> crowned A:medi O:medi",
+        ),
+        "u1823.fin" | "u1824.fin" => notes.push(
+            "UTN #57 divergence [O/U after QA/GA]: masculine QA/GA + O/U does not ligate and renders U:fina tail instead of UTN #57 O:fina belly",
+        ),
+        "u1823.finV1" => notes.push(
+            "UTN #57 divergence [O FVS1]: final O+FVS1 -> round O:fina",
+        ),
+        "u1825.med" | "u1826.med" => notes.push(
+            "UTN #57 divergence [OE/UE context]: medial OE/UE defaults to O:medi; first-syllable OI shin only fires directly after non-bowed initial consonant",
+        ),
+        "u1825.medV1" | "u1826.medV1" => notes.push(
+            "UTN #57 divergence [OE/UE first-syllable / FVS1]: O:medi I:medi triggered after non-bowed initial consonant or via +FVS1",
+        ),
+        "u1825.medV2" | "u1826.medV2" => notes.push(
+            "UTN #57 divergence [OE/UE FVS2 / hyphen]: OE/UE+FVS2 (or Lookup 12 after hyphen/dash) -> crowned A:medi O:medi I:medi",
+        ),
+        "u1825.fin" | "u1826.fin" => notes.push(
+            "UTN #57 divergence [OE/UE fina]: un-ligated final OE/UE defaults to U:fina (requires +FVS1 for Ue:fina)",
+        ),
+        "u1825.finV1" | "u1826.finV1" => notes.push(
+            "UTN #57 divergence [OE/UE FVS1]: final OE/UE+FVS1 -> Ue:fina",
+        ),
+        "u1826.isoV1" => notes.push(
+            "UTN #57 divergence [UE FVS1]: isolated UE+FVS1 -> A:init U:fina (UTN #57 uses O:fina)",
+        ),
+        "u1826.iniV1" => notes.push(
+            "UTN #57 divergence [NNBSP -uen / UE+FVS1]: Lookup 9 NNBSP suffix initial UE or UE+FVS1 -> crownless O:init",
+        ),
+
+        // NA / BA / SA / TA / DA / JA / YA / WA / KA
+        "u1828.iniV1" => notes.push(
+            "UTN #57 divergence [NA FVS1]: initial NA+FVS1 -> undotted A:init",
+        ),
+        "u1828.med" => notes.push(
+            "UTN #57 divergence [NA context]: dotted N:medi used only before vowels (pre-consonantal NA switches to undotted u1828.medV1)",
+        ),
+        "u1828.medV1" => notes.push(
+            "UTN #57 divergence [NA FVS1 swap]: pre-consonantal NA and NA+FVS1 -> undotted A:medi (UTN #57 maps NA+FVS1 to dotted N:medi)",
+        ),
+        "u1828.medV2" => notes.push(
+            "UTN #57 divergence [NA MVS/FVS2]: NA before U+180E MVS and medial NA+FVS2 -> N:fina",
+        ),
+        "u1828.medV3" => notes.push(
+            "UTN #57 divergence [NA FVS2/3]: initial NA+FVS2 or medial NA+FVS3 (and Todo NNBSP -na) -> crownless dotted N:medi",
+        ),
+        "u1828.finV1" => notes.push(
+            "UTN #57 divergence [NA FVS2]: dotted final N:fina uses NA+FVS2 (NA+FVS1 leaves final u1828.fin unchanged)",
+        ),
+        "u182A.finV1" => notes.push(
+            "UTN #57 divergence [BA FVS1]: final BA+FVS1 -> B2:fina",
+        ),
+        "u1830.finV1" | "u1830.finV2" => notes.push(
+            "UTN #57 divergence [SA FVS1/2]: final SA+FVS1 -> Sz:fina, SA+FVS2 -> S:fina",
+        ),
+        "u1832.med" => notes.push(
+            "UTN #57 divergence [TA context]: pre-consonantal medial TA stays D:medi loop instead of UTN #57 T:medi",
+        ),
+        "u1832.medV1" => notes.push(
+            "UTN #57 divergence [TA FVS1]: medial TA+FVS1 -> T:medi",
+        ),
+        "u1833.ini" => notes.push(
+            "UTN #57 divergence [DA context]: initial DA defaults to T:init even after U+180E MVS (only U+202F NNBSP -du triggers D:init)",
+        ),
+        "u1833.iniV1" | "u1833.medV1" | "u1833.finV1" => notes.push(
+            "UTN #57 divergence [DA FVS1 / NNBSP -du]: legacy DA FVS1 or NNBSP -du/-due variant",
+        ),
+        "u1835.V1" | "u1835.medV1" => notes.push(
+            "UTN #57 divergence [JA FVS1]: JA+FVS1 -> I:isol / I:fina",
+        ),
+        "u1836.iniV1" | "u1836.medV1" => notes.push(
+            "UTN #57 divergence [YA FVS1 / NNBSP -yin]: unhooked I:init / I:medi",
+        ),
+        "u1836.medV2" => notes.push(
+            "UTN #57 divergence [YA FVS2]: medial YA+FVS2 renders upward-tail I:fina instead of UTN #57 double-shin I:medi I:medi",
+        ),
+        "u1838.fin" => notes.push(
+            "UTN #57 divergence [WA MVS bug]: Lookup 9 checks u1838 instead of u1838.fin before MVS, so WA before MVS stays W:fina without +FVS1",
+        ),
+        "u1838.finV1" => notes.push(
+            "UTN #57 divergence [WA FVS1]: final WA+FVS1 -> U:fina",
+        ),
+        "u183A.iniV1" | "u183A.medV1" => notes.push(
+            "UTN #57 divergence [KA FVS1]: KA+FVS1 -> feminine G:init / G:medi",
+        ),
+
+        // QA (U+182C) & GA (U+182D)
+        "u182C.isoV1" | "u182C.isoV2" => notes.push(
+            "UTN #57 divergence [QA FVS]: isolated QA+FVS1 -> G:init, QA+FVS2 -> two-dotted Gx:init",
+        ),
+        "u182C.ini" | "u182C.med" => notes.push(
+            "UTN #57 divergence [QA context]: pre-consonantal QA (e.g. QA+NA/MA/LA) stays masculine H instead of UTN #57 feminine G",
+        ),
+        "u182C.iniFem" => notes.push(
+            "UTN #57 divergence [QA dead Fem target]: defined in Lookup 19 (u182C.ini -> u182C.iniFem) but never invoked by Lookup 11",
+        ),
+        "u182C.iniV1" | "u182C.medV1" => notes.push(
+            "UTN #57 divergence [QA FVS1/FVS2 swap]: QA+FVS1 selects feminine G (UTN #57 uses FVS1 for two-dotted Hx)",
+        ),
+        "u182C.iniV2" | "u182C.medV2" => notes.push(
+            "UTN #57 divergence [QA FVS1/FVS2 swap]: QA+FVS2 selects two-dotted Hx (UTN #57 uses FVS1)",
+        ),
+        "u182C.medV3" | "u182C.finV1" => notes.push(
+            "UTN #57 divergence [QA FVS/MVS]: two-dotted Hx:fina variant",
+        ),
+        "u182D" => notes.push(
+            "UTN #57 divergence [GA isol]: isolated GA defaults to two-dotted Hx:init",
+        ),
+        "u182D.isoV2" => notes.push(
+            "UTN #57 divergence [GA FVS2]: isolated GA+FVS2 -> feminine G:init",
+        ),
+        "u182D.ini" => notes.push(
+            "UTN #57 divergence [GA context]: initial GA before consonants (except RA+fem vowel) stays two-dotted Hx:init instead of UTN #57 G:init",
+        ),
+        "u182D.iniFem" => notes.push(
+            "UTN #57 divergence [GA context]: Lookup 11 feminine G:init triggered before feminine vowels or RA+feminine vowel",
+        ),
+        "u182D.iniV1" | "u182D.medV1" => notes.push(
+            "UTN #57 divergence [GA FVS1]: GA+FVS1 selects undotted masculine H",
+        ),
+        "u182D.iniV2" | "u182D.medV2" => notes.push(
+            "UTN #57 divergence [GA FVS2]: GA+FVS2 selects feminine G (UTN #57 uses FVS3 in medial)",
+        ),
+        "u182D.med" => notes.push(
+            "UTN #57 divergence [GA context]: post-consonantal medial GA before masculine vowel stays dotted Hx:medi instead of UTN #57 G:medi",
+        ),
+        "u182D.medNV" => notes.push(
+            "UTN #57 divergence [GA ZWJ]: Lookup 6 medial GA+ZWJ stays dotted Hx:medi",
+        ),
+        "u182D.medV3" => notes.push(
+            "UTN #57 divergence [GA MVS/FVS3]: Lookup 9 maps ALL final GA before MVS (including masculine ag-a) and GA+FVS3 to dotted Hx:fina instead of UTN #57 undotted H:fina",
+        ),
+        "u182D.fin" => notes.push(
+            "UTN #57 divergence [GA harmony]: final GA after consonants in feminine words (e.g. emg) lacks long-distance vowel harmony and stays masculine H:fina",
+        ),
+        "u182D.finV2" => notes.push(
+            "UTN #57 divergence [GA FVS2]: feminine final G:fina uses GA+FVS2 (UTN #57 uses FVS1)",
+        ),
+
+        // Composite outline bugs & special ligatures
+        "u182D_1822.fin" => notes.push(
+            "Noto 1.x glyf composite bug + UTN #57 divergence: u182D_1822.fin references component u182C_1827 (W:fina tail instead of I:fina), visually rendering G:medi W:fina on word-final GA+I",
+        ),
+        "u182D_1822.finV1" => notes.push(
+            "Noto 1.x glyf composite bug + FVS1 divergence: u182D_1822.finV1 references component u182C_1827 (W:fina tail instead of I:fina), visually rendering Gx:medi W:fina on GA+FVS1+I",
+        ),
+        "u182A_182F.ini" | "u182A_182F.med" | "u182D_182F.med" | "u182E_182E.med"
+        | "u182E_182F.med" | "u182F_182F.med" => notes.push(
+            "UTN #57 divergence [consonant ligature]: legacy Lookup 21/23 consonant-liquid/nasal ligature (BL/GL/MM/ML/LL)",
+        ),
+        "u182E_1820_1.finV1" | "u182Cv1_1820_1.finV1" => notes.push(
+            "UTN #57 divergence [2-letter FVS1 ligature]: legacy Lookup 17 2-letter MA+A/E+FVS1 or QA+FVS1+A/E+FVS1 chachlag ligature",
+        ),
+        _ => {}
+    }
+
+    // Bowed OE/UE (`_1825` / `_1826`) and dotted feminine velar (`u182C_` / `u182D_` `.V*`) ligatures.
+    if notes.is_empty() {
+        let (stem_pair, suf) = match name.split_once('.') {
+            Some((a, b)) => (a, b),
+            None => (name, ""),
+        };
+        if let Some((c_stem, v_hex)) = stem_pair.split_once('_') {
+            if matches!(v_hex, "1825" | "1826") {
+                if c_stem == "u182C" && v_hex == "1825" && suf.is_empty() {
+                    notes.push(
+                        "UTN #57 divergence [QA+OE asymmetry]: bare 2-letter QA+OE includes Ue:fina tail (unlike QA+UE and GA/B/P/F/K+OE/UE which omit Ue tail)",
+                    );
+                } else if suf.is_empty() {
+                    notes.push(
+                        "UTN #57 divergence [bowed OE/UE]: bare 2-letter bowed+OE/UE omits Ue tail (O:fina; requires +FVS1 for Ue:fina)",
+                    );
+                } else if suf == "med" {
+                    notes.push(
+                        "UTN #57 divergence [bowed OE/UE]: post-initial medial bowed+OE/UE omits OI shin (O:medi; requires +FVS1 for O:medi I:medi)",
+                    );
+                } else if suf == "fin" {
+                    notes.push(
+                        "UTN #57 divergence [bowed OE/UE]: word-final bowed+OE/UE defaults to O:fina (requires +FVS1 for Ue:fina)",
+                    );
+                } else if suf.contains('V') {
+                    notes.push(
+                        "UTN #57 divergence [bowed OE/UE FVS]: legacy FVS variant controlling Ue tail, OI shin, or two-dotted Gx",
+                    );
+                }
+            } else if matches!(c_stem, "u182C" | "u182D") && suf.contains('V') {
+                notes.push(
+                    "UTN #57 divergence [QA/GA feminine FVS ligature]: two-dotted Gx ligature triggered via legacy QA/GA+FVS1/2",
+                );
+            }
+        }
+    }
+
+    // Unprobed / GSUB-shadowed / nominal cmap-only Hudum glyphs.
+    if probes.is_empty() && name.starts_with("u18") && !name.starts_with("u180A") {
+        match name {
+            "u1829_182F.med" => notes.push(
+                "unprobed in Hudum GSUB: AGL.medi composite base referenced only by Extended Mongolian (Todo/Sibe) glyphs",
+            ),
+            "u1824" | "u1826" => notes.push(
+                "unprobed nominal cmap glyph: substituted by .iso in GSUB isol; nominal outline lacks final tail",
+            ),
+            "u182C.iniFem" => notes.push(
+                "unprobed in GSUB: Lookup 19 target never invoked by Lookup 11",
+            ),
+            "u183A_1825.V1" | "u183A_1825.finV1" | "u183A_1825.medV1" | "u183A_1826.V1"
+            | "u183A_1826.finV1" | "u183A_1826.medV1" => notes.push(
+                "unprobed/shadowed in GSUB: Lookup 21 ligature expects u1825/1826.finV1/.medV1 before Lookup 22 creates it",
+            ),
+            _ => notes.push("unprobed Hudum glyph: verify outline vs 4-slot assignment"),
+        }
+    }
+
+    if notes.is_empty() {
+        None
+    } else {
+        Some(notes.join("; "))
+    }
 }
 
 /// Generate a thorough canonical Mongolian probe corpus covering:
@@ -2050,12 +2764,20 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}",         // ger-iyer
             "\u{182D}\u{1820}\u{1837}\u{202F}\u{182F}\u{1824}\u{182D}\u{180E}\u{1820}", // gar-lug-a
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{182F}\u{1826}\u{182D}\u{180E}\u{1821}", // ger-lueg-e
-            "\u{180A}",                 // nirugu isol
-            "\u{180A}\u{1820}",         // nirugu init
-            "\u{1830}\u{180A}\u{1820}", // nirugu medi
-            "\u{1830}\u{180A}",         // nirugu fina
-            "\u{1830}\u{180A}\u{180B}", // nirugu fina_ex
-            "\u{182A}\u{200C}\u{1820}", // zwnj
+            "\u{180A}",                         // nirugu isol
+            "\u{180A}\u{1820}",                 // nirugu init
+            "\u{1830}\u{180A}\u{1820}",         // nirugu medi
+            "\u{1830}\u{180A}",                 // nirugu fina
+            "\u{1830}\u{180A}\u{180B}",         // nirugu fina_ex
+            "\u{182A}\u{200C}\u{1820}",         // zwnj
+            "\u{1820}\u{182D}\u{200D}\u{1820}", // ag<ZWJ>a (Noto 1.x u182D.medNV)
+            "\u{182D}\u{1837}\u{1821}",         // gre (Noto 1.x u182D.iniFem)
+            "\u{1821}\u{182E}\u{182D}",         // emg (post-consonantal fem final GA)
+            "\u{1830}\u{1821}\u{182D}\u{1822}", // segi (word-final GA+I)
+            "\u{1820}\u{182E}\u{182E}\u{1820}", // amma (MM consonant ligature)
+            "\u{1820}\u{182E}\u{182F}\u{1820}", // amla (ML consonant ligature)
+            "\u{1820}\u{182F}\u{182F}\u{1820}", // alla (LL consonant ligature)
+            "\u{1821}\u{182D}\u{182F}\u{1821}", // egle (GL consonant ligature)
         ]
         .into_iter()
         .map(str::to_owned),
@@ -2084,8 +2806,12 @@ fn build_canonical_probe_words() -> Vec<String> {
         "\u{1824}",
         "\u{1825}",
         "\u{1825}\u{180B}",
+        "\u{1825}\u{180C}",
+        "\u{1825}\u{180D}",
         "\u{1826}",
         "\u{1826}\u{180B}",
+        "\u{1826}\u{180C}",
+        "\u{1826}\u{180D}",
         "\u{1826}\u{1822}",
         "\u{1826}\u{1826}",
         "\u{1827}",
@@ -2118,6 +2844,16 @@ fn build_canonical_probe_words() -> Vec<String> {
             probes.push(format!("\u{1830}\u{1821}{ch}{fvs}"));
         }
     }
+
+    probes.extend(
+        [
+            "\u{182E}\u{1820}\u{180B}", // ma+FVS1 (Noto 1.x u182E_1820_1.finV1)
+            "\u{182C}\u{180B}\u{1820}\u{180B}", // q(FVS1)a(FVS1) (Noto 1.x u182Cv1_1820_1.finV1)
+            "\u{1830}\u{1821}\u{182D}\u{180B}\u{1822}", // seg(FVS1)i (Noto 1.x u182D_1822.finV1)
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
 
     probes
 }
@@ -5451,5 +6187,92 @@ mod tests {
                 "{non_hudum} must not be classified as a pure Hudum glyph name"
             );
         }
+    }
+
+    #[test]
+    fn noto_1x_glyph_names_and_divergences_parse_cleanly() {
+        // Underscore-separated Extended Mongolian ligatures in Noto 1.x must NOT leak into pure Hudum.
+        assert_eq!(
+            extract_18xx_codepoints_from_name("u182A_1848.fin"),
+            vec![0x182A, 0x1848]
+        );
+        assert_eq!(
+            extract_18xx_codepoints_from_name("u182Cv1_1820_1.finV1"),
+            vec![0x182C, 0x1820]
+        );
+        assert!(!is_pure_hudum_glyph_name("u182A_1848.fin"));
+        assert!(!is_pure_hudum_glyph_name("u183A_1873.ini"));
+        assert!(!is_pure_hudum_glyph_name("u182D_1888"));
+        assert!(is_pure_hudum_glyph_name("u182A_1825.finV1"));
+        assert!(is_pure_hudum_glyph_name("u182Cv1_1820_1.finV1"));
+
+        // `is_noto_1x_glyph_naming` distinguishes pre-UTN #57 Noto 1.x from Noto 3.x UTN #57.
+        let mut noto1x_map = HashMap::new();
+        noto1x_map.insert(1, "u1820.ini".to_owned());
+        noto1x_map.insert(2, "u1820.fin".to_owned());
+        assert!(is_noto_1x_glyph_naming(&noto1x_map));
+
+        noto1x_map.insert(3, "uni1820.A.isol".to_owned());
+        assert!(!is_noto_1x_glyph_naming(&noto1x_map));
+
+        // Verify 4-slot non-empty compliance and Noto 1.x specific visual shapes.
+        assert_eq!(
+            parse_noto_1x_glyph_name("u1820.finV1"),
+            Some(ExactTarget::Units(PositionalForms::new(
+                "Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina"
+            )))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u1822.medV1"),
+            Some(ExactTarget::Units(PositionalForms::uniform(
+                "A:medi I:medi"
+            )))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u1825.med"),
+            Some(ExactTarget::Units(PositionalForms::new(
+                "O:init", "O:init", "O:medi", "O:medi"
+            )))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u182C.iniV1"),
+            Some(ExactTarget::Units(PositionalForms::uniform("G:init")))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u1828.medV1"),
+            Some(ExactTarget::Units(PositionalForms::uniform("A:medi")))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u182D_1822.fin"),
+            Some(ExactTarget::Units(PositionalForms::uniform(
+                "G:medi W:fina"
+            )))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u182C_1825"),
+            Some(ExactTarget::Units(PositionalForms::uniform(
+                "G:init Ue:fina"
+            )))
+        );
+        assert_eq!(
+            parse_noto_1x_glyph_name("u182C_1826"),
+            Some(ExactTarget::Units(PositionalForms::uniform(
+                "G:init O:fina"
+            )))
+        );
+
+        // Verify UTN #57 divergence notes flag divergent/unprobed glyphs and skip standard probed ones.
+        let dummy_probe = vec![ShapingProbe {
+            text: "\u{1820}\u{182F}".to_owned(),
+            glyph_index: 0,
+            cluster: Some(0),
+            end_cluster: Some(1),
+        }];
+        assert!(noto_1x_utn57_divergence_note("u1820.ini", &dummy_probe).is_none());
+        assert!(noto_1x_utn57_divergence_note("MVS", &dummy_probe).is_some());
+        assert!(noto_1x_utn57_divergence_note("NNBSP", &dummy_probe).is_some());
+        assert!(noto_1x_utn57_divergence_note("u182C.iniV1", &dummy_probe).is_some());
+        assert!(noto_1x_utn57_divergence_note("u182D_1822.fin", &dummy_probe).is_some());
+        assert!(noto_1x_utn57_divergence_note("u183A_1825.V1", &[]).is_some());
     }
 }
