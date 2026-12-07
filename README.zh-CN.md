@@ -24,22 +24,70 @@
 
 1. **纯 Rust 任意外部字体加载与塑形 (`FontShaper`)**  
    基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB`、Apple `AAT/morx` 状态机或纯 `cmap` 映射表。
-2. **三种标准输出形态 (`mongol-norm`)**（以 `default-features = false` 依赖 `mongol-norm`，不耦合内置硬编码字库）：
-   - **输出 1 (`FontShaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control` 位置标记的精确字形单元序列；
-   - **输出 2 (`FontShaper::shape_units`)**：`Vec<WrittenUnit>` —— 经位置规则折叠后与 `mongol_norm::Shaper::shape` 完全等价的书面单元序列；
-   - **输出 3 (`FontShaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 自动原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
-3. **告别 SHA-256 的家族级可编辑配置 (`FontProfile`)**  
-   针对同一厂商数十款字重/美术体共享同一套字形架构的特点，采用人类可读可改的 `*.profile.json`，支持 **4 级动态字形绑定**：
+2. **三种标准输出形态 (`mongol-norm 0.5.0`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.0`，不耦合内置硬编码字库）：
+   - **输出 1 (`FontShaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.0` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
+   - **输出 2 (`FontShaper::shape_units`)**：`Vec<WrittenUnit>` —— 经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠（并完整保留 Z-Keep 如 `"ᠪ\u{200C}ᠠ\u{180C}"` 的显式 `U+200C` 断连），与 `mongol_norm::Shaper::shape` 完全等价的书面单元序列；
+   - **输出 3 (`FontShaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
+3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
+   针对同一厂商数十款字重/美术体共享同一套字形架构的特点，采用人类可读可改的 `*.profile.json`（每条 `units` 规则均具备 `isol`/`init`/`medi`/`fina` 四个非空位置槽位，彻底移除旧版 `Join` / `joining` 标记），支持 **4 级动态字形绑定**：
    - `glyph_names`（字形名称匹配，自动兼容 `uni1820.` 与 `u1820.` 等家族别名）；
    - `codepoints`（`cmap` 码位直连，专治 PUA 私用区、Z52 与老 ASCII 字体）；
    - `probes`（字符簇锚定的动态塑形探针 `ShapingProbe`，**原生通吃剥离了全部字形名的 `post v3.0` `.otf` / `.ttf` 黑盒字体**，如 Noto OTF、`DraftNew-Regular.otf`、`monbaiti.ttf`）；
    - `gid` 兜底与 `overrides` 单字体微调覆盖。
 4. **多字体池错码筛查与整本词典语料投票 (`FontPool`)**  
-   内置四维错码探针：缺字豆腐块（`NotDef`）、未消化的显式变体选择符虚线框（`VisibleFvs`）、词首/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射字形（`UnmappedGlyph`）：
+   内置四维错码探针：缺字豆腐块（`NotDef`）、未消化的显式变体选择符虚线框（`VisibleFvs`）、词首/词中/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射笔墨字形（`UnmappedGlyph`）：
    - 单条文本判别（`FontPool::detect_text`）：自动区分 **`Exact`（零分歧共识或唯一无错码胜出）** 与 **`Ambiguous`（多字体均合法但字形分歧提醒）**；
    - 语料级批量投票（`FontPool::detect_corpus` / `--corpus`）：汇总整本词典或整篇文档的错码罚分，一锤定音锁定真实录入字体（例如区分微软 Baiti、蒙科立 GB2010 与蒙科立/奥云 GB2023）。
-5. **一键预生成草稿配置与本地离线竖排 SVG 标定台 (`init-map`)**  
-   内置标准探针词库自动对齐 `mongol-norm` 书面单元，一键导出 `*.profile.json`，并可选生成本地离线交互式 HTML/SVG 竖排字形核对网页（支持筛选 `review=true` 待核对项并在浏览器内修改导出 JSON）。
+5. **全字形审计预生成与本地交互式竖排标定台 (`init-map`)**  
+   基于 `Shaper::shape_detailed_raw` 标准探针词库与全字体 `0..num_glyphs` 四分类对账（`audit_font_gids`），按 GID 严格升序一键生成家族 `*.profile.json` 与离线竖排 SVG 标定网页（2×2 四槽位编辑器、`localStorage` 实时自动保存、`⌘S` / `Ctrl+S` 拦截保存），并内置零外部依赖的 `127.0.0.1` 本地直写服务器（`--serve` / `--port`）。
+
+---
+
+## 四槽位家族配置结构（`forms` 与 `control`）
+
+`FontProfile` 中的每条字母/合字映射（`kind: "units"`）均显式定义 **`isol`、`init`、`medi`、`fina` 四个非空位置槽位**（不再使用旧版单槽位 `units` + `Join` 开关）。塑形时 `FontShaper` 按 `Mvs` / `U+200C`（`ZWNJ`）切分子链、跨 `Nirugu` / `U+200D`（`ZWJ`）延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 精确择取对应槽位：
+
+- **`kind: "units"`**：必填四槽位非空 `forms`（`isol` / `init` / `medi` / `fina`），槽位内仅允许带位置后缀的字母单元（如 `"Aa:isol"`、`"B:init A:fina"`），严格禁止写入 `Zwj`/`Zwnj` 或控制符（对齐 `mongol-norm 0.5.0`）。
+- **`kind: "control"`**：非位置性结构控制符，必填 `control: "Mvs"` 或 `"Nirugu"`（牙床/甩尾 `Aa:isol` 前的冗余 `Mvs` 会自动规范化折叠；历史草稿中残留的 `"Zwnj"` 控制规则仅作为子链断连边界处理）。
+- **`kind: "silent"` / `"visible_fvs"` / `"passthrough"` / `"not_def"`**：分别用于已消费的零宽辅助字形（生效 FVS、`zwj`、`zwnj`、`nirugu.extend`）、可见未消费 FVS 虚线圆圈、原样透传标点以及 `.notdef`。
+
+```json
+{
+  "schema": "mongol-font-shaper-profile-v1",
+  "id": "utn57",
+  "encoding_class": "unicode",
+  "language": "mn",
+  "rules": [
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": ["u1820.Aa.isol", "uni1820.Aa.isol"],
+      "probes": [
+        { "text": "ᠠᠨ᠎ᠠ", "glyph_index": 3, "cluster": 3, "end_cluster": 4 }
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Mvs",
+      "glyph_names": ["nnbsp"]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": ["nirugu"]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": ["zwnj"]
+    }
+  ]
+}
+```
 
 ---
 
@@ -95,7 +143,7 @@ mongol-font-shaper detect \
   -i "/path/to/corpus.txt"
 ```
 
-### 4. 字体结构体检与映射表预生成 (`inspect` & `init-map`)
+### 4. 字体结构体检、全字形审计与可视化标定台 (`inspect` & `init-map`)
 
 ```bash
 # 检查字体 SFNT 表、具名字形比例、PUA 码位区间与自动推断的编码类别
@@ -106,7 +154,20 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
   --id menk-gb2023 \
   -o profiles/menk-gb2023.profile.json \
   --html var/calibration/menk-gb2023.html
+
+# 启动本地 127.0.0.1 直写标定服务器（若目标 *.profile.json 已存在则自动续接进度；浏览器按 ⌘S / Ctrl+S 直接落盘）
+mongol-font-shaper init-map "/path/to/FontFile.ttf" \
+  --id menk-gb2023 \
+  -o profiles/menk-gb2023.profile.json \
+  --html var/calibration/menk-gb2023.html \
+  --serve --port 7878
 ```
+
+> **可视化标定台核心能力**：
+> - **全字体 `0..num_glyphs` 完整 GID 对账（`audit_font_gids`）**：按 GID 严格升序将全部字形无遗漏地划分为四个互斥分桶——`mapped_hudum`（已映射，含 `review` 待复核提示）、`unmapped_hudum`（胡都木 `cmap`、`GSUB` 闭包或胡都木字形名候选）、`pua_only` 与 `excluded_other`，页面提供实时对账总览、分桶筛选与分页浏览。
+> - **2×2 四槽位编辑器**：直接在网页内编辑非空 `isol` / `init` / `medi` / `fina` 四槽位，或切换为 `control`（`Mvs` / `Nirugu`）、`silent`、`visible_fvs`、`passthrough`、`not_def` 规则（已移除旧版 `Join` 控件）。
+> - **`localStorage` 实时自动保存与 `⌘S` / `Ctrl+S` 拦截**：所有修改即时缓存至 `localStorage`（`mongol-font-shaper:calib:v2:<id>`）并在重新打开时恢复；全局拦截 `⌘S` / `Ctrl+S` 防止浏览器误存静态网页，内置不跳页的 WebView 安全 JSON 复制/导入弹窗与适配 macOS WebKit `file://` 的 `data:` URI 文件下载。
+> - **零依赖本地直写服务（`--serve` / `--port`）**：`CalibrationServer` 仅监听回环地址 `127.0.0.1`（默认端口 `7878`，传 `0` 自动分配空闲端口），内置 nonce CSP 与 CSRF/Host/Origin 校验；网页内按 `⌘S` 即可原子写入 `*.profile.json`、伴生 `*.state.json` 快照及可选的静态 `--html` 文件，重启服务时自动从已有 `*.profile.json` 续接标定进度。
 
 ---
 
