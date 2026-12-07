@@ -559,6 +559,157 @@ fn extract_18xx_codepoints_from_name(name: &str) -> Vec<u32> {
     out
 }
 
+/// Returns `true` if `name` unambiguously identifies a visible/positional `U+180A` (`Nirugu`)
+/// control glyph (excluding `.extend` / `.ignored` silent helper glyphs).
+/// 判断字形名是否为明确的 `U+180A`（`Nirugu` 延音符）及其位置/延长变体（排除 `.extend` / `.ignored` 静默辅助字形）。
+fn is_nirugu_control_glyph_name(name: &str) -> bool {
+    if name.is_empty() || name == ".notdef" || name.starts_with('_') {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("extend") || lower.contains("ignored") {
+        return false;
+    }
+    let cps = extract_18xx_codepoints_from_name(name);
+    if cps.as_slice() == [0x180A] {
+        return true;
+    }
+    if let Some(rest) = lower.strip_prefix("nirugu") {
+        return rest.is_empty()
+            || rest.starts_with(|c: char| c.is_ascii_digit() || c == '.' || c == '_');
+    }
+    false
+}
+
+/// Extract the leading Hudum letter Unicode codepoint (`U+1820..=U+1842`) from Oyun-style
+/// romanized glyph names (`a0.isol`, `sha2.medi`, `a_1.isol`, `ht_ba0`, `ht_ggoe7`, `ht_ngha`),
+/// strictly rejecting Extended Mongolian (`T.`, `M.`, `Ali.`, `_T_`, `lvs`) and non-Hudum names.
+/// 从奥云风格拉丁转写字形名（如 `a0.isol`、`sha2.medi`、`ht_ba0`、`ht_ngha`）提取首字母胡都木码位（`U+1820..=U+1842`），
+/// 严格排除托忒/锡伯/满/阿礼嘎礼扩展字形与普通拉丁/符号字形名。
+fn extract_oyun_hudum_base_cp(name: &str) -> Option<u32> {
+    if name.is_empty() || name == ".notdef" || name.starts_with('_') {
+        return None;
+    }
+
+    // Pattern 1: Oyun `ht_<consonant><follower><optional_digits>` Hudum ligatures
+    // (e.g. `ht_ba0..3`, `ht_boe0..7`, `ht_hhe0..3`, `ht_ggoe0..7`, `ht_bm`, `ht_ml`, `ht_ngha`).
+    if let Some(body) = name.strip_prefix("ht_") {
+        let stem = body.trim_end_matches(|c: char| c.is_ascii_digit());
+        if stem.is_empty() || !stem.bytes().all(|b| b.is_ascii_lowercase()) {
+            return None;
+        }
+        let prefixes: &[(&str, u32)] = &[
+            ("kh", 0x183B),
+            ("ng", 0x1829),
+            ("hh", 0x182C),
+            ("gg", 0x182D),
+            ("b", 0x182A),
+            ("p", 0x182B),
+            ("h", 0x182C),
+            ("g", 0x182D),
+            ("f", 0x1839),
+            ("k", 0x183A),
+            ("m", 0x182E),
+            ("l", 0x182F),
+        ];
+        for &(pref, cp) in prefixes {
+            if let Some(rest) = stem.strip_prefix(pref) {
+                if matches!(
+                    rest,
+                    "a" | "e"
+                        | "i"
+                        | "o"
+                        | "u"
+                        | "oe"
+                        | "ue"
+                        | "ee"
+                        | "n"
+                        | "h"
+                        | "g"
+                        | "m"
+                        | "l"
+                        | "t"
+                        | "d"
+                        | "y"
+                        | "r"
+                        | "w"
+                        | "ha"
+                        | "ga"
+                ) {
+                    return Some(cp);
+                }
+            }
+        }
+        return None;
+    }
+
+    // Pattern 2: Oyun positional Hudum glyph `<hudum_stem><variant>.(isol|init|medi|fina)`
+    // (e.g. `a0.isol`, `na3.medi`, `haa0.fina`, `a_1.isol`, `ga_de_3.medi`).
+    let (left, pos) = name.split_once('.')?;
+    if !matches!(pos, "isol" | "init" | "medi" | "fina") {
+        return None;
+    }
+    // Reject any uppercase script tags (`T`, `M`, `S`, `Ali`, e.g. `ee_T_1.isol`) or Todo `lvs`.
+    if !left
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        || left.contains("lvs")
+    {
+        return None;
+    }
+    let alpha_len = left.bytes().take_while(|b| b.is_ascii_lowercase()).count();
+    if alpha_len == 0 || alpha_len >= left.len() {
+        return None;
+    }
+    let alpha_prefix = &left[..alpha_len];
+    let variant_rest = &left[alpha_len..];
+    if !variant_rest.starts_with(|c: char| c.is_ascii_digit() || c == '_')
+        || !variant_rest.bytes().any(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let cp = match alpha_prefix {
+        "a" => 0x1820,
+        "e" => 0x1821,
+        "i" => 0x1822,
+        "o" => 0x1823,
+        "u" => 0x1824,
+        "oe" => 0x1825,
+        "ue" => 0x1826,
+        "ee" => 0x1827,
+        "na" | "n" => 0x1828,
+        "ng" | "ang" => 0x1829,
+        "ba" | "b" => 0x182A,
+        "pa" | "p" => 0x182B,
+        "ha" | "qa" | "q" => 0x182C,
+        "ga" | "g" => 0x182D,
+        "ma" | "m" => 0x182E,
+        "la" | "l" => 0x182F,
+        "sa" | "s" => 0x1830,
+        "sha" | "sh" => 0x1831,
+        "ta" | "t" => 0x1832,
+        "da" | "d" => 0x1833,
+        "cha" | "ch" => 0x1834,
+        "ja" | "j" => 0x1835,
+        "ya" | "y" => 0x1836,
+        "ra" | "r" => 0x1837,
+        "wa" | "w" => 0x1838,
+        "fa" | "f" => 0x1839,
+        "ka" | "k" => 0x183A,
+        "kha" | "kh" => 0x183B,
+        "tsa" | "ts" => 0x183C,
+        "za" | "z" => 0x183D,
+        "haa" => 0x183E,
+        "zra" | "zr" => 0x183F,
+        "lha" | "lh" => 0x1840,
+        "zhi" | "zh" => 0x1841,
+        "chi" => 0x1842,
+        _ => return None,
+    };
+    Some(cp)
+}
+
 /// Returns `true` if `name` is a real (non-component, non-synthetic) pure Hudum glyph name,
 /// excluding Extended Mongolian (`U+1843..U+18AA`, `_LVS` Todo long vowel sign, `U+1807` Sibe)
 /// and punctuation/digits (`U+1800..U+1809`, `U+1810..U+1819`).
@@ -570,6 +721,9 @@ fn is_pure_hudum_glyph_name(name: &str) -> bool {
         if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
+    }
+    if is_nirugu_control_glyph_name(name) || extract_oyun_hudum_base_cp(name).is_some() {
+        return true;
     }
     let upper = name.to_ascii_uppercase();
     // Exclude Todo Long Vowel Sign (`U+1843`, `LVS`) contextual glyphs unless GSUB-reachable from pure Hudum.
@@ -681,6 +835,9 @@ fn infer_base_hudum_letter_cp(
             if (0x1820..=0x1842).contains(&first_cp) {
                 return Some(first_cp);
             }
+        }
+        if let Some(oyun_cp) = extract_oyun_hudum_base_cp(name) {
+            return Some(oyun_cp);
         }
     }
     if let Some(cps) = gid_to_cps.get(&gid) {
@@ -1748,6 +1905,10 @@ fn parse_known_glyph_name(
         _ => {}
     }
 
+    if is_nirugu_control_glyph_name(name) {
+        return Some(ExactTarget::Control(WrittenUnit::Nirugu));
+    }
+
     let parts: Vec<&str> = name.split('.').collect();
     if parts.len() >= 3 && (parts[0].starts_with("uni18") || parts[0].starts_with("u18")) {
         let first_hex = parts[0]
@@ -1844,9 +2005,29 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{1832}\u{1821}\u{1822}",         // tei
             "\u{1829}",                         // ng isol
             "\u{1829}\u{1820}",                 // nga
+            "\u{1820}\u{1829}\u{1828}\u{1820}", // angna (NG + N cluster)
+            "\u{1820}\u{1829}\u{182C}\u{1820}", // angqa (NG + Q cluster)
+            "\u{1820}\u{1829}\u{182C}\u{180E}\u{1820}", // angq-a (NG + Q + MVS + a)
             "\u{1820}\u{1829}\u{182D}\u{180E}\u{1820}", // angg-a
             "\u{1821}\u{1829}\u{182D}\u{180E}\u{1821}", // engg-e
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}", // monggol
+            "\u{1820}\u{1829}\u{182E}\u{1820}", // angma (NG + M cluster)
+            "\u{1820}\u{1829}\u{182F}\u{1820}", // angla (NG + L cluster)
+            "\u{1820}\u{1829}\u{1832}\u{1820}", // angta (NG + T cluster)
+            "\u{1820}\u{1829}\u{1833}\u{1820}", // angda (NG + D cluster)
+            "\u{1820}\u{1829}\u{1836}\u{1820}", // angya (NG + Y cluster)
+            "\u{1820}\u{1829}\u{1837}\u{1820}", // angra (NG + R cluster)
+            "\u{1820}\u{1829}\u{1838}\u{1820}", // angwa (NG + W cluster)
+            "\u{1820}\u{182E}\u{182F}\u{1820}", // amla (M + L cluster)
+            "\u{1820}\u{182E}\u{182E}\u{1820}", // amma (M + M cluster)
+            "\u{1820}\u{182F}\u{182F}\u{1820}", // alla (L + L cluster)
+            "\u{1821}\u{182D}\u{1832}\u{1821}", // egte (fem G + T cluster)
+            "\u{1821}\u{182D}\u{1833}\u{1821}", // egde (fem G + D cluster)
+            "\u{1821}\u{182D}\u{1836}\u{1821}", // egye (fem G + Y cluster)
+            "\u{1821}\u{182D}\u{1837}\u{1821}", // egre (fem G + R cluster)
+            "\u{1821}\u{182D}\u{1838}\u{1821}", // egwe (fem G + W cluster)
+            "\u{1820}\u{1830}\u{182D}\u{180E}\u{1820}", // asg-a (post-consonantal G + MVS + a)
+            "\u{1835}\u{180E}\u{1820}",         // j-a (initial J + MVS + a)
             "\u{1830}\u{1822}\u{1828}\u{180E}\u{1820}", // sin-a (N.fina.mvs + mvs + Aa.isol)
             "\u{182A}\u{1820}\u{1822}\u{1828}\u{180E}\u{1820}", // bain-a
             "\u{182E}\u{1823}\u{1829}\u{182D}\u{1823}\u{182F}\u{202F}\u{1822}", // monggol-i
@@ -1906,6 +2087,7 @@ fn build_canonical_probe_words() -> Vec<String> {
         "\u{1826}",
         "\u{1826}\u{180B}",
         "\u{1826}\u{1822}",
+        "\u{1826}\u{1826}",
         "\u{1827}",
         "\u{182E}",
         "\u{182F}",
@@ -1916,8 +2098,10 @@ fn build_canonical_probe_words() -> Vec<String> {
         for v in followers {
             probes.push(format!("{b}{v}")); // isol / 孤立
             probes.push(format!("{b}{v}\u{182F}")); // init / 词首
-            probes.push(format!("\u{1830}{b}{v}\u{182F}")); // medi / 词中
-            probes.push(format!("\u{1830}\u{1820}{b}{v}")); // fina / 词尾
+            probes.push(format!("\u{1830}{b}{v}\u{182F}")); // medi post-consonantal / 辅音后词中
+            probes.push(format!("\u{1830}\u{1821}{b}{v}\u{182F}")); // medi fem post-vocalic / 阴性元音后词中
+            probes.push(format!("\u{1830}\u{1820}{b}{v}")); // fina masc / 阳性词尾
+            probes.push(format!("\u{1830}\u{1821}{b}{v}")); // fina fem / 阴性词尾
         }
     }
 
@@ -5132,18 +5316,139 @@ mod tests {
             "U180A_FINA",
             "U180A_FINA_EX",
             "nirugu",
+            "NIRUGU",
+            "nirugu0",
+            "nirugu1",
+            "nirugu2",
+            "nirugu3",
+            "nirugu4",
+            "NIRUGU.isol",
+            "NIRUGU_1.init",
+            "NIRUGU_1.medi",
+            "NIRUGU_1.fina",
+            "uni180A.nirugu_00",
+            "uni180A.E80A_nirugu",
         ] {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, gname, &vocab, &hud_inv),
                 Some(ExactTarget::Control(WrittenUnit::Nirugu)),
                 "{gname} must resolve to ExactTarget::Control(Nirugu)"
             );
+            assert!(
+                is_pure_hudum_glyph_name(gname),
+                "{gname} must be recognized as a pure Hudum glyph name"
+            );
         }
-        for silent_gname in ["zwnj", "zwnj.ignored", "ZWNJ", "zwj", "nirugu.extend"] {
+        for silent_gname in [
+            "zwnj",
+            "zwnj.ignored",
+            "ZWNJ",
+            "zwj",
+            "nirugu.extend",
+            "nirugu.ignored",
+        ] {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, silent_gname, &vocab, &hud_inv),
                 Some(ExactTarget::NonUnit(RuleKind::Silent)),
                 "{silent_gname} must resolve to Silent in mongol-norm 0.5.0"
+            );
+        }
+    }
+
+    #[test]
+    fn oyun_hudum_glyph_naming_and_base_cp_extraction() {
+        // Positional Oyun GB2010 & GB2023 pure Hudum letter glyphs.
+        let cases = [
+            ("a0.isol", 0x1820),
+            ("a2.fina", 0x1820),
+            ("a_1.isol", 0x1820),
+            ("oe2.medi", 0x1825),
+            ("ue3.isol", 0x1826),
+            ("ee0.fina", 0x1827),
+            ("na3.medi", 0x1828),
+            ("ng0.medi", 0x1829),
+            ("ba1.fina", 0x182A),
+            ("ha3.isol", 0x182C),
+            ("ga3.medi", 0x182D),
+            ("ga_de_3.medi", 0x182D),
+            ("sha2.medi", 0x1831),
+            ("cha0.init", 0x1834),
+            ("ja1.init", 0x1835),
+            ("kha0.fina", 0x183B),
+            ("tsa0.isol", 0x183C),
+            ("haa0.medi", 0x183E),
+            ("zra0.fina", 0x183F),
+            ("lha0.init", 0x1840),
+            ("lh_1.isol", 0x1840),
+            ("zhi0.medi", 0x1841),
+            ("chi0.fina", 0x1842),
+            // Oyun `ht_*` bowed & consonant-cluster Hudum ligatures (including unreferenced orphans).
+            ("ht_ba0", 0x182A),
+            ("ht_boe7", 0x182A),
+            ("ht_bue1", 0x182A),
+            ("ht_poe4", 0x182B),
+            ("ht_hhe0", 0x182C),
+            ("ht_hhoe7", 0x182C),
+            ("ht_gge0", 0x182D),
+            ("ht_ggoe7", 0x182D),
+            ("ht_gt", 0x182D),
+            ("ht_ggw", 0x182D),
+            ("ht_foe3", 0x1839),
+            ("ht_koe1", 0x183A),
+            ("ht_khoe4", 0x183B),
+            ("ht_khl", 0x183B),
+            ("ht_ml", 0x182E),
+            ("ht_mm", 0x182E),
+            ("ht_ll", 0x182F),
+            ("ht_ngg", 0x1829),
+            ("ht_ngha", 0x1829),
+            ("ht_ngga", 0x1829),
+        ];
+        for (gname, expected_cp) in cases {
+            assert_eq!(
+                extract_oyun_hudum_base_cp(gname),
+                Some(expected_cp),
+                "{gname} should extract base codepoint U+{expected_cp:04X}"
+            );
+            assert!(
+                is_pure_hudum_glyph_name(gname),
+                "{gname} should be classified as a pure Hudum glyph name"
+            );
+        }
+
+        // Must strictly reject Extended Mongolian (Todo/Manchu/AliGali/LVS), Mongolian punctuation/digits,
+        // synthetic glyph numbers, and Latin/symbol glyph names.
+        for non_hudum in [
+            "a",
+            "e",
+            "birga",
+            "birga0",
+            "birga4",
+            "mnum0",
+            "mnum9",
+            "one.nalt",
+            "uniFF01.vert",
+            "circled_18",
+            "bracket_18",
+            "g514",
+            "a_lvs_1.fina",
+            "lvs_1.fina",
+            "ee_T_1.isol",
+            "i_T_1.medi",
+            "T.ba_1.isol",
+            "M.cha_1.isol",
+            "Ali.a_1.isol",
+            "ht_unknown9",
+            "_ht_ba0",
+        ] {
+            assert_eq!(
+                extract_oyun_hudum_base_cp(non_hudum),
+                None,
+                "{non_hudum} must not extract a Hudum base codepoint"
+            );
+            assert!(
+                !is_pure_hudum_glyph_name(non_hudum),
+                "{non_hudum} must not be classified as a pure Hudum glyph name"
             );
         }
     }
