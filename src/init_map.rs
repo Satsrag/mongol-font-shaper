@@ -739,9 +739,38 @@ fn is_pure_hudum_glyph_name(name: &str) -> bool {
             .all(|&cp| (0x180A..=0x180F).contains(&cp) || (0x1820..=0x1842).contains(&cp));
     }
     [
-        "FVS1", "FVS2", "FVS3", "FVS4", "UFVS1", "UFVS2", "UFVS3", "UFVS4", "DFVS1", "DFVS2",
-        "DFVS3", "DFVS4", "MVS", "UMVS", "DMVS", "MSC", "MMSC", "DMSC", "NNBSP", "NIRUGU", "ZWJ",
-        "ZWNJ", "DZWJ", "DZWNJ", "U200C", "U200D", "U202F",
+        "FVS1",
+        "FVS2",
+        "FVS3",
+        "FVS4",
+        "UFVS1",
+        "UFVS2",
+        "UFVS3",
+        "UFVS4",
+        "DFVS1",
+        "DFVS2",
+        "DFVS3",
+        "DFVS4",
+        "MVS",
+        "UMVS",
+        "DMVS",
+        "MSC",
+        "MMSC",
+        "DMSC",
+        "NNBSP",
+        "NIRUGU",
+        "ZWJ",
+        "ZWNJ",
+        "DZWJ",
+        "DZWNJ",
+        "ZERO_WIDTH_JOINER",
+        "ZERO_WIDTH_NON_JOINER",
+        "U200C",
+        "U200D",
+        "U202F",
+        "UNI200C",
+        "UNI200D",
+        "UNI202F",
     ]
     .iter()
     .any(|tok| {
@@ -1166,6 +1195,9 @@ fn generate_unicode_rules(
 
         let conflicting_votes = item.is_inferred && !item.slot_conflict_notes.is_empty();
         let fvs_only = item.is_inferred && !inf.probes.is_empty() && !inf.reached_by_fvs_free_probe;
+        let multi_vowel_ligature = item.is_inferred
+            && matches!(item.payload, ResolvedPayload::Units(_))
+            && is_multi_vowel_ligature_gid(gid, gid_to_name, &inf.probes);
 
         let mut collision_siblings: Vec<u16> = Vec::new();
         let mut collided_slots: Vec<String> = Vec::new();
@@ -1196,8 +1228,11 @@ fn generate_unicode_rules(
         } else {
             None
         };
-        let needs_review =
-            conflicting_votes || fvs_only || has_collision || noto_1x_div_reason.is_some();
+        let needs_review = conflicting_votes
+            || fvs_only
+            || multi_vowel_ligature
+            || has_collision
+            || noto_1x_div_reason.is_some();
 
         let glyph_names = gid_to_name
             .get(&gid)
@@ -1242,6 +1277,12 @@ fn generate_unicode_rules(
         }
         if fvs_only {
             reasons.push("only reached via explicit FVS probe / 仅由显式 FVS 探针触发".to_owned());
+        }
+        if multi_vowel_ligature {
+            reasons.push(
+                "multi-vowel word ligature — verify tooth/harmony form / 多元音合字（如 ᠤᠤ/ᠦᠦ/ᠪᠦᠦ），请核对齿数与字形单元"
+                    .to_owned(),
+            );
         }
         if has_collision {
             let sib_desc = collision_siblings
@@ -1470,6 +1511,34 @@ fn generate_codepoint_rules(
         });
     }
     Ok(rules)
+}
+
+fn is_multi_vowel_ligature_gid(
+    gid: u16,
+    gid_to_name: &HashMap<u16, String>,
+    probes: &[ShapingProbe],
+) -> bool {
+    if let Some(name) = gid_to_name.get(&gid) {
+        let vowel_count = extract_18xx_codepoints_from_name(name)
+            .into_iter()
+            .filter(|&cp| (0x1820..=0x1827).contains(&cp))
+            .count();
+        if vowel_count >= 2 {
+            return true;
+        }
+    }
+    probes.iter().any(|p| {
+        let (Some(cs), Some(ce)) = (p.cluster, p.end_cluster) else {
+            return false;
+        };
+        p.text
+            .chars()
+            .skip(cs)
+            .take(ce.saturating_sub(cs))
+            .filter(|&ch| (0x1820..=0x1827).contains(&(ch as u32)))
+            .count()
+            >= 2
+    })
 }
 
 fn has_fvs_char(s: &str) -> bool {
@@ -1917,22 +1986,40 @@ fn parse_known_glyph_name(
 
     match name {
         "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "NNBSP"
-        | "MVS" | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
+        | "MVS" | "UMVS" | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
         "nirugu" | "NIRUGU" | "uni180A.nirugu" | "u180A" | "uni180A" | "U180A" | "U180A_ISOL"
         | "U180A_INIT" | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
             return Some(ExactTarget::Control(WrittenUnit::Nirugu))
         }
-        "nirugu.extend" | "zwnj" | "zwnj.ignored" | "ZWNJ" | "zwj" | "zwj.ignored"
-        | "nirugu.ignored" | "lvs.ignored" | "ZWJ" | "zerowidth" | "masculine" | "feminine"
-        | ".null" | "null" | "NUL" | "NULL" | "nonmarkingreturn" | "fvs1.effective"
-        | "fvs2.effective" | "fvs3.effective" | "fvs4.effective" => {
-            return Some(ExactTarget::NonUnit(RuleKind::Silent))
-        }
+        "nirugu.extend"
+        | "zwnj"
+        | "zwnj.ignored"
+        | "ZWNJ"
+        | "zwj"
+        | "zwj.ignored"
+        | "zero_width_joiner"
+        | "zero_width_non_joiner"
+        | "nirugu.ignored"
+        | "lvs.ignored"
+        | "ZWJ"
+        | "zerowidth"
+        | "masculine"
+        | "feminine"
+        | ".null"
+        | "null"
+        | "NUL"
+        | "NULL"
+        | "nonmarkingreturn"
+        | "fvs1.effective"
+        | "fvs2.effective"
+        | "fvs3.effective"
+        | "fvs4.effective" => return Some(ExactTarget::NonUnit(RuleKind::Silent)),
         "u1800.V1" | "u1800.V2" | "u1800.V3" | "u1800.V4" | "uni1800.V1" | "uni1800.V2"
         | "uni1800.V3" | "uni1800.V4" => return Some(ExactTarget::NonUnit(RuleKind::Passthrough)),
-        "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "DZWJ" | "DZWNJ"
-        | "DMVS" | "DMSC" | "fvs1.ignored" | "fvs2.ignored" | "fvs3.ignored" | "fvs4.ignored"
-        | "fvs1" | "fvs2" | "fvs3" | "fvs4" | "FVS1" | "FVS2" | "FVS3" | "FVS4" => {
+        "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "UFVS1" | "UFVS2"
+        | "UFVS3" | "UFVS4" | "DZWJ" | "DZWNJ" | "DMVS" | "DMSC" | "fvs1.ignored"
+        | "fvs2.ignored" | "fvs3.ignored" | "fvs4.ignored" | "fvs1" | "fvs2" | "fvs3" | "fvs4"
+        | "FVS1" | "FVS2" | "FVS3" | "FVS4" => {
             let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
                 RuleKind::VisibleFvs
             } else {
@@ -1951,6 +2038,47 @@ fn parse_known_glyph_name(
 
     if is_nirugu_control_glyph_name(name) {
         return Some(ExactTarget::Control(WrittenUnit::Nirugu));
+    }
+
+    // Recognize vendor/Delehi/Menk positional & contextual control/format glyph naming conventions:
+    // - FVS1..FVS3 (`U+180B..=U+180D`): `uni180B.fvs1_00`, `uni180B.E80B_fvs1.init`, `U180B*`, etc. (ink -> `VisibleFvs`, zero-ink -> `Silent`);
+    // - MVS (`U+180E`) & NNBSP (`U+202F`): `uni180E.mvs*`, `uni180E.E80E_mvs`, `uni202F.msc`, `uni202F.nobreak`, `U202F*`;
+    // - Zero-ink ZWNJ (`U+200C`) & ZWJ (`U+200D`): `uni200C*`, `uni200D*`, `U200C*`, `U200D*` (`Silent` per `mongol-norm 0.5.0`).
+    let upper = name.to_ascii_uppercase();
+    let name_cps = extract_18xx_codepoints_from_name(name);
+    if matches!(name_cps.as_slice(), [0x180B] | [0x180C] | [0x180D]) {
+        let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
+            RuleKind::VisibleFvs
+        } else {
+            RuleKind::Silent
+        };
+        return Some(ExactTarget::NonUnit(kind));
+    }
+    if name_cps.as_slice() == [0x180E]
+        || upper == "UNI202F"
+        || upper == "U202F"
+        || upper.starts_with("UNI202F.")
+        || upper.starts_with("UNI202F_")
+        || upper.starts_with("U202F.")
+        || upper.starts_with("U202F_")
+    {
+        return Some(ExactTarget::Control(WrittenUnit::Mvs));
+    }
+    if (upper == "UNI200C"
+        || upper == "UNI200D"
+        || upper == "U200C"
+        || upper == "U200D"
+        || upper.starts_with("UNI200C.")
+        || upper.starts_with("UNI200C_")
+        || upper.starts_with("U200C.")
+        || upper.starts_with("U200C_")
+        || upper.starts_with("UNI200D.")
+        || upper.starts_with("UNI200D_")
+        || upper.starts_with("U200D.")
+        || upper.starts_with("U200D_"))
+        && !glyph_has_ink(font, GlyphId::new(u32::from(gid)))
+    {
+        return Some(ExactTarget::NonUnit(RuleKind::Silent));
     }
 
     let parts: Vec<&str> = name.split('.').collect();
@@ -2689,6 +2817,10 @@ fn build_canonical_probe_words() -> Vec<String> {
         probes.push(format!("\u{1830}\u{1821}{ch}\u{1828}")); // se + X + n (medi fem pre-consonantal / 阴性辅音前词中)
         probes.push(format!("\u{1830}\u{1820}{ch}")); // sa + X (fina masc / 阳性词尾)
         probes.push(format!("\u{1830}\u{1821}{ch}")); // se + X (fina fem / 阴性词尾)
+        if (0x1820..=0x1827).contains(&(ch as u32)) {
+            probes.push(format!("\u{1830}{ch}\u{182F}")); // s + V + l (1st-syllable medi vowel, e.g. soel / suel)
+            probes.push(format!("\u{1830}{ch}")); // s + V (1st-syllable fina vowel, e.g. soe / sue)
+        }
     }
 
     // 2. FVS-free natural contextual words (diphthongs, velar clusters, all consonant MVS chachlag
@@ -2758,12 +2890,20 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{1833}\u{1826}",                         // ger-due
             "\u{182D}\u{1820}\u{1836}\u{1820}\u{1837}\u{202F}\u{1820}\u{1834}\u{1820}", // gayar-aca
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{1821}\u{1834}\u{1821}",                 // ger-ece
-            "\u{182D}\u{1820}\u{1837}\u{202F}\u{182A}\u{1820}\u{1837}",                 // gar-bar
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{182A}\u{1821}\u{1837}",                 // ger-ber
-            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1822}\u{1836}\u{1820}\u{1837}",         // gar-iyar
-            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}",         // ger-iyer
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1820}", // gar-a (NNBSP dative-locative -a)
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1821}", // ger-e (NNBSP dative-locative -e)
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{182A}\u{1820}\u{1837}", // gar-bar
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{182A}\u{1821}\u{1837}", // ger-ber
+            "\u{182D}\u{1820}\u{1837}\u{202F}\u{1822}\u{1836}\u{1820}\u{1837}", // gar-iyar
+            "\u{182D}\u{1821}\u{1837}\u{202F}\u{1822}\u{1836}\u{1821}\u{1837}", // ger-iyer
             "\u{182D}\u{1820}\u{1837}\u{202F}\u{182F}\u{1824}\u{182D}\u{180E}\u{1820}", // gar-lug-a
             "\u{182D}\u{1821}\u{1837}\u{202F}\u{182F}\u{1826}\u{182D}\u{180E}\u{1821}", // ger-lueg-e
+            "\u{1821}\u{1828}\u{1821}",                                                 // ene
+            "\u{1821}\u{1828}\u{1833}\u{1821}", // ende (e + pre-consonantal n + de)
+            "\u{1831}\u{1822}\u{182F}",         // shil (sh + i + l)
+            "\u{1824}\u{1824}",                 // uu (question particle)
+            "\u{1826}\u{1826}",                 // ueue (question particle)
+            "\u{182A}\u{1826}\u{1826}",         // bueue (prohibitive particle)
             "\u{180A}",                         // nirugu isol
             "\u{180A}\u{1820}",                 // nirugu init
             "\u{1830}\u{180A}\u{1820}",         // nirugu medi
@@ -2778,12 +2918,37 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{1820}\u{182E}\u{182F}\u{1820}", // amla (ML consonant ligature)
             "\u{1820}\u{182F}\u{182F}\u{1820}", // alla (LL consonant ligature)
             "\u{1821}\u{182D}\u{182F}\u{1821}", // egle (GL consonant ligature)
+            "\u{182A}\u{200D}",                 // trailing zwj
+            "\u{200D}\u{1824}\u{1828}",         // leading zwj
         ]
         .into_iter()
         .map(str::to_owned),
     );
 
-    // 3. Bowed consonants (`B`, `P`, `H`, `G`, `F`, `K2`, `K`, plus FVS variants) + vowels & `M`/`L` (`BM`, `BL`, `BOI`).
+    // 2b. Natural FVS-free consonant-cluster contexts (`NG`, bowed `B/P/H/G/F/K2/K`, and `M/L`
+    //     followed by Hudum consonants) for fonts with consonant-cluster `rlig` ligatures (e.g. Delehi).
+    let cluster_leads = [
+        '\u{1829}', '\u{182A}', '\u{182B}', '\u{182C}', '\u{182D}', '\u{182E}', '\u{182F}',
+        '\u{1839}', '\u{183A}', '\u{183B}',
+    ];
+    for c1 in cluster_leads {
+        for cp2 in 0x1828u32..=0x1842u32 {
+            let Some(c2) = char::from_u32(cp2) else {
+                continue;
+            };
+            if c1 != '\u{1829}' {
+                probes.push(format!("{c1}{c2}\u{1820}")); // initial masc cluster (e.g. bra)
+                probes.push(format!("{c1}{c2}\u{1821}")); // initial fem cluster (e.g. gse, gre)
+            }
+            probes.push(format!("\u{1820}{c1}{c2}\u{1820}")); // medial masc cluster (e.g. abda, abga, angsa)
+            probes.push(format!("\u{1821}{c1}{c2}\u{1821}")); // medial fem cluster (e.g. egde, egci, emle)
+            if matches!(c2, '\u{182C}' | '\u{182D}') {
+                probes.push(format!("\u{1820}{c1}{c2}\u{180E}\u{1820}")); // pre-MVS cluster (e.g. angq-a, abg-a)
+            }
+        }
+    }
+
+    // 3. Bowed consonants (`B`, `P`, `H`, `G`, `F`, `K2`, `K`, plus FVS variants) + vowels & `M`/`L`/`NG`/`LH`.
     // 3. 弯头辅音（B/P/H/G/F/K2/K 及其 FVS 变体）与元音及 M/L/NG/LH 的合字探针。
     let bowed = [
         "\u{182A}",
@@ -2825,7 +2990,8 @@ fn build_canonical_probe_words() -> Vec<String> {
             probes.push(format!("{b}{v}")); // isol / 孤立
             probes.push(format!("{b}{v}\u{182F}")); // init / 词首
             probes.push(format!("\u{1830}{b}{v}\u{182F}")); // medi post-consonantal / 辅音后词中
-            probes.push(format!("\u{1830}\u{1821}{b}{v}\u{182F}")); // medi fem post-vocalic / 阴性元音后词中
+            probes.push(format!("\u{1830}\u{1820}{b}{v}\u{182F}")); // medi masc 2nd syllable / 阳性非首音节词中
+            probes.push(format!("\u{1830}\u{1821}{b}{v}\u{182F}")); // medi fem post-vocalic / 阴性非首音节词中
             probes.push(format!("\u{1830}\u{1820}{b}{v}")); // fina masc / 阳性词尾
             probes.push(format!("\u{1830}\u{1821}{b}{v}")); // fina fem / 阴性词尾
         }
@@ -6062,8 +6228,15 @@ mod tests {
             "NIRUGU_1.init",
             "NIRUGU_1.medi",
             "NIRUGU_1.fina",
+            "uni180A.nirugu",
             "uni180A.nirugu_00",
+            "uni180A.nirugu_10",
+            "uni180A.nirugu_20",
+            "uni180A.nirugu_30",
+            "uni180A.nirugu_31",
+            "u180A.nirugu_20",
             "uni180A.E80A_nirugu",
+            "uni180A.EA2B_nirugu2",
         ] {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, gname, &vocab, &hud_inv),
@@ -6075,11 +6248,31 @@ mod tests {
                 "{gname} must be recognized as a pure Hudum glyph name"
             );
         }
+        for mvs_gname in [
+            "mvs",
+            "MVS",
+            "UMVS",
+            "MSC",
+            "uni180E.mvs",
+            "uni180E.mvs_00",
+            "uni180E.E80E_mvs",
+            "uni202F.msc",
+            "uni202F.nobreak",
+            "U202F",
+        ] {
+            assert_eq!(
+                parse_known_glyph_name(&font, 1, mvs_gname, &vocab, &hud_inv),
+                Some(ExactTarget::Control(WrittenUnit::Mvs)),
+                "{mvs_gname} must resolve to ExactTarget::Control(Mvs)"
+            );
+        }
         for silent_gname in [
             "zwnj",
             "zwnj.ignored",
             "ZWNJ",
             "zwj",
+            "zero_width_joiner",
+            "zero_width_non_joiner",
             "nirugu.extend",
             "nirugu.ignored",
         ] {
@@ -6274,5 +6467,28 @@ mod tests {
         assert!(noto_1x_utn57_divergence_note("u182C.iniV1", &dummy_probe).is_some());
         assert!(noto_1x_utn57_divergence_note("u182D_1822.fin", &dummy_probe).is_some());
         assert!(noto_1x_utn57_divergence_note("u183A_1825.V1", &[]).is_some());
+    }
+
+    #[test]
+    fn delehi_hudum_glyph_name_and_multicodepoint_extraction() {
+        assert_eq!(
+            extract_18xx_codepoints_from_name("uni1829182D.ngg_20"),
+            vec![0x1829, 0x182D]
+        );
+        assert_eq!(
+            extract_18xx_codepoints_from_name("uni182A18261826.bueue_00"),
+            vec![0x182A, 0x1826, 0x1826]
+        );
+        assert!(is_pure_hudum_glyph_name("uni180A.nirugu_31"));
+        assert!(is_pure_hudum_glyph_name("uni180B.fvs1_00"));
+        assert!(is_pure_hudum_glyph_name("uni180E.mvs_00"));
+        assert!(is_pure_hudum_glyph_name("uni202F.msc"));
+        assert!(is_pure_hudum_glyph_name("uni202F.nobreak"));
+        assert!(is_pure_hudum_glyph_name("zero_width_joiner"));
+        assert!(is_pure_hudum_glyph_name("zero_width_non_joiner"));
+        assert!(is_pure_hudum_glyph_name("uni182A18261826.bueue_00"));
+        assert!(!is_pure_hudum_glyph_name("uni1800.birga_00"));
+        assert!(!is_pure_hudum_glyph_name("uni1810.zero_00"));
+        assert!(!is_pure_hudum_glyph_name("uni3001.vert"));
     }
 }
