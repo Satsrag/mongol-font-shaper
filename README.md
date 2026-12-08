@@ -39,6 +39,15 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 3. **`probes` (`ShapingProbe`)** — Shapes canonical miniature Mongolian contexts at load time and matches `(cluster, end_cluster)` spans, binding **100% of contextual glyphs even on nameless `post v3.0` `.otf` / `.ttf` fonts** (such as Noto OTF, `DraftNew-Regular.otf`, and Microsoft `Mongolian Baiti`).
 4. **`gid` + `overrides`** — Optional fallback GID or per-font PostScript-name override for rare single-font quirks.
 
+### Built-in Family Profiles
+
+| Profile ID | File | Encoding | Rules | Status / Compatible Fonts |
+| :--- | :--- | :--- | :---: | :--- |
+| `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | Built-in (`FontProfile::builtin_utn57()`) — Noto Sans Mongolian (`.ttf` / nameless `.otf`), UTN #57 reference & `mongfontbuilder` fonts |
+| `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | Built-in, owner-reviewed (`FontProfile::builtin_menk_gb2010()`) — Menksoft GB/T 25914-2010 family (verified against `Menk Qagan Tig` v1.02 & `MQG8103` v1.03) |
+
+All built-in profiles can also be loaded dynamically via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>`.
+
 ### 4-Slot Positional Model (`forms`) & Structural Controls
 
 Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots — `isol`, `init`, `medi`, and `fina` — rather than a single unit list with a legacy `Join` / `joining` flag. At shaping time, `FontShaper` splits runs on `Mvs` / `U+200C` (`ZWNJ`), joins across `Nirugu` / `U+200D` (`ZWJ`), and picks the exact `(connects_left, connects_right)` slot for every glyph.
@@ -112,6 +121,13 @@ mongol-font-shaper shape \
   --format units \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
+# Built-in Menksoft GB/T 25914-2010 profile with any local Menk 2010 font
+mongol-font-shaper shape \
+  --font "/path/to/MQG8103.ttf" \
+  --profile menk-gb2010 \
+  --format text \
+  "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
+
 # Shape with any external vendor font (on-the-fly '--profile auto' or saved '*.profile.json')
 mongol-font-shaper shape \
   --font "/path/to/OyunQaganTig.ttf" \
@@ -126,7 +142,7 @@ mongol-font-shaper shape \
 # Single sentence / word encoding discrimination
 mongol-font-shaper detect \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
-  --pool "menk2010=/path/to/MQG8F02.ttf:auto" \
+  --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
   "ᠭᠡᠷ ᠲᠦ᠍"
 
@@ -135,7 +151,7 @@ mongol-font-shaper detect \
   --corpus \
   --pool "utn57=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
-  --pool "menk2010=/path/to/MQG8F02.ttf:auto" \
+  --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
   --input "/path/to/dictionary_entries.txt"
 ```
@@ -179,7 +195,7 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 use mongol_font_shaper::{DetectionStatus, FontPool, FontProfile, FontShaper};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
-    // 1. Load built-in UTN #57 profile + any .ttf / .otf / .ttc font
+    // 1. Load a built-in profile (`builtin_utn57()`, `builtin_menk_gb2010()`, or `builtin_by_id(...)`)
     let profile = FontProfile::builtin_utn57();
     let shaper = FontShaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
 

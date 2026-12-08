@@ -45,13 +45,13 @@ mongol-font-shaper shape — Shape & normalize text with a font and FontProfile
 mongol-font-shaper shape — 使用外部字体与家族配置执行塑形及 UTN #57 规范化
 
 USAGE / 用法:
-  mongol-font-shaper shape --font <FONT_FILE> [--profile <utn57|auto|PROFILE.json>] [OPTIONS] [TEXT]
+  mongol-font-shaper shape --font <FONT_FILE> [--profile <utn57|menk-gb2010|auto|PROFILE.json>] [OPTIONS] [TEXT]
 
 OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file / 字体文件路径
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
-  -p, --profile <SPEC>     'utn57' (built-in), 'auto' (on-the-fly draft), or path to *.profile.json (default: utn57)
-                           内置 'utn57'、实时自动推断 'auto' 或 *.profile.json 路径（默认 utn57）
+  -p, --profile <SPEC>     Built-in ('utn57', 'menk-gb2010'), 'auto' (on-the-fly draft), or *.profile.json path (default: utn57)
+                           内置配置（'utn57'、'menk-gb2010'）、实时推断 'auto' 或 *.profile.json 路径（默认 utn57）
       --format <FMT>       Output format: text | units | positioned | glyphs | json (default: text)
                            输出格式：text（标准文本）| units（字形单元）| positioned（带位置单元）| glyphs | json
   -i, --input <FILE>       Read input text from file (otherwise [TEXT] arg or stdin) / 输入文件路径
@@ -68,7 +68,7 @@ USAGE / 用法:
 
 OPTIONS / 选项:
       --pool <SPEC>            Register a candidate font: LABEL=FONT_PATH or LABEL=FONT_PATH:PROFILE_SPEC
-                               向字体池注册候选字体：格式为 标签=字体路径 或 标签=字体路径:配置路径(或 utn57/auto)
+                               向字体池注册候选字体：格式为 标签=字体路径 或 标签=字体路径:配置路径(或 utn57/menk-gb2010/auto)
       --corpus                 Evaluate line-by-line across an entire file/dictionary (corpus voting mode)
                                启用整本词典/多行语料批量投票模式（逐行累计错码率锁定唯一胜出字体）
       --include-latin-mapped   Include 1990s ASCII-mapped fonts (Danzan/HuaGuang) in auto-detection
@@ -155,8 +155,11 @@ pub fn run_with_io(
 }
 
 fn load_profile_spec(spec: &str, font_bytes: &[u8], face_index: u32) -> Result<FontProfile, Error> {
+    let builtin_id = spec.strip_prefix("builtin:").unwrap_or(spec);
+    if let Some(profile) = FontProfile::builtin_by_id(builtin_id) {
+        return Ok(profile);
+    }
     match spec {
-        "utn57" | "builtin:utn57" => Ok(FontProfile::builtin_utn57()),
         "auto" => generate_draft_profile(font_bytes, face_index, None),
         path => FontProfile::from_path(path),
     }
@@ -508,6 +511,8 @@ fn parse_font_and_profile_pair(rest: &str) -> (&str, &str) {
     let default_prof =
         if lower.contains("noto") || lower.contains("utn57") || lower.contains("draftnew") {
             "utn57"
+        } else if lower.contains("menk-gb2010") || lower.contains("mqg8103") {
+            "menk-gb2010"
         } else {
             "auto"
         };

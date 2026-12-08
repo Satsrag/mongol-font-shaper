@@ -56,6 +56,22 @@ pub use profile::{
 pub use shaper::{utn57_shaper, FontShaper, ShapedGlyphRecord, ShapedOutput};
 
 impl FontProfile {
+    /// List all built-in family profile identifiers bundled with this crate.
+    /// 列出本库内置的全部家族配置标识符。
+    pub const fn builtin_ids() -> &'static [&'static str] {
+        &["utn57", "menk-gb2010"]
+    }
+
+    /// Look up a built-in family profile by its identifier (`"utn57"`, `"menk-gb2010"`).
+    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"menk-gb2010"`）。
+    pub fn builtin_by_id(id: &str) -> Option<Self> {
+        match id {
+            "utn57" => Some(Self::builtin_utn57()),
+            "menk-gb2010" => Some(Self::builtin_menk_gb2010()),
+            _ => None,
+        }
+    }
+
     /// Load the built-in UTN #57 family profile (`profiles/utn57.profile.json`), compatible with
     /// Noto Sans Mongolian (`.ttf` and nameless `post v3.0` `.otf`), UTN #57 reference fonts, and `mongfontbuilder` fonts.
     ///
@@ -64,5 +80,15 @@ impl FontProfile {
     pub fn builtin_utn57() -> Self {
         Self::from_json_str(include_str!("../profiles/utn57.profile.json"))
             .expect("built-in profiles/utn57.profile.json must be valid JSON")
+    }
+
+    /// Load the built-in Menksoft GB/T 25914-2010 family profile (`profiles/menk-gb2010.profile.json`),
+    /// owner-reviewed against `Menk Qagan Tig` v1.02 and `MQG8103` v1.03 for the Menksoft 2010 font family.
+    ///
+    /// 加载内置的蒙科立 GB/T 25914-2010 家族配置（`profiles/menk-gb2010.profile.json`），
+    /// 基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 人工逐条核验，适用于蒙科立 2010 旧国标系列字体。
+    pub fn builtin_menk_gb2010() -> Self {
+        Self::from_json_str(include_str!("../profiles/menk-gb2010.profile.json"))
+            .expect("built-in profiles/menk-gb2010.profile.json must be valid JSON")
     }
 }

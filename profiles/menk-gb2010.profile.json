@@ -1,0 +1,8253 @@
+{
+  "schema": "mongol-font-shaper-profile-v1",
+  "id": "menk-gb2010",
+  "description": "Menksoft GB/T 25914-2010 family profile (owner-reviewed against Menk Qagan Tig v1.02 & MQG8103 v1.03, Unicode, 334 rules) / 蒙科立 GB/T 25914-2010 家族字形映射配置（基于 Menk Qagan Tig v1.02 与 MQG8103 v1.03 人工逐条核验，Unicode，共 334 条规则）",
+  "encoding_class": "unicode",
+  "language": "mn",
+  "rules": [
+    {
+      "kind": "silent",
+      "glyph_names": [
+        ".null"
+      ]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": [
+        "nonmarkingreturn"
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": [
+        "U180A"
+      ],
+      "probes": [
+        {
+          "text": "᠊",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": [
+        "U180A_ISOL"
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": [
+        "U180A_INIT"
+      ],
+      "probes": [
+        {
+          "text": "᠊ᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": [
+        "U180A_FINA_EX"
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": [
+        "U180A_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰ᠊ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Nirugu",
+      "glyph_names": [
+        "U180A_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰ᠊",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "visible_fvs",
+      "glyph_names": [
+        "UFVS1"
+      ],
+      "probes": [
+        {
+          "text": "ᠪ᠋",
+          "glyph_index": 1,
+          "cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "visible_fvs",
+      "glyph_names": [
+        "UFVS2"
+      ],
+      "probes": [
+        {
+          "text": "ᠪ᠌",
+          "glyph_index": 1,
+          "cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "visible_fvs",
+      "glyph_names": [
+        "UFVS3"
+      ],
+      "probes": [
+        {
+          "text": "ᠪ᠍",
+          "glyph_index": 1,
+          "cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Mvs",
+      "glyph_names": [
+        "UMVS"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠨ᠎ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠡᠨ᠎ᠡ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠨ᠎ᠠ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init A:fina",
+        "init": "A:init A:fina",
+        "medi": "A:init A:fina",
+        "fina": "A:init A:fina"
+      },
+      "glyph_names": [
+        "U1820"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init A:fina",
+        "init": "A:init A:fina",
+        "medi": "A:init A:fina",
+        "fina": "A:init A:fina"
+      },
+      "glyph_names": [
+        "U1820_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠪ‌ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Aa:fina",
+        "init": "A:init Aa:fina",
+        "medi": "A:init Aa:fina",
+        "fina": "A:init Aa:fina"
+      },
+      "glyph_names": [
+        "U1820_ISO1"
+      ],
+      "probes": [
+        {
+          "text": "ᠠ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init A:medi",
+        "init": "A:init A:medi",
+        "medi": "A:init A:medi",
+        "fina": "A:init A:medi"
+      },
+      "glyph_names": [
+        "U1820_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠠᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠠᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init",
+        "init": "A:init",
+        "medi": "A:init",
+        "fina": "A:init"
+      },
+      "glyph_names": [
+        "U1820_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠭᠠᠶᠠᠷ ᠠᠴᠠ",
+          "glyph_index": 6,
+          "cluster": 6,
+          "end_cluster": 7
+        },
+        {
+          "text": "ᠠ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠠ᠋ᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:fina",
+        "init": "A:fina",
+        "medi": "A:fina",
+        "fina": "A:fina"
+      },
+      "glyph_names": [
+        "U1820_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠩᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": [
+        "U1820_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠠ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠠ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": [
+        "U1820_MVS"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠨ᠎ᠠ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠠᠨ᠎ᠠ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠠᠩ᠎ᠠ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi Aa:fina",
+        "init": "A:medi Aa:fina",
+        "medi": "A:medi Aa:fina",
+        "fina": "A:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U1820_FINA_BP"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠠ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi Aa:fina",
+        "init": "A:medi Aa:fina",
+        "medi": "A:medi Aa:fina",
+        "fina": "A:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U1820_FINA_HK"
+      ],
+      "probes": [
+        {
+          "text": "ᠺᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠺᠠ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠻᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1820_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠠᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠠᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi A:medi",
+        "init": "A:medi A:medi",
+        "medi": "A:medi A:medi",
+        "fina": "A:medi A:medi"
+      },
+      "glyph_names": [
+        "U1820_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠠ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠠ᠋ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init",
+        "init": "A:init",
+        "medi": "A:init",
+        "fina": "A:init"
+      },
+      "glyph_names": [
+        "U1820_MED2"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠠ᠌ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠠ᠌ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1820_MEDI_BP"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠠᠯ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1820_MEDI_HK"
+      ],
+      "probes": [
+        {
+          "text": "ᠺᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠺᠠᠯ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠻᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init",
+        "init": "A:init",
+        "medi": "A:init",
+        "fina": "A:init"
+      },
+      "glyph_names": [
+        "u1820.medivar2",
+        "uni1820.medivar2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:init Aa:fina",
+        "init": "R:init Aa:fina",
+        "medi": "R:medi Aa:fina",
+        "fina": "R:medi Aa:fina"
+      },
+      "glyph_names": [
+        "u1820.mvsvar1alt",
+        "uni1820.mvsvar1alt"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": [
+        "u1820.var2",
+        "uni1820.var2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Aa:fina",
+        "init": "A:init Aa:fina",
+        "medi": "A:init Aa:fina",
+        "fina": "A:init Aa:fina"
+      },
+      "glyph_names": [
+        "U1821"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Aa:fina",
+        "init": "A:init Aa:fina",
+        "medi": "A:init Aa:fina",
+        "fina": "A:init Aa:fina"
+      },
+      "glyph_names": [
+        "U1821_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠡ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init",
+        "init": "A:init",
+        "medi": "A:init",
+        "fina": "A:init"
+      },
+      "glyph_names": [
+        "U1821_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠡᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠡᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠡᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init A:medi",
+        "init": "A:init A:medi",
+        "medi": "A:init A:medi",
+        "fina": "A:init A:medi"
+      },
+      "glyph_names": [
+        "U1821_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠡ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠡ᠋ᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:fina",
+        "init": "A:fina",
+        "medi": "A:fina",
+        "fina": "A:fina"
+      },
+      "glyph_names": [
+        "U1821_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠡ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠡ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠭᠡᠷ ᠡᠴᠡ",
+          "glyph_index": 6,
+          "cluster": 6,
+          "end_cluster": 7
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": [
+        "U1821_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠡ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠡ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": [
+        "U1821_MVS"
+      ],
+      "probes": [
+        {
+          "text": "ᠡᠨ᠎ᠡ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠨ᠎ᠡ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠡᠩ᠎ᠡ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi Aa:fina",
+        "init": "A:medi Aa:fina",
+        "medi": "A:medi Aa:fina",
+        "fina": "A:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U1821_FINA_BP"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠡ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi Aa:fina",
+        "init": "A:medi Aa:fina",
+        "medi": "A:medi Aa:fina",
+        "fina": "A:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U1821_FINA_HK"
+      ],
+      "probes": [
+        {
+          "text": "ᠡᠬᠡ ᠶᠢᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠬᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠬᠡ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1821_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠡᠠᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠡᠠᠡᠯ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1821_MEDI_BP"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠡᠪᠡᠯ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1821_MEDI_HK"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠡᠬᠡᠯ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠭᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:init Aa:fina",
+        "init": "R:init Aa:fina",
+        "medi": "R:medi Aa:fina",
+        "fina": "R:medi Aa:fina"
+      },
+      "glyph_names": [
+        "u1821.mvsvar1alt",
+        "uni1821.mvsvar1alt"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Aa:isol",
+        "init": "Aa:isol",
+        "medi": "Aa:fina",
+        "fina": "Aa:fina"
+      },
+      "glyph_names": [
+        "u1821.var1",
+        "uni1821.var1"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init I:fina",
+        "init": "A:init I:fina",
+        "medi": "A:init I:fina",
+        "fina": "A:init I:fina"
+      },
+      "glyph_names": [
+        "U1822"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init I:fina",
+        "init": "A:init I:fina",
+        "medi": "A:init I:fina",
+        "fina": "A:init I:fina"
+      },
+      "glyph_names": [
+        "U1822_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠢ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:isol",
+        "init": "I:isol",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1822_ISOL_IS"
+      ],
+      "probes": [
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠢ",
+          "glyph_index": 7,
+          "cluster": 7,
+          "end_cluster": 8
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init I:medi",
+        "init": "A:init I:medi",
+        "medi": "A:init I:medi",
+        "fina": "A:init I:medi"
+      },
+      "glyph_names": [
+        "U1822_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠢᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠢᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠢᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1822_INIT_IS"
+      ],
+      "probes": [
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠢᠨ",
+          "glyph_index": 7,
+          "cluster": 7,
+          "end_cluster": 8
+        },
+        {
+          "text": "ᠭᠠᠷ ᠢᠶᠠᠷ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠭᠡᠷ ᠢᠶᠡᠷ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:isol",
+        "init": "I:isol",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1822_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠢ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠢ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠢ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:fina",
+        "init": "I:fina",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1822_FINA_BP"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠢ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠢ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠢ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:fina",
+        "init": "I:fina",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1822_FINA_HK"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠢ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠬᠢ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠬ᠋ᠢ",
+          "glyph_index": 1,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1822_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠢᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠢᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠢᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi I:medi",
+        "init": "A:medi I:medi",
+        "medi": "A:medi I:medi",
+        "fina": "A:medi I:medi"
+      },
+      "glyph_names": [
+        "U1822_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠢ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠢ᠋ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init I:medi",
+        "init": "I:init I:medi",
+        "medi": "I:medi I:medi",
+        "fina": "I:medi I:medi"
+      },
+      "glyph_names": [
+        "U1822_MED2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1822_MEDI_BP"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠢᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠢᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠫᠢᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1822_MEDI_HK"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠢᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠬᠢᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠬ᠋ᠢᠯ",
+          "glyph_index": 1,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1822_MEDI_JR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:isol",
+        "init": "I:isol",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "u1822.var1",
+        "uni1822.var1"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:fina",
+        "init": "A:init O:medi",
+        "medi": "A:init O:medi",
+        "fina": "A:init O:fina"
+      },
+      "glyph_names": [
+        "U1823"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:fina",
+        "init": "A:init O:medi",
+        "medi": "A:init O:medi",
+        "fina": "A:init O:fina"
+      },
+      "glyph_names": [
+        "U1823_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:fina",
+        "init": "A:init O:medi",
+        "medi": "A:init O:medi",
+        "fina": "A:init O:fina"
+      },
+      "glyph_names": [
+        "U1823_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠣᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠣᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠣᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1823_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠬᠣ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1823_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠣ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠣ",
+          "glyph_index": 1,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠭᠣ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1823_FINA_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠣ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠣ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠣ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1823_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠣᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠣᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠣᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi O:fina",
+        "init": "A:medi O:medi",
+        "medi": "A:medi O:medi",
+        "fina": "A:medi O:fina"
+      },
+      "glyph_names": [
+        "U1823_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠣ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠣ᠋ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1823_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠣᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠫᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:fina",
+        "init": "A:init O:medi",
+        "medi": "A:init O:medi",
+        "fina": "A:init O:fina"
+      },
+      "glyph_names": [
+        "U1824"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:fina",
+        "init": "A:init O:medi",
+        "medi": "A:init O:medi",
+        "fina": "A:init O:fina"
+      },
+      "glyph_names": [
+        "U1824_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠤ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:fina",
+        "init": "A:init O:medi",
+        "medi": "A:init O:medi",
+        "fina": "A:init O:fina"
+      },
+      "glyph_names": [
+        "U1824_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠤᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠤᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠤᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1824_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠤ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠤ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠤ",
+          "glyph_index": 7,
+          "cluster": 7,
+          "end_cluster": 8
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1824_FINA_IS"
+      ],
+      "probes": [
+        {
+          "text": "ᠤᠯᠤᠰ ᠲᠤ",
+          "glyph_index": 6,
+          "cluster": 6,
+          "end_cluster": 7
+        },
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠳᠤ",
+          "glyph_index": 8,
+          "cluster": 8,
+          "end_cluster": 9
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1824_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠤ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠤ",
+          "glyph_index": 1,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠭᠤ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1824_FINA_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠤ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠤ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠤ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1824_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠤᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠤᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠤᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi O:fina",
+        "init": "A:medi O:medi",
+        "medi": "A:medi O:medi",
+        "fina": "A:medi O:fina"
+      },
+      "glyph_names": [
+        "U1824_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠤ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠤ᠋ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1824_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠤᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠫᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init U:fina",
+        "init": "O:init U:fina",
+        "medi": "O:medi U:fina",
+        "fina": "O:medi U:fina"
+      },
+      "glyph_names": [
+        "uni18241824"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Ue:fina",
+        "init": "A:init Ue:fina",
+        "medi": "A:init Ue:fina",
+        "fina": "A:init Ue:fina"
+      },
+      "glyph_names": [
+        "U1825"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Ue:fina",
+        "init": "A:init Ue:fina",
+        "medi": "A:init Ue:fina",
+        "fina": "A:init Ue:fina"
+      },
+      "glyph_names": [
+        "U1825_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠥ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init U:fina",
+        "init": "A:init U:fina",
+        "medi": "A:init U:fina",
+        "fina": "A:init U:fina"
+      },
+      "glyph_names": [
+        "U1825_ISO1"
+      ],
+      "probes": [
+        {
+          "text": "ᠥ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:medi I:medi",
+        "init": "A:init O:medi I:medi",
+        "medi": "A:init O:medi I:medi",
+        "fina": "A:init O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1825_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠥᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠥᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠥᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1825_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠥ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠥ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠬ᠌ᠥ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ue:fina",
+        "init": "Ue:fina",
+        "medi": "Ue:fina",
+        "fina": "Ue:fina"
+      },
+      "glyph_names": [
+        "U1825_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠌ᠥ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠭ᠌ᠥ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠠᠥ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1825_FIN2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ue:fina",
+        "init": "Ue:fina",
+        "medi": "Ue:fina",
+        "fina": "Ue:fina"
+      },
+      "glyph_names": [
+        "U1825_FIN1_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠥ᠋",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠪᠥ᠋",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠫᠥ᠋",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1825_FINA_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠥ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠥ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠥ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1825_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠥᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠥᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠥᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init I:medi",
+        "init": "O:init I:medi",
+        "medi": "O:medi I:medi",
+        "fina": "O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1825_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠌ᠥ᠋ᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠭ᠌ᠥ᠋ᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠠᠥ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi O:medi I:medi",
+        "init": "A:medi O:medi I:medi",
+        "medi": "A:medi O:medi I:medi",
+        "fina": "A:medi O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1825_MED2"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠥ᠌ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠥ᠌ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1825_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠪᠥᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠪᠥ᠋ᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠫᠥᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init I:medi",
+        "init": "O:init I:medi",
+        "medi": "O:medi I:medi",
+        "fina": "O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1825_MED1_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠥᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠥ᠋ᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠥᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:medi I:medi",
+        "init": "A:init O:medi I:medi",
+        "medi": "A:init O:medi I:medi",
+        "fina": "A:init O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1826"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Ue:fina",
+        "init": "A:init Ue:fina",
+        "medi": "A:init Ue:fina",
+        "fina": "A:init Ue:fina"
+      },
+      "glyph_names": [
+        "U1826_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠦ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init U:fina",
+        "init": "A:init U:fina",
+        "medi": "A:init U:fina",
+        "fina": "A:init U:fina"
+      },
+      "glyph_names": [
+        "U1826_ISO1"
+      ],
+      "probes": [
+        {
+          "text": "ᠦ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init O:medi I:medi",
+        "init": "A:init O:medi I:medi",
+        "medi": "A:init O:medi I:medi",
+        "fina": "A:init O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1826_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠦᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠦᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠦᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1826_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠦ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠦ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠭᠡᠷ ᠲᠦ",
+          "glyph_index": 5,
+          "cluster": 5,
+          "end_cluster": 6
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:isol",
+        "init": "O:isol",
+        "medi": "O:fina",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1826_FINA_IS"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ue:fina",
+        "init": "Ue:fina",
+        "medi": "Ue:fina",
+        "fina": "Ue:fina"
+      },
+      "glyph_names": [
+        "U1826_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠌ᠦ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠭ᠌ᠦ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠠᠦ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1826_FIN2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ue:fina",
+        "init": "Ue:fina",
+        "medi": "Ue:fina",
+        "fina": "Ue:fina"
+      },
+      "glyph_names": [
+        "U1826_FIN1_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠦ᠋",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠪᠦ᠋",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠫᠦ᠋",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1826_FINA_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠦ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠦ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠫᠦ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1826_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠦᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠦᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠦᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1826_MEDI_IS"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init I:medi",
+        "init": "O:init I:medi",
+        "medi": "O:medi I:medi",
+        "fina": "O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1826_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠌ᠦ᠋ᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠭ᠌ᠦ᠋ᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠠᠦ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi O:medi I:medi",
+        "init": "A:medi O:medi I:medi",
+        "medi": "A:medi O:medi I:medi",
+        "fina": "A:medi O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1826_MED2"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠦ᠌ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠦ᠌ᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1826_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠪᠦᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠪᠦ᠋ᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠪᠦᠢᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init I:medi",
+        "init": "O:init I:medi",
+        "medi": "O:medi I:medi",
+        "fina": "O:medi I:medi"
+      },
+      "glyph_names": [
+        "U1826_MED1_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠦᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠦ᠋ᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠪᠦᠢ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init W:fina",
+        "init": "A:init W:fina",
+        "medi": "A:init W:fina",
+        "fina": "A:init W:fina"
+      },
+      "glyph_names": [
+        "U1827"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init W:fina",
+        "init": "A:init W:fina",
+        "medi": "A:init W:fina",
+        "fina": "A:init W:fina"
+      },
+      "glyph_names": [
+        "U1827_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠧ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init W:medi",
+        "init": "A:init W:medi",
+        "medi": "A:init W:medi",
+        "fina": "A:init W:medi"
+      },
+      "glyph_names": [
+        "U1827_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠧᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠧᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠧᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:fina",
+        "init": "W:fina",
+        "medi": "W:fina",
+        "fina": "W:fina"
+      },
+      "glyph_names": [
+        "U1827_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠧ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠧ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠪᠧ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:init",
+        "init": "W:init",
+        "medi": "W:medi",
+        "fina": "W:medi"
+      },
+      "glyph_names": [
+        "U1827_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠧᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠧᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠧᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:init",
+        "init": "N:init",
+        "medi": "N:init",
+        "fina": "N:init"
+      },
+      "glyph_names": [
+        "U1828"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:init",
+        "init": "N:init",
+        "medi": "N:init",
+        "fina": "N:init"
+      },
+      "glyph_names": [
+        "U1828_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:init",
+        "init": "N:init",
+        "medi": "N:init",
+        "fina": "N:init"
+      },
+      "glyph_names": [
+        "U1828_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠨᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠨᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠨᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init",
+        "init": "A:init",
+        "medi": "A:init",
+        "fina": "A:init"
+      },
+      "glyph_names": [
+        "U1828_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠨ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠨ᠋ᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:fina",
+        "init": "A:fina",
+        "medi": "A:fina",
+        "fina": "A:fina"
+      },
+      "glyph_names": [
+        "U1828_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠨ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠠᠨ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠠᠨ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:fina",
+        "init": "N:fina",
+        "medi": "N:fina",
+        "fina": "N:fina"
+      },
+      "glyph_names": [
+        "U1828_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠨ᠌",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠨ᠌",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi",
+        "init": "A:medi",
+        "medi": "A:medi",
+        "fina": "A:medi"
+      },
+      "glyph_names": [
+        "U1828_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠨᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠨᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠨ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:medi",
+        "init": "N:medi",
+        "medi": "N:medi",
+        "fina": "N:medi"
+      },
+      "glyph_names": [
+        "U1828_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠨᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠨᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠨ᠌ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:fina",
+        "init": "N:fina",
+        "medi": "N:fina",
+        "fina": "N:fina"
+      },
+      "glyph_names": [
+        "U1828_MED2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:fina",
+        "init": "N:fina",
+        "medi": "N:fina",
+        "fina": "N:fina"
+      },
+      "glyph_names": [
+        "U1828_MEDI_MVS"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠨ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠡᠨ᠎ᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠨ᠎ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:medi",
+        "init": "N:medi",
+        "medi": "N:medi",
+        "fina": "N:medi"
+      },
+      "glyph_names": [
+        "U1828_MED3"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠩ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠩᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠩᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠩᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_INIT_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_INIT_ML"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi I:medi Aa:fina",
+        "init": "A:medi I:medi Aa:fina",
+        "medi": "A:medi I:medi Aa:fina",
+        "fina": "A:medi I:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U1829_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠩ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠩ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠩ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠩᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠩᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠩᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_MEDI_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi G:medi",
+        "init": "A:medi G:medi",
+        "medi": "A:medi G:medi",
+        "fina": "A:medi G:medi"
+      },
+      "glyph_names": [
+        "U1829_MEDI_ML"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠪ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠪ‌ᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠪᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠪᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠪᠣᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠪᠤ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_INIT_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:fina",
+        "init": "B:fina",
+        "medi": "B:fina",
+        "fina": "B:fina"
+      },
+      "glyph_names": [
+        "U182A_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠪ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠪ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠪ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init Aa:fina",
+        "init": "O:init Aa:fina",
+        "medi": "O:medi Aa:fina",
+        "fina": "O:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U182A_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠪ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠪ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠪᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠪᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠪᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠪᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠪᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠪᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "B:init",
+        "init": "B:init",
+        "medi": "B:medi",
+        "fina": "B:medi"
+      },
+      "glyph_names": [
+        "U182A_MEDI_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠫ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠫᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠫᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠫᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠫᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠫᠣᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠫᠤ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_INIT_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:fina",
+        "init": "P:fina",
+        "medi": "P:fina",
+        "fina": "P:fina"
+      },
+      "glyph_names": [
+        "U182B_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠫ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠫ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠫ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠫᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠫᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠫᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠫᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠫᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠫᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "P:init",
+        "init": "P:init",
+        "medi": "P:medi",
+        "fina": "P:medi"
+      },
+      "glyph_names": [
+        "U182B_MEDI_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:init",
+        "init": "H:init",
+        "medi": "H:init",
+        "fina": "H:init"
+      },
+      "glyph_names": [
+        "U182C"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:init",
+        "init": "H:init",
+        "medi": "H:init",
+        "fina": "H:init"
+      },
+      "glyph_names": [
+        "U182C_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182C_ISO1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Gx:init",
+        "init": "Gx:init",
+        "medi": "Gx:medi",
+        "fina": "Gx:medi"
+      },
+      "glyph_names": [
+        "U182C_ISO2"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠌",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠭ᠌",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:init",
+        "init": "H:init",
+        "medi": "H:init",
+        "fina": "H:init"
+      },
+      "glyph_names": [
+        "U182C_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠬᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠬᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:init",
+        "init": "Hx:init",
+        "medi": "Hx:init",
+        "fina": "Hx:init"
+      },
+      "glyph_names": [
+        "U182C_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠋ᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182C_INIT_SS"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠬᠡ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠬᠢ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182C_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠬᠥ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠬᠥᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠬᠥ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Gx:init",
+        "init": "Gx:init",
+        "medi": "Gx:medi",
+        "fina": "Gx:medi"
+      },
+      "glyph_names": [
+        "U182C_INI1_SS"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠋ᠡ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠢ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Gx:init",
+        "init": "Gx:init",
+        "medi": "Gx:medi",
+        "fina": "Gx:medi"
+      },
+      "glyph_names": [
+        "U182C_INI1_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠬ᠋ᠥ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠥᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠬ᠋ᠥ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:fina",
+        "init": "H:fina",
+        "medi": "H:fina",
+        "fina": "H:fina"
+      },
+      "glyph_names": [
+        "U182C_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠬ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠬ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠬ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:fina",
+        "init": "Hx:fina",
+        "medi": "Hx:fina",
+        "fina": "Hx:fina"
+      },
+      "glyph_names": [
+        "U182C_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠬ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠬ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi A:medi",
+        "init": "A:medi A:medi",
+        "medi": "A:medi A:medi",
+        "fina": "A:medi A:medi"
+      },
+      "glyph_names": [
+        "U182C_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠬᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠬᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠬᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:medi N:medi",
+        "init": "N:medi N:medi",
+        "medi": "N:medi N:medi",
+        "fina": "N:medi N:medi"
+      },
+      "glyph_names": [
+        "U182C_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠬ᠋ᠠᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠬ᠋ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠬ᠋ᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:fina",
+        "init": "H:fina",
+        "medi": "H:fina",
+        "fina": "H:fina"
+      },
+      "glyph_names": [
+        "U182C_MED2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:fina",
+        "init": "Hx:fina",
+        "medi": "Hx:fina",
+        "fina": "Hx:fina"
+      },
+      "glyph_names": [
+        "U182C_MED3"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182C_MEDI_SS"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠡᠬᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠡᠬᠡ ᠶᠢᠨ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠬᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182C_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠬᠥᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠬᠥ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠬᠥ᠋ᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182C_MEDI_DB"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Gx:init",
+        "init": "Gx:init",
+        "medi": "Hx:medi",
+        "fina": "Hx:medi"
+      },
+      "glyph_names": [
+        "U182C_MED1_SS"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠬ᠋ᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠬ᠋ᠡ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠬ᠋ᠢᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Gx:init",
+        "init": "Gx:init",
+        "medi": "Gx:medi",
+        "fina": "Gx:medi"
+      },
+      "glyph_names": [
+        "U182C_MED1_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠬ᠋ᠥᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠬ᠋ᠥ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠬ᠋ᠥ᠋ᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Gx:init",
+        "init": "Gx:init",
+        "medi": "Gx:medi",
+        "fina": "Gx:medi"
+      },
+      "glyph_names": [
+        "U182C_MED1_DB"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:init",
+        "init": "Hx:init",
+        "medi": "Hx:init",
+        "fina": "Hx:init"
+      },
+      "glyph_names": [
+        "U182D"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:init",
+        "init": "Hx:init",
+        "medi": "Hx:init",
+        "fina": "Hx:init"
+      },
+      "glyph_names": [
+        "U182D_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠭ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_ISO1"
+      ],
+      "probes": [
+        {
+          "text": "ᠭ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:init",
+        "init": "Hx:init",
+        "medi": "Hx:init",
+        "fina": "Hx:init"
+      },
+      "glyph_names": [
+        "U182D_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠭᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠠᠶᠠᠷ ᠠᠴᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠠᠷ ᠪᠠᠷ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:init",
+        "init": "H:init",
+        "medi": "H:init",
+        "fina": "H:init"
+      },
+      "glyph_names": [
+        "U182D_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠭ᠋ᠠ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠭ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠭ᠋ᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_INIT_SS"
+      ],
+      "probes": [
+        {
+          "text": "ᠭᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠡᠷ ᠦᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠡᠷ ᠲᠦ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠭᠥ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠥᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠥ᠋",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_INI2"
+      ],
+      "probes": [
+        {
+          "text": "ᠭᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠮ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠭᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_INI2_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "H:fina",
+        "init": "H:fina",
+        "medi": "H:fina",
+        "fina": "H:fina"
+      },
+      "glyph_names": [
+        "U182D_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠭ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠭ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:medi Aa:fina",
+        "init": "I:medi Aa:fina",
+        "medi": "I:medi Aa:fina",
+        "fina": "I:medi Aa:fina"
+      },
+      "glyph_names": [
+        "U182D_FIN2"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠡᠭ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠭ᠌",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:fina",
+        "init": "Hx:fina",
+        "medi": "Hx:fina",
+        "fina": "Hx:fina"
+      },
+      "glyph_names": [
+        "U182D_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠭ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠭ᠌",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:medi A:medi",
+        "init": "A:medi A:medi",
+        "medi": "A:medi A:medi",
+        "fina": "A:medi A:medi"
+      },
+      "glyph_names": [
+        "U182D_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠭᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠭᠮ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠭᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "N:medi N:medi",
+        "init": "N:medi N:medi",
+        "medi": "N:medi N:medi",
+        "fina": "N:medi N:medi"
+      },
+      "glyph_names": [
+        "U182D_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠭᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠢ",
+          "glyph_index": 3,
+          "cluster": 3,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:fina",
+        "init": "Hx:fina",
+        "medi": "Hx:fina",
+        "fina": "Hx:fina"
+      },
+      "glyph_names": [
+        "U182D_MED2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_MED3"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠡᠭᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠭᠩᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠭ᠋ᠩᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_MEDI_SS"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠡᠭᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠭᠡᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠭᠡ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠭᠥᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠭᠥ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠭᠥ᠋ᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "G:init",
+        "init": "G:init",
+        "medi": "G:medi",
+        "fina": "G:medi"
+      },
+      "glyph_names": [
+        "U182D_MED3_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hx:fina",
+        "init": "Hx:fina",
+        "medi": "Hx:fina",
+        "fina": "Hx:fina"
+      },
+      "glyph_names": [
+        "U182D_MEDI_MVS"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠭ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠡᠭ᠎ᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠭ᠎ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:init",
+        "init": "M:init",
+        "medi": "M:init",
+        "fina": "M:init"
+      },
+      "glyph_names": [
+        "U182E"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:init",
+        "init": "M:init",
+        "medi": "M:init",
+        "fina": "M:init"
+      },
+      "glyph_names": [
+        "U182E_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠮ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:init",
+        "init": "M:init",
+        "medi": "M:init",
+        "fina": "M:init"
+      },
+      "glyph_names": [
+        "U182E_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠮᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠮᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠮᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:fina",
+        "init": "M:fina",
+        "medi": "M:fina",
+        "fina": "M:fina"
+      },
+      "glyph_names": [
+        "U182E_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠮ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠮ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠮ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:medi",
+        "init": "M:medi",
+        "medi": "M:medi",
+        "fina": "M:medi"
+      },
+      "glyph_names": [
+        "U182E_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠮᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠮᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠮᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:medi",
+        "init": "M:medi",
+        "medi": "M:medi",
+        "fina": "M:medi"
+      },
+      "glyph_names": [
+        "U182E_MEDI_ML"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "M:medi",
+        "init": "M:medi",
+        "medi": "M:medi",
+        "fina": "M:medi"
+      },
+      "glyph_names": [
+        "U182E_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠮᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠮᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠫᠮᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:init",
+        "init": "L:init",
+        "medi": "L:init",
+        "fina": "L:init"
+      },
+      "glyph_names": [
+        "U182F"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:init",
+        "init": "L:init",
+        "medi": "L:init",
+        "fina": "L:init"
+      },
+      "glyph_names": [
+        "U182F_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:init",
+        "init": "L:init",
+        "medi": "L:init",
+        "fina": "L:init"
+      },
+      "glyph_names": [
+        "U182F_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠯᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠯᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠯᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:fina",
+        "init": "L:fina",
+        "medi": "L:fina",
+        "fina": "L:fina"
+      },
+      "glyph_names": [
+        "U182F_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠠᠠᠯ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:medi",
+        "init": "L:medi",
+        "medi": "L:medi",
+        "fina": "L:medi"
+      },
+      "glyph_names": [
+        "U182F_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠯᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠯᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠯᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:medi",
+        "init": "L:medi",
+        "medi": "L:medi",
+        "fina": "L:medi"
+      },
+      "glyph_names": [
+        "U182F_MEDI_ML"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:medi",
+        "init": "L:medi",
+        "medi": "L:medi",
+        "fina": "L:medi"
+      },
+      "glyph_names": [
+        "U182F_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᠯᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᠯᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠫᠯᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "S:init",
+        "init": "S:init",
+        "medi": "S:medi",
+        "fina": "S:medi"
+      },
+      "glyph_names": [
+        "U1830"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "S:init",
+        "init": "S:init",
+        "medi": "S:medi",
+        "fina": "S:medi"
+      },
+      "glyph_names": [
+        "U1830_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠰ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "S:init",
+        "init": "S:init",
+        "medi": "S:medi",
+        "fina": "S:medi"
+      },
+      "glyph_names": [
+        "U1830_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠠᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠰᠡᠠᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠰᠠᠠᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "S:fina",
+        "init": "S:fina",
+        "medi": "S:fina",
+        "fina": "S:fina"
+      },
+      "glyph_names": [
+        "U1830_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠰ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠰ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠰ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Sz:fina",
+        "init": "Sz:fina",
+        "medi": "Sz:fina",
+        "fina": "Sz:fina"
+      },
+      "glyph_names": [
+        "U1830_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠰ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠰ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "S:init",
+        "init": "S:init",
+        "medi": "S:medi",
+        "fina": "S:medi"
+      },
+      "glyph_names": [
+        "U1830_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠰᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠰᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠰᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Sh:init",
+        "init": "Sh:init",
+        "medi": "Sh:medi",
+        "fina": "Sh:medi"
+      },
+      "glyph_names": [
+        "U1831"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Sh:init",
+        "init": "Sh:init",
+        "medi": "Sh:medi",
+        "fina": "Sh:medi"
+      },
+      "glyph_names": [
+        "U1831_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠱ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Sh:init",
+        "init": "Sh:init",
+        "medi": "Sh:medi",
+        "fina": "Sh:medi"
+      },
+      "glyph_names": [
+        "U1831_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠱᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠱᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠱᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Sh:fina",
+        "init": "Sh:fina",
+        "medi": "Sh:fina",
+        "fina": "Sh:fina"
+      },
+      "glyph_names": [
+        "U1831_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠱ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠱ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠱ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Sh:init",
+        "init": "Sh:init",
+        "medi": "Sh:medi",
+        "fina": "Sh:medi"
+      },
+      "glyph_names": [
+        "U1831_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠱᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠱᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠱᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "T:init",
+        "init": "T:init",
+        "medi": "T:medi",
+        "fina": "T:medi"
+      },
+      "glyph_names": [
+        "U1832"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "T:init",
+        "init": "T:init",
+        "medi": "T:medi",
+        "fina": "T:medi"
+      },
+      "glyph_names": [
+        "U1832_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠲ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "T:init",
+        "init": "T:init",
+        "medi": "T:medi",
+        "fina": "T:medi"
+      },
+      "glyph_names": [
+        "U1832_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠲᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠲᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠲᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "T:fina",
+        "init": "T:fina",
+        "medi": "T:fina",
+        "fina": "T:fina"
+      },
+      "glyph_names": [
+        "U1832_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠲ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠲ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠲ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "D:init",
+        "init": "D:init",
+        "medi": "D:medi",
+        "fina": "D:medi"
+      },
+      "glyph_names": [
+        "U1832_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠲᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠲᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "T:init",
+        "init": "T:init",
+        "medi": "T:medi",
+        "fina": "T:medi"
+      },
+      "glyph_names": [
+        "U1832_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠲᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠲᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠲ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "D:init",
+        "init": "D:init",
+        "medi": "D:medi",
+        "fina": "D:medi"
+      },
+      "glyph_names": [
+        "U1833"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "D:init",
+        "init": "D:init",
+        "medi": "D:medi",
+        "fina": "D:medi"
+      },
+      "glyph_names": [
+        "U1833_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠳ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "T:init",
+        "init": "T:init",
+        "medi": "T:medi",
+        "fina": "T:medi"
+      },
+      "glyph_names": [
+        "U1833_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠳᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠳᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠳᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "D:init",
+        "init": "D:init",
+        "medi": "D:medi",
+        "fina": "D:medi"
+      },
+      "glyph_names": [
+        "U1833_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠳᠤ",
+          "glyph_index": 7,
+          "cluster": 7,
+          "end_cluster": 8
+        },
+        {
+          "text": "ᠭᠡᠷ ᠳᠦ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠳ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init A:fina",
+        "init": "O:init A:fina",
+        "medi": "O:medi A:fina",
+        "fina": "O:medi A:fina"
+      },
+      "glyph_names": [
+        "U1833_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠳ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠳ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠳ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "D:fina",
+        "init": "D:fina",
+        "medi": "D:fina",
+        "fina": "D:fina"
+      },
+      "glyph_names": [
+        "U1833_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠳ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠳ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init A:medi",
+        "init": "O:init A:medi",
+        "medi": "O:medi A:medi",
+        "fina": "O:medi A:medi"
+      },
+      "glyph_names": [
+        "U1833_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠳᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠳᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "D:init",
+        "init": "D:init",
+        "medi": "D:medi",
+        "fina": "D:medi"
+      },
+      "glyph_names": [
+        "U1833_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠳᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠳᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠳ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ch:init",
+        "init": "Ch:init",
+        "medi": "Ch:medi",
+        "fina": "Ch:medi"
+      },
+      "glyph_names": [
+        "U1834"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ch:init",
+        "init": "Ch:init",
+        "medi": "Ch:medi",
+        "fina": "Ch:medi"
+      },
+      "glyph_names": [
+        "U1834_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠴ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ch:init",
+        "init": "Ch:init",
+        "medi": "Ch:medi",
+        "fina": "Ch:medi"
+      },
+      "glyph_names": [
+        "U1834_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠴᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠴᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠴᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ch:fina",
+        "init": "Ch:fina",
+        "medi": "Ch:fina",
+        "fina": "Ch:fina"
+      },
+      "glyph_names": [
+        "U1834_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠴ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠴ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠴ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Ch:init",
+        "init": "Ch:init",
+        "medi": "Ch:medi",
+        "fina": "Ch:medi"
+      },
+      "glyph_names": [
+        "U1834_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠴᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠴᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠴᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1835"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1835_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠵ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1835_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠵᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠵᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠵᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "J:fina",
+        "init": "J:fina",
+        "medi": "J:fina",
+        "fina": "J:fina"
+      },
+      "glyph_names": [
+        "U1835_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠵ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠵ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "J:medi",
+        "init": "J:medi",
+        "medi": "J:medi",
+        "fina": "J:medi"
+      },
+      "glyph_names": [
+        "U1835_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠵᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠵᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠵᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:isol",
+        "init": "I:isol",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1835_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠵ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠡᠵ᠎ᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠵ᠎ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Y:init",
+        "init": "Y:init",
+        "medi": "Y:medi",
+        "fina": "Y:medi"
+      },
+      "glyph_names": [
+        "U1836"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Y:init",
+        "init": "Y:init",
+        "medi": "Y:medi",
+        "fina": "Y:medi"
+      },
+      "glyph_names": [
+        "U1836_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠶ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Y:init",
+        "init": "Y:init",
+        "medi": "Y:medi",
+        "fina": "Y:medi"
+      },
+      "glyph_names": [
+        "U1836_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠶᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠶᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠶᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1836_INI1"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠬᠠ ᠶᠢᠨ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠡᠬᠡ ᠶᠢᠨ",
+          "glyph_index": 4,
+          "cluster": 4,
+          "end_cluster": 5
+        },
+        {
+          "text": "ᠶ᠋ᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:isol",
+        "init": "I:isol",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1836_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠶ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠶ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠶ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1836_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠶᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠶᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠭᠠᠷ ᠢᠶᠠᠷ",
+          "glyph_index": 5,
+          "cluster": 5,
+          "end_cluster": 6
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:init",
+        "init": "I:init",
+        "medi": "I:medi",
+        "fina": "I:medi"
+      },
+      "glyph_names": [
+        "U1836_MEDI_IS"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Y:init",
+        "init": "Y:init",
+        "medi": "Y:medi",
+        "fina": "Y:medi"
+      },
+      "glyph_names": [
+        "U1836_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠶᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠶᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠭᠠᠶᠠᠷ ᠠᠴᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "I:isol",
+        "init": "I:isol",
+        "medi": "I:fina",
+        "fina": "I:fina"
+      },
+      "glyph_names": [
+        "U1836_MED2"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:init",
+        "init": "R:init",
+        "medi": "R:medi",
+        "fina": "R:medi"
+      },
+      "glyph_names": [
+        "U1837"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:init",
+        "init": "R:init",
+        "medi": "R:medi",
+        "fina": "R:medi"
+      },
+      "glyph_names": [
+        "U1837_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠷ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:init",
+        "init": "R:init",
+        "medi": "R:medi",
+        "fina": "R:medi"
+      },
+      "glyph_names": [
+        "U1837_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠷᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠷᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠷᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:fina",
+        "init": "R:fina",
+        "medi": "R:fina",
+        "fina": "R:fina"
+      },
+      "glyph_names": [
+        "U1837_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠷ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠷ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠷ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "R:init",
+        "init": "R:init",
+        "medi": "R:medi",
+        "fina": "R:medi"
+      },
+      "glyph_names": [
+        "U1837_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠷᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠷᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠷᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:init",
+        "init": "W:init",
+        "medi": "W:medi",
+        "fina": "W:medi"
+      },
+      "glyph_names": [
+        "U1838"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:init",
+        "init": "W:init",
+        "medi": "W:medi",
+        "fina": "W:medi"
+      },
+      "glyph_names": [
+        "U1838_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠸ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:init",
+        "init": "W:init",
+        "medi": "W:medi",
+        "fina": "W:medi"
+      },
+      "glyph_names": [
+        "U1838_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠸᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠸᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠸᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:fina",
+        "init": "W:fina",
+        "medi": "W:fina",
+        "fina": "W:fina"
+      },
+      "glyph_names": [
+        "U1838_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠸ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        },
+        {
+          "text": "ᠰᠡᠸ᠋",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1838_FIN1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠸ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠸ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "W:init",
+        "init": "W:init",
+        "medi": "W:medi",
+        "fina": "W:medi"
+      },
+      "glyph_names": [
+        "U1838_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠸᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠸᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠸ᠋ᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 4
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init",
+        "init": "O:init",
+        "medi": "O:medi",
+        "fina": "O:fina"
+      },
+      "glyph_names": [
+        "U1838_MED1"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠸᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠸᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "U:isol",
+        "init": "U:isol",
+        "medi": "U:fina",
+        "fina": "U:fina"
+      },
+      "glyph_names": [
+        "U1838_MEDI_MVS"
+      ],
+      "probes": [
+        {
+          "text": "ᠠᠸ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠡᠸ᠎ᠡ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠸ᠎ᠠ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠹ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠹᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠹᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠹᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠹᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠹᠣᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠹᠤ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_INIT_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:fina",
+        "init": "F:fina",
+        "medi": "F:fina",
+        "fina": "F:fina"
+      },
+      "glyph_names": [
+        "U1839_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠹ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠹ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠹ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠹᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠹᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠹᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠹᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠹᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠹᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "F:init",
+        "init": "F:init",
+        "medi": "F:medi",
+        "fina": "F:medi"
+      },
+      "glyph_names": [
+        "U1839_MEDI_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠺ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠺᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠺᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠺᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠺᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠺᠣᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠺᠤ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_INIT_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:fina",
+        "init": "K2:fina",
+        "medi": "K2:fina",
+        "fina": "K2:fina"
+      },
+      "glyph_names": [
+        "U183A_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠺ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠺ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠺ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠺᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠺᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠺᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠺᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠺᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠺᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K2:init",
+        "init": "K2:init",
+        "medi": "K2:medi",
+        "fina": "K2:medi"
+      },
+      "glyph_names": [
+        "U183A_MEDI_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠻ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠻᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠻᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠻᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_INIT_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠻᠣ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠻᠣᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠻᠤ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_INIT_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:fina",
+        "init": "K:fina",
+        "medi": "K:fina",
+        "fina": "K:fina"
+      },
+      "glyph_names": [
+        "U183B_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠻ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠻ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠻ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠻᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠻᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠻᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_MEDI_GD"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠻᠣᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠠᠻᠣ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠻᠤᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "K:init",
+        "init": "K:init",
+        "medi": "K:medi",
+        "fina": "K:medi"
+      },
+      "glyph_names": [
+        "U183B_MEDI_NR"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "C:init",
+        "init": "C:init",
+        "medi": "C:medi",
+        "fina": "C:medi"
+      },
+      "glyph_names": [
+        "U183C"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "C:init",
+        "init": "C:init",
+        "medi": "C:medi",
+        "fina": "C:medi"
+      },
+      "glyph_names": [
+        "U183C_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠼ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "C:init",
+        "init": "C:init",
+        "medi": "C:medi",
+        "fina": "C:medi"
+      },
+      "glyph_names": [
+        "U183C_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠼᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠼᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠼᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "C:fina",
+        "init": "C:fina",
+        "medi": "C:fina",
+        "fina": "C:fina"
+      },
+      "glyph_names": [
+        "U183C_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠼ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠼ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠼ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "C:init",
+        "init": "C:init",
+        "medi": "C:medi",
+        "fina": "C:medi"
+      },
+      "glyph_names": [
+        "U183C_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠼᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠼᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠼᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Z:init",
+        "init": "Z:init",
+        "medi": "Z:medi",
+        "fina": "Z:medi"
+      },
+      "glyph_names": [
+        "U183D"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Z:init",
+        "init": "Z:init",
+        "medi": "Z:medi",
+        "fina": "Z:medi"
+      },
+      "glyph_names": [
+        "U183D_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠽ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Z:init",
+        "init": "Z:init",
+        "medi": "Z:medi",
+        "fina": "Z:medi"
+      },
+      "glyph_names": [
+        "U183D_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠽᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠽᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠽᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Z:fina",
+        "init": "Z:fina",
+        "medi": "Z:fina",
+        "fina": "Z:fina"
+      },
+      "glyph_names": [
+        "U183D_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠽ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠽ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠽ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Z:init",
+        "init": "Z:init",
+        "medi": "Z:medi",
+        "fina": "Z:medi"
+      },
+      "glyph_names": [
+        "U183D_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠽᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠽᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠽᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Hr:medi",
+        "init": "A:init Hr:medi",
+        "medi": "A:init Hr:medi",
+        "fina": "A:init Hr:medi"
+      },
+      "glyph_names": [
+        "U183E"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Hr:medi",
+        "init": "A:init Hr:medi",
+        "medi": "A:init Hr:medi",
+        "fina": "A:init Hr:medi"
+      },
+      "glyph_names": [
+        "U183E_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠾ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "A:init Hr:medi",
+        "init": "A:init Hr:medi",
+        "medi": "A:init Hr:medi",
+        "fina": "A:init Hr:medi"
+      },
+      "glyph_names": [
+        "U183E_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠾᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠾᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠾᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Hr:fina",
+        "init": "Hr:fina",
+        "medi": "Hr:fina",
+        "fina": "Hr:fina"
+      },
+      "glyph_names": [
+        "U183E_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠾ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠾ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠾ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Zr:init",
+        "init": "Zr:init",
+        "medi": "Hr:medi",
+        "fina": "Hr:medi"
+      },
+      "glyph_names": [
+        "U183E_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠾᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠾᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠾᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Rh:init",
+        "init": "Rh:init",
+        "medi": "Rh:medi",
+        "fina": "Rh:medi"
+      },
+      "glyph_names": [
+        "U183F"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Rh:init",
+        "init": "Rh:init",
+        "medi": "Rh:medi",
+        "fina": "Rh:medi"
+      },
+      "glyph_names": [
+        "U183F_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᠿ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Rh:init",
+        "init": "Rh:init",
+        "medi": "Rh:medi",
+        "fina": "Rh:medi"
+      },
+      "glyph_names": [
+        "U183F_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᠿᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠿᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᠿᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Rh:fina",
+        "init": "Rh:fina",
+        "medi": "Rh:fina",
+        "fina": "Rh:fina"
+      },
+      "glyph_names": [
+        "U183F_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠿ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠿ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᠿ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Rh:init",
+        "init": "Rh:init",
+        "medi": "Rh:medi",
+        "fina": "Rh:medi"
+      },
+      "glyph_names": [
+        "U183F_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᠿᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᠿᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᠿᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:init Hr:medi",
+        "init": "L:init Hr:medi",
+        "medi": "L:init Hr:medi",
+        "fina": "L:init Hr:medi"
+      },
+      "glyph_names": [
+        "U1840"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:init Hr:medi",
+        "init": "L:init Hr:medi",
+        "medi": "L:init Hr:medi",
+        "fina": "L:init Hr:medi"
+      },
+      "glyph_names": [
+        "U1840_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᡀ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:init Hr:medi",
+        "init": "L:init Hr:medi",
+        "medi": "L:init Hr:medi",
+        "fina": "L:init Hr:medi"
+      },
+      "glyph_names": [
+        "U1840_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᡀᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᡀᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᡀᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:medi Hr:medi",
+        "init": "L:medi Hr:medi",
+        "medi": "L:medi Hr:medi",
+        "fina": "L:medi Hr:medi"
+      },
+      "glyph_names": [
+        "U1840_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᡀ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᡀ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᡀ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:medi Hr:medi",
+        "init": "L:medi Hr:medi",
+        "medi": "L:medi Hr:medi",
+        "fina": "L:medi Hr:medi"
+      },
+      "glyph_names": [
+        "U1840_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᡀᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᡀᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᡀᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "L:medi Hr:medi",
+        "init": "L:medi Hr:medi",
+        "medi": "L:medi Hr:medi",
+        "fina": "L:medi Hr:medi"
+      },
+      "glyph_names": [
+        "U1840_MEDI_YT"
+      ],
+      "probes": [
+        {
+          "text": "ᠪᡀᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        },
+        {
+          "text": "ᠰᠪᡀᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠫᡀᠯ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Zr:init",
+        "init": "Zr:init",
+        "medi": "Hr:medi",
+        "fina": "Hr:medi"
+      },
+      "glyph_names": [
+        "U1841"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Zr:init",
+        "init": "Zr:init",
+        "medi": "Hr:medi",
+        "fina": "Hr:medi"
+      },
+      "glyph_names": [
+        "U1841_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᡁ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Zr:init",
+        "init": "Zr:init",
+        "medi": "Hr:medi",
+        "fina": "Hr:medi"
+      },
+      "glyph_names": [
+        "U1841_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᡁᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᡁᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᡁᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Zr:init",
+        "init": "Zr:init",
+        "medi": "Hr:medi",
+        "fina": "Hr:medi"
+      },
+      "glyph_names": [
+        "U1841_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᡁ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᡁ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᡁ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "Zr:init",
+        "init": "Zr:init",
+        "medi": "Hr:medi",
+        "fina": "Hr:medi"
+      },
+      "glyph_names": [
+        "U1841_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᡁᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᡁᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᡁᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init O:fina",
+        "init": "O:init O:medi",
+        "medi": "O:medi O:medi",
+        "fina": "O:medi O:fina"
+      },
+      "glyph_names": [
+        "U1842"
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init O:fina",
+        "init": "O:init O:medi",
+        "medi": "O:medi O:medi",
+        "fina": "O:medi O:fina"
+      },
+      "glyph_names": [
+        "U1842_ISOL"
+      ],
+      "probes": [
+        {
+          "text": "ᡂ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init O:fina",
+        "init": "O:init O:medi",
+        "medi": "O:medi O:medi",
+        "fina": "O:medi O:fina"
+      },
+      "glyph_names": [
+        "U1842_INIT"
+      ],
+      "probes": [
+        {
+          "text": "ᡂᠠᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᡂᠡᠯ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        },
+        {
+          "text": "ᡂᠨ",
+          "glyph_index": 0,
+          "cluster": 0,
+          "end_cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init O:fina",
+        "init": "O:init O:medi",
+        "medi": "O:medi O:medi",
+        "fina": "O:medi O:fina"
+      },
+      "glyph_names": [
+        "U1842_FINA"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᡂ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᡂ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠠᡂ᠎ᠠ",
+          "glyph_index": 1,
+          "cluster": 1,
+          "end_cluster": 2
+        }
+      ]
+    },
+    {
+      "kind": "units",
+      "forms": {
+        "isol": "O:init O:fina",
+        "init": "O:init O:medi",
+        "medi": "O:medi O:medi",
+        "fina": "O:medi O:fina"
+      },
+      "glyph_names": [
+        "U1842_MEDI"
+      ],
+      "probes": [
+        {
+          "text": "ᠰᠠᡂᠠᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠡᡂᠡᠯ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        },
+        {
+          "text": "ᠰᠠᡂᠨ",
+          "glyph_index": 2,
+          "cluster": 2,
+          "end_cluster": 3
+        }
+      ]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": [
+        "U200C"
+      ],
+      "probes": [
+        {
+          "text": "ᠪ‌ᠠ",
+          "glyph_index": 1,
+          "cluster": 1
+        }
+      ]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": [
+        "U200D"
+      ]
+    },
+    {
+      "kind": "control",
+      "control": "Mvs",
+      "glyph_names": [
+        "U202F"
+      ],
+      "probes": [
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠢ",
+          "glyph_index": 6,
+          "cluster": 6,
+          "end_cluster": 7
+        },
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠢ᠋",
+          "glyph_index": 6,
+          "cluster": 6,
+          "end_cluster": 7
+        },
+        {
+          "text": "ᠮᠣᠩᠭᠣᠯ ᠤ",
+          "glyph_index": 6,
+          "cluster": 6,
+          "end_cluster": 7
+        }
+      ]
+    },
+    {
+      "kind": "visible_fvs",
+      "glyph_names": [
+        "dottedcircle"
+      ]
+    }
+  ]
+}
