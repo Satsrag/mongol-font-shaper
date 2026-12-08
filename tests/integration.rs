@@ -1820,3 +1820,106 @@ fn menk_pua_init_map_cross_font_compilation_shaping_and_html_studio() {
     assert!(out_html.is_file());
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn identical_svg_unmapped_hudum_twin_is_unified_without_false_collision() {
+    // Synthetic Unicode font with:
+    // - GID #1: `uni1820.A.isol` (explicit UTN #57 name -> mapped in Pass 1)
+    // - GID #2: `a1.isol` (unmapped Oyun Hudum glyph name with 100% identical non-empty SVG outline -> unified in Pass 3!)
+    // - GID #3: `uni1843.todo_e` (Extended Mongolian Todo glyph with same SVG -> MUST NOT be unified into Hudum!)
+    let specs = vec![
+        SyntheticGlyphSpec {
+            cps: &[0x1820],
+            has_ink: true,
+            post_name: Some("uni1820.A.isol"),
+        },
+        SyntheticGlyphSpec {
+            cps: &[],
+            has_ink: true,
+            post_name: Some("a1.isol"),
+        },
+        SyntheticGlyphSpec {
+            cps: &[0x1843],
+            has_ink: true,
+            post_name: Some("uni1843.todo_e"),
+        },
+    ];
+    let ttf = build_synthetic_ttf("SyntheticTwinFont", &specs);
+    let profile = generate_draft_profile(&ttf, 0, Some("synthetic-twin")).unwrap();
+
+    // Both GID #1 (`uni1820.A.isol`) and GID #2 (`a1.isol`) are mapped to the exact same 4-slot forms
+    // as separate Method A per-GID rules, with `review: false` and zero false slot collisions.
+    let r_orig = profile
+        .rules
+        .iter()
+        .find(|r| r.glyph_names.iter().any(|n| n == "uni1820.A.isol"))
+        .expect("uni1820.A.isol must be mapped");
+    let r_twin = profile
+        .rules
+        .iter()
+        .find(|r| r.glyph_names.iter().any(|n| n == "a1.isol"))
+        .expect("identical-SVG unmapped Hudum twin a1.isol must be unified automatically");
+    assert_eq!(r_twin.kind, RuleKind::Units);
+    assert_eq!(r_twin.forms, r_orig.forms);
+    assert!(!r_orig.review);
+    assert!(!r_twin.review);
+    assert!(
+        !r_twin.note.contains("same-letter slot collision"),
+        "identical-SVG twins must never be flagged as same-letter slot collision"
+    );
+
+    // Extended Mongolian glyph must remain excluded (never pulled into Hudum rules via SVG match).
+    assert!(
+        !profile
+            .rules
+            .iter()
+            .any(|r| r.glyph_names.iter().any(|n| n == "uni1843.todo_e")),
+        "Extended Mongolian glyphs must not be unified into Hudum rules"
+    );
+
+    // Full-font GID audit confirms 0 unmapped Hudum and 1 excluded Extended Mongolian glyph (+ .notdef).
+    let audit = audit_font_gids(&ttf, 0, &profile).unwrap();
+    assert_eq!(audit.mapped_hudum_count, 2);
+    assert_eq!(audit.unmapped_hudum_count, 0);
+    assert_eq!(audit.excluded_other_count, 2); // GID #0 (.notdef) + GID #3 (Todo)
+}
+
+#[test]
+fn studio_grouped_inheritance_html_and_method_a_export_contract() {
+    let bytes = noto_bytes();
+    let draft = generate_draft_profile(&bytes, 0, Some("grouped-studio-test")).unwrap();
+    let html = render_calibration_html(&bytes, 0, &draft).unwrap();
+
+    // 1. Grouped Same-Mapping Inheritance View UI markers & default state.
+    assert!(html.contains("id=\"viewGroupedBtn\""));
+    assert!(html.contains("id=\"viewPerGidBtn\""));
+    assert!(html.contains("🔗 同映射聚合组 (Grouped View)"));
+    assert!(html.contains("📋 单字形明细 (Per-GID View)"));
+    assert!(html.contains("let viewMode = 'grouped';"));
+    assert!(html.contains("const detachedGids = new Set();"));
+    assert!(html.contains("function computeGroupKey(c)"));
+    assert!(html.contains("function buildDisplayItems(cardsList, mode)"));
+    assert!(html.contains("function buildGroupCardElement(group)"));
+    assert!(html.contains("✂️ 拆出"));
+    assert!(html.contains("🔗 并入同映射组"));
+    assert!(html.contains("≡同形"));
+    assert!(html.contains("🔗 聚合组 · "));
+
+    // 2. Method A expanded 1-rule-per-GID export & multi-card import matching.
+    assert!(html.contains("function buildExportProfileResult()"));
+    assert!(html.contains("const ordered = [...CARDS].sort((a, b) => a.gid - b.gid);"));
+    assert!(html.contains("function findMatchingCardsForImportedRule(rule)"));
+
+    // 3. Fingerprinted localStorage key + safe legacy migration + detached_gids persistence.
+    assert!(html.contains("const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v2:'"));
+    assert!(html.contains("function canSafelyMigrateLegacySnapshot(parsed)"));
+    assert!(html.contains("detached_gids: Array.from(detachedGids)"));
+
+    // 4. Strict XSS / DOM / WebView hygiene invariants.
+    assert!(!html.contains(".innerHTML"));
+    assert!(!html.contains("alert("));
+    assert!(!html.contains("confirm("));
+    assert!(!html.contains("prompt("));
+    assert!(!html.contains("style=\""));
+    assert!(!html.contains("URL.createObjectURL"));
+}

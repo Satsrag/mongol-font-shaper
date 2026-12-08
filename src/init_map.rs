@@ -276,9 +276,15 @@ pub fn generate_draft_profile_with_encoding(
         cps.dedup();
     }
 
+    let font_ref = FontRef::from_index(font_bytes, face_index).map_err(|e| {
+        Error::InvalidFont(format!(
+            "read-fonts failed to parse font header: {e} / 字体表头解析失败: {e}"
+        ))
+    })?;
+
     let rules = match effective_encoding_class {
         EncodingClass::Unicode => {
-            generate_unicode_rules(&font, num_glyphs, &gid_to_name, &gid_to_cps)?
+            generate_unicode_rules(&font, &font_ref, num_glyphs, &gid_to_name, &gid_to_cps)?
         }
         EncodingClass::Pua | EncodingClass::Z52 | EncodingClass::LatinMapped => {
             generate_codepoint_rules(
@@ -888,8 +894,72 @@ fn infer_base_hudum_letter_cp(
     None
 }
 
+type SvgOutlineSig = (String, [i32; 4]);
+
+struct SlotCollisionCtx<'a> {
+    base_slot_groups: &'a HashMap<(u32, usize, String), Vec<u16>>,
+    inferred_gids: &'a HashSet<u16>,
+    resolved_forms_by_gid: &'a HashMap<u16, PositionalForms>,
+    gid_to_svg: &'a HashMap<u16, SvgOutlineSig>,
+}
+
+/// Detect true competing `same-letter slot collision` siblings for a single `units` GID.
+///
+/// Only flags a sibling `sg` when:
+/// 1. `sg` shares `(base_cp, observed_slot, slot_val)` with `gid`,
+/// 2. `sg` does NOT draw the exact same non-empty normalized SVG path + bbox as `gid`, and
+/// 3. `sg` resolves to DIFFERENT 4-slot `PositionalForms` than `gid`.
+fn find_competing_slot_collisions(
+    gid: u16,
+    base_cp: u32,
+    forms: &PositionalForms,
+    observed_slots: &[bool; 4],
+    ctx: &SlotCollisionCtx<'_>,
+) -> (Vec<u16>, Vec<String>) {
+    let slot_strs = [&forms.isol, &forms.init, &forms.medi, &forms.fina];
+    let my_svg = ctx.gid_to_svg.get(&gid);
+    let mut sib_set = BTreeSet::new();
+    let mut collided_slots = Vec::new();
+
+    for (s, slot_val) in slot_strs.iter().enumerate() {
+        if !observed_slots[s] {
+            continue;
+        }
+        let Some(group) = ctx.base_slot_groups.get(&(base_cp, s, (*slot_val).clone())) else {
+            continue;
+        };
+        let competing: Vec<u16> = group
+            .iter()
+            .copied()
+            .filter(|&sg| {
+                if sg == gid {
+                    return false;
+                }
+                if let (Some(s1), Some(s2)) = (my_svg, ctx.gid_to_svg.get(&sg)) {
+                    if s1 == s2 {
+                        return false;
+                    }
+                }
+                ctx.resolved_forms_by_gid.get(&sg) != Some(forms)
+            })
+            .collect();
+        if !competing.is_empty()
+            && (ctx.inferred_gids.contains(&gid)
+                || competing.iter().any(|g| ctx.inferred_gids.contains(g)))
+        {
+            collided_slots.push(format!("{}={}", SLOT_NAMES[s], slot_val));
+            for sg in competing {
+                sib_set.insert(sg);
+            }
+        }
+    }
+
+    (sib_set.into_iter().collect(), collided_slots)
+}
+
 fn generate_unicode_rules(
     font: &Font,
+    font_ref: &FontRef<'_>,
     num_glyphs: usize,
     gid_to_name: &HashMap<u16, String>,
     gid_to_cps: &HashMap<u16, Vec<u32>>,
@@ -1038,6 +1108,20 @@ fn generate_unicode_rules(
         is_inferred: bool,
         slot_conflict_notes: Vec<String>,
         base_cp: Option<u32>,
+        svg_twin_conflict_note: Option<String>,
+    }
+
+    // Extract normalized SVG outline + bbox per GID for 100% identical-outline twin unification
+    // and false slot-collision suppression.
+    let upem = font.units_per_em();
+    let max_gid = num_glyphs.min(u16::MAX as usize) as u16;
+    let mut gid_to_svg: HashMap<u16, (String, [i32; 4])> = HashMap::new();
+    for gid in 1..max_gid {
+        if let Some(svg_sig) = extract_glyph_svg(font_ref, upem, GlyphId::new(u32::from(gid))) {
+            if !svg_sig.0.is_empty() {
+                gid_to_svg.insert(gid, svg_sig);
+            }
+        }
     }
 
     let mut sorted_gids: Vec<u16> = per_gid.keys().copied().collect();
@@ -1179,7 +1263,97 @@ fn generate_unicode_rules(
             is_inferred,
             slot_conflict_notes,
             base_cp,
+            svg_twin_conflict_note: None,
         });
+    }
+
+    // Pass 3: 100% Identical SVG Outline Equivalence — unify any unmapped pure-Hudum twin
+    // whose non-empty normalized SVG path + bbox byte-matches a mapped `units` glyph.
+    struct MappedSvgTwin {
+        gid: u16,
+        base_cp: Option<u32>,
+        forms: PositionalForms,
+    }
+    let hudum_gsub_closure = compute_hudum_gsub_closure(font_ref, gid_to_cps);
+    let resolved_gids: HashSet<u16> = resolved.iter().map(|r| r.gid).collect();
+    let mut svg_to_mapped_units: HashMap<&SvgOutlineSig, Vec<MappedSvgTwin>> = HashMap::new();
+    for item in &resolved {
+        if let ResolvedPayload::Units(forms) = &item.payload {
+            if let Some(svg_sig) = gid_to_svg.get(&item.gid) {
+                svg_to_mapped_units
+                    .entry(svg_sig)
+                    .or_default()
+                    .push(MappedSvgTwin {
+                        gid: item.gid,
+                        base_cp: item.base_cp,
+                        forms: forms.clone(),
+                    });
+            }
+        }
+    }
+
+    let mut unified_twins: Vec<ResolvedGid> = Vec::new();
+    for gid in 1..max_gid {
+        if resolved_gids.contains(&gid) {
+            continue;
+        }
+        let cps = gid_to_cps.get(&gid).map(Vec::as_slice).unwrap_or(&[]);
+        let has_hudum_cmap = cps.iter().any(|&c| is_hudum_unicode_cp(c));
+        let has_hudum_name = gid_to_name
+            .get(&gid)
+            .is_some_and(|n| is_pure_hudum_glyph_name(n));
+        let in_gsub = hudum_gsub_closure.contains(&gid);
+        if !(has_hudum_cmap || has_hudum_name || in_gsub) {
+            continue;
+        }
+        let Some(svg_sig) = gid_to_svg.get(&gid) else {
+            continue;
+        };
+        let Some(all_twins) = svg_to_mapped_units.get(svg_sig) else {
+            continue;
+        };
+        if all_twins.is_empty() {
+            continue;
+        }
+        let cand_base_cp = infer_base_hudum_letter_cp(gid, gid_to_name, gid_to_cps, &[]);
+        let same_cp_twins: Vec<&MappedSvgTwin> = match cand_base_cp {
+            Some(cp) => all_twins.iter().filter(|t| t.base_cp == Some(cp)).collect(),
+            None => Vec::new(),
+        };
+        let has_same_cp = !same_cp_twins.is_empty();
+        let chosen_pool: Vec<&MappedSvgTwin> = if has_same_cp {
+            same_cp_twins
+        } else {
+            all_twins.iter().collect()
+        };
+        let first_twin = chosen_pool[0];
+        let all_agree = chosen_pool.iter().all(|t| t.forms == first_twin.forms);
+        // Only unify across different letters if all mapped twins with this exact SVG agree on 4-slot forms;
+        // within the same base letter, always unify and flag for review if twins have distinct 4-slot forms.
+        if !has_same_cp && !all_agree {
+            continue;
+        }
+        let svg_twin_conflict_note = if !all_agree {
+            Some(format!(
+                "unified from identical-SVG twin #{} (multiple twin 4-slot forms exist; verify) / 与同轮廓字形 #{} 归并（存在多组候选四槽位，请核对）",
+                first_twin.gid, first_twin.gid
+            ))
+        } else {
+            None
+        };
+        per_gid.entry(gid).or_default();
+        unified_twins.push(ResolvedGid {
+            gid,
+            payload: ResolvedPayload::Units(first_twin.forms.clone()),
+            is_inferred: false,
+            slot_conflict_notes: Vec::new(),
+            base_cp: cand_base_cp.or(first_twin.base_cp),
+            svg_twin_conflict_note,
+        });
+    }
+    if !unified_twins.is_empty() {
+        resolved.extend(unified_twins);
+        resolved.sort_unstable_by_key(|r| r.gid);
     }
 
     let inferred_gids: HashSet<u16> = resolved
@@ -1187,6 +1361,19 @@ fn generate_unicode_rules(
         .filter(|r| r.is_inferred)
         .map(|r| r.gid)
         .collect();
+    let resolved_forms_by_gid: HashMap<u16, PositionalForms> = resolved
+        .iter()
+        .filter_map(|r| match &r.payload {
+            ResolvedPayload::Units(f) => Some((r.gid, f.clone())),
+            _ => None,
+        })
+        .collect();
+    let collision_ctx = SlotCollisionCtx {
+        base_slot_groups: &base_slot_groups,
+        inferred_gids: &inferred_gids,
+        resolved_forms_by_gid: &resolved_forms_by_gid,
+        gid_to_svg: &gid_to_svg,
+    };
 
     let mut out_rules = Vec::with_capacity(resolved.len());
     for item in resolved {
@@ -1199,27 +1386,20 @@ fn generate_unicode_rules(
             && matches!(item.payload, ResolvedPayload::Units(_))
             && is_multi_vowel_ligature_gid(gid, gid_to_name, &inf.probes);
 
-        let mut collision_siblings: Vec<u16> = Vec::new();
-        let mut collided_slots: Vec<String> = Vec::new();
-        if let (Some(cp), ResolvedPayload::Units(forms)) = (item.base_cp, &item.payload) {
-            let slot_strs = [&forms.isol, &forms.init, &forms.medi, &forms.fina];
-            let mut sib_set = std::collections::BTreeSet::new();
-            for (s, slot_val) in slot_strs.iter().enumerate() {
-                if !inf.slot_votes[s].is_empty() {
-                    if let Some(group) = base_slot_groups.get(&(cp, s, (*slot_val).clone())) {
-                        if group.len() > 1 && group.iter().any(|g| inferred_gids.contains(g)) {
-                            collided_slots.push(format!("{}={}", SLOT_NAMES[s], slot_val));
-                            for &sg in group {
-                                if sg != gid {
-                                    sib_set.insert(sg);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            collision_siblings = sib_set.into_iter().collect();
-        }
+        // Only flag `same-letter slot collision` when two GIDs under the same base codepoint collide
+        // on an observed slot AND draw distinct outlines AND resolve to DIFFERENT 4-slot PositionalForms.
+        let (collision_siblings, collided_slots) =
+            if let (Some(cp), ResolvedPayload::Units(forms)) = (item.base_cp, &item.payload) {
+                let observed_slots = [
+                    !inf.slot_votes[0].is_empty(),
+                    !inf.slot_votes[1].is_empty(),
+                    !inf.slot_votes[2].is_empty(),
+                    !inf.slot_votes[3].is_empty(),
+                ];
+                find_competing_slot_collisions(gid, cp, forms, &observed_slots, &collision_ctx)
+            } else {
+                (Vec::new(), Vec::new())
+            };
         let has_collision = !collision_siblings.is_empty();
         let noto_1x_div_reason = if is_noto_1x_naming {
             gid_to_name
@@ -1232,7 +1412,8 @@ fn generate_unicode_rules(
             || fvs_only
             || multi_vowel_ligature
             || has_collision
-            || noto_1x_div_reason.is_some();
+            || noto_1x_div_reason.is_some()
+            || item.svg_twin_conflict_note.is_some();
 
         let glyph_names = gid_to_name
             .get(&gid)
@@ -1268,6 +1449,9 @@ fn generate_unicode_rules(
         }
         if let Some(div_msg) = noto_1x_div_reason {
             reasons.push(div_msg);
+        }
+        if let Some(twin_msg) = item.svg_twin_conflict_note {
+            reasons.push(twin_msg);
         }
         if conflicting_votes {
             reasons.push(format!(
@@ -3867,6 +4051,31 @@ fn render_calibration_html_with_options(
   .m-pill-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
   .m-pill-unmapped {{ border-color: var(--m-danger); color: var(--m-danger); font-weight: 600; }}
   .m-pill-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
+  .m-pill-group {{ border-color: var(--m-accent); color: var(--m-accent); font-weight: 600; }}
+  .m-view-switch {{
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--m-input);
+  }}
+  .m-view-btn {{
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--m-muted);
+    padding: 6px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }}
+  .m-view-btn + .m-view-btn {{ border-left: 1px solid var(--m-border); }}
+  .m-view-btn.is-active {{
+    background: var(--m-accent);
+    color: #ffffff;
+    font-weight: 650;
+  }}
   .m-save-row {{
     display: flex;
     flex-wrap: wrap;
@@ -4027,7 +4236,7 @@ fn render_calibration_html_with_options(
   .m-pager-btns {{ display: flex; gap: 6px; align-items: center; }}
   .m-grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
     gap: 12px;
   }}
   .m-card {{
@@ -4039,6 +4248,10 @@ fn render_calibration_html_with_options(
     flex-direction: column;
     gap: 7px;
   }}
+  .m-card.is-group {{ border-left: 3px solid var(--m-accent); }}
+  @media (min-width: 720px) {{
+    .m-card.is-group-wide {{ grid-column: span 2; }}
+  }}
   .m-card.is-review {{ border-color: var(--m-warn); box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.2); }}
   .m-card.is-unmapped {{ border-color: var(--m-danger); box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.25); }}
   .m-card-head {{
@@ -4049,7 +4262,7 @@ fn render_calibration_html_with_options(
     flex-wrap: wrap;
   }}
   .m-gid-tag {{ font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }}
-  .m-badges {{ display: flex; gap: 4px; flex-wrap: wrap; }}
+  .m-badges {{ display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }}
   .m-badge {{
     font-size: 10.5px;
     padding: 2px 6px;
@@ -4062,6 +4275,105 @@ fn render_calibration_html_with_options(
   .m-badge.b-pua {{ border-color: var(--m-pua); color: var(--m-pua); }}
   .m-badge.b-review {{ border-color: var(--m-warn); color: var(--m-warn); }}
   .m-badge.b-gsub {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-badge.b-group {{ border-color: var(--m-accent); color: var(--m-accent); font-weight: 650; }}
+  .m-rejoin-btn {{
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--m-accent);
+    background: var(--m-input);
+    color: var(--m-accent);
+    cursor: pointer;
+    font-weight: 600;
+  }}
+  .m-rejoin-btn:hover {{ background: var(--m-accent); color: #ffffff; }}
+  .m-tile-grid {{
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    gap: 6px;
+    padding: 6px;
+    background: var(--m-input);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+  }}
+  .m-member-tile {{
+    background: var(--m-card);
+    border: 1px solid var(--m-border);
+    border-radius: 6px;
+    padding: 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }}
+  .m-member-tile.is-tile-review {{ border-color: var(--m-warn); }}
+  .m-tile-top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 3px;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }}
+  .m-tile-gid {{ font-weight: 700; color: var(--m-text); }}
+  .m-tile-tags {{ display: inline-flex; align-items: center; gap: 3px; }}
+  .m-mini-tag {{
+    font-size: 9.5px;
+    padding: 0 4px;
+    border-radius: 3px;
+    border: 1px solid var(--m-border);
+    color: var(--m-muted);
+  }}
+  .m-mini-tag.t-same-svg {{ border-color: var(--m-ok); color: var(--m-ok); }}
+  .m-review-dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--m-warn);
+    display: inline-block;
+    flex-shrink: 0;
+  }}
+  .m-tile-svg-box {{
+    height: 68px;
+    background: var(--m-svg-bg);
+    border: 1px solid var(--m-border);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }}
+  .m-tile-svg {{
+    width: 58px;
+    height: 58px;
+  }}
+  .m-tile-name {{
+    font-size: 10px;
+    color: var(--m-muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }}
+  .m-tile-probe {{
+    font-size: 11px;
+    color: var(--m-text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-family: "Noto Sans Mongolian", "Menk Qagan Tig", "Mongolian Baiti", sans-serif;
+  }}
+  .m-split-btn {{
+    font-size: 10px;
+    padding: 2px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--m-border);
+    background: var(--m-input);
+    color: var(--m-muted);
+    cursor: pointer;
+    margin-top: auto;
+  }}
+  .m-split-btn:hover {{ border-color: var(--m-warn); color: var(--m-warn); }}
   .m-svg-box {{
     height: 116px;
     background: var(--m-svg-bg);
@@ -4182,6 +4494,10 @@ fn render_calibration_html_with_options(
     <span class="m-save-pill" id="saveStatePill">💾 本地进度：未修改</span>
   </div>
   <div class="m-toolbar">
+    <div class="m-view-switch" role="group" aria-label="View mode">
+      <button type="button" class="m-view-btn is-active" id="viewGroupedBtn" data-view="grouped">🔗 同映射聚合组 (Grouped View)</button>
+      <button type="button" class="m-view-btn" id="viewPerGidBtn" data-view="per_gid">📋 单字形明细 (Per-GID View)</button>
+    </div>
     <button type="button" id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
     <select id="filterMode" aria-label="Filter GIDs">
 {filter_options_html}
@@ -4252,12 +4568,15 @@ const PROFILE_META = {meta_json};
 const CARDS = {cards_json};
 const IS_PUA_PROFILE = PROFILE_META.encoding_class === 'pua';
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft') + (PROFILE_META.font_fingerprint ? (':' + PROFILE_META.font_fingerprint) : '');
+const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft');
+const STORAGE_KEY = LEGACY_STORAGE_KEY + (PROFILE_META.font_fingerprint ? (':' + PROFILE_META.font_fingerprint) : '');
 const SAVE_TOKEN_EL = document.querySelector('meta[name="m-save-token"]');
 const SAVE_TOKEN = SAVE_TOKEN_EL ? (SAVE_TOKEN_EL.getAttribute('content') || '') : '';
 
 const ledgerBar = document.getElementById('ledgerBar');
 const grid = document.getElementById('cardGrid');
+const viewGroupedBtn = document.getElementById('viewGroupedBtn');
+const viewPerGidBtn = document.getElementById('viewPerGidBtn');
 const filterMode = document.getElementById('filterMode');
 const sortMode = document.getElementById('sortMode');
 const pageSizeSel = document.getElementById('pageSizeSel');
@@ -4277,13 +4596,27 @@ const importFileInput = document.getElementById('importFileInput');
 const modalStatusMsg = document.getElementById('modalStatusMsg');
 const downloadSandbox = document.getElementById('downloadSandbox');
 
+let viewMode = 'grouped';
 let currentPage = 0;
 let filteredList = [];
+let displayItems = [];
 let statusTimer = null;
+const detachedGids = new Set();
 
 // Capture immutable initial baseline before applying localStorage so diffs and resets are exact.
 const INITIAL_MAP = new Map();
 const GNAME_TO_GID = new Map();
+const GNAME_TO_GIDS = new Map();
+function indexGname(name, gid) {{
+  if (!name) return;
+  if (!GNAME_TO_GID.has(name)) GNAME_TO_GID.set(name, gid);
+  let set = GNAME_TO_GIDS.get(name);
+  if (!set) {{
+    set = new Set();
+    GNAME_TO_GIDS.set(name, set);
+  }}
+  set.add(gid);
+}}
 for (let i = 0; i < CARDS.length; i++) {{
   const c = CARDS[i];
   if (!c.forms) c.forms = {{ isol: '', init: '', medi: '', fina: '' }};
@@ -4300,23 +4633,31 @@ for (let i = 0; i < CARDS.length; i++) {{
     note: c.note || '',
     review: !!c.review
   }});
-  if (c.gname) GNAME_TO_GID.set(c.gname, c.gid);
+  if (c.gname) indexGname(c.gname, c.gid);
   if (Array.isArray(c.rnames)) {{
     for (const rn of c.rnames) {{
-      if (!GNAME_TO_GID.has(rn)) GNAME_TO_GID.set(rn, c.gid);
+      indexGname(rn, c.gid);
     }}
   }}
 }}
 
 const GID_TO_CARD = new Map();
 const CP_TO_CARD = new Map();
+const CP_TO_CARDS = new Map();
 for (let i = 0; i < CARDS.length; i++) {{
   const c = CARDS[i];
   GID_TO_CARD.set(c.gid, c);
   if (Array.isArray(c.cps)) {{
     for (const cpStr of c.cps) {{
       const normCp = String(cpStr || '').toUpperCase();
-      if (normCp && !CP_TO_CARD.has(normCp)) CP_TO_CARD.set(normCp, c);
+      if (!normCp) continue;
+      if (!CP_TO_CARD.has(normCp)) CP_TO_CARD.set(normCp, c);
+      let list = CP_TO_CARDS.get(normCp);
+      if (!list) {{
+        list = [];
+        CP_TO_CARDS.set(normCp, list);
+      }}
+      list.push(c);
     }}
   }}
 }}
@@ -4434,18 +4775,22 @@ function buildDiffSnapshot() {{
     version: 2,
     profile_id: PROFILE_META.id || 'draft',
     font_fingerprint: PROFILE_META.font_fingerprint || '',
+    total_gids: CARDS.length,
     saved_at: now.toISOString(),
     time_hms: formatTimeHMS(now),
     edit_count: count,
+    detached_gids: Array.from(detachedGids).sort((a, b) => a - b),
     edits
   }};
 }}
 
 function updateSavePill(count, hms, extraPrefix) {{
   const srvTag = SAVE_TOKEN ? '🟢 直写服务 · ' : '';
-  if (count > 0) {{
+  const detCount = detachedGids.size;
+  const detSuffix = detCount > 0 ? (' · ' + detCount + ' 项已拆出') : '';
+  if (count > 0 || detCount > 0) {{
     saveStatePill.className = 'm-save-pill is-dirty';
-    saveStatePill.textContent = (extraPrefix || (srvTag + '✅ 已自动保存本地进度')) + ' (' + count + ' 项修改 · ' + hms + ')';
+    saveStatePill.textContent = (extraPrefix || (srvTag + '✅ 已自动保存本地进度')) + ' (' + count + ' 项修改' + detSuffix + ' · ' + hms + ')';
   }} else {{
     saveStatePill.className = 'm-save-pill';
     saveStatePill.textContent = srvTag + '💾 本地进度：未修改';
@@ -4455,7 +4800,7 @@ function updateSavePill(count, hms, extraPrefix) {{
 function persistToLocalStorage() {{
   const snap = buildDiffSnapshot();
   try {{
-    if (snap.edit_count === 0) {{
+    if (snap.edit_count === 0 && snap.detached_gids.length === 0) {{
       localStorage.removeItem(STORAGE_KEY);
     }} else {{
       localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
@@ -4485,9 +4830,49 @@ function applyCardEditObject(targetCard, ed) {{
   return true;
 }}
 
+function canSafelyMigrateLegacySnapshot(parsed) {{
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (parsed.font_fingerprint && PROFILE_META.font_fingerprint && parsed.font_fingerprint !== PROFILE_META.font_fingerprint) {{
+    return false;
+  }}
+  if (typeof parsed.total_gids === 'number' && parsed.total_gids !== CARDS.length) {{
+    return false;
+  }}
+  const editsObj = (parsed.edits && typeof parsed.edits === 'object') ? parsed.edits : parsed;
+  if (!editsObj || typeof editsObj !== 'object') return false;
+  const entries = Object.entries(editsObj);
+  if (entries.length === 0) return false;
+  for (const [gidStr, ed] of entries) {{
+    const gidNum = Number(gidStr);
+    if (!Number.isInteger(gidNum) || !GID_TO_CARD.has(gidNum)) return false;
+    const card = GID_TO_CARD.get(gidNum);
+    if (ed && typeof ed === 'object') {{
+      if (ed.gname && card.gname && ed.gname !== card.gname) return false;
+      if (ed.gname && !card.gname && !GNAME_TO_GID.has(ed.gname)) return false;
+      if (ed.pua_cp) {{
+        const normPua = String(ed.pua_cp).toUpperCase();
+        const cardPuas = cardPuaCodepoints(card).map(s => s.toUpperCase());
+        if (!cardPuas.includes(normPua)) return false;
+      }}
+    }}
+  }}
+  return true;
+}}
+
 function restoreFromLocalStorage() {{
   try {{
-    const raw = localStorage.getItem(STORAGE_KEY);
+    let raw = localStorage.getItem(STORAGE_KEY);
+    let migratedFromLegacy = false;
+    if (!raw && STORAGE_KEY !== LEGACY_STORAGE_KEY) {{
+      const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacyRaw) {{
+        const legacyParsed = JSON.parse(legacyRaw);
+        if (canSafelyMigrateLegacySnapshot(legacyParsed)) {{
+          raw = legacyRaw;
+          migratedFromLegacy = true;
+        }}
+      }}
+    }}
     if (!raw) {{
       updateSavePill(0, '', '');
       return;
@@ -4497,6 +4882,13 @@ function restoreFromLocalStorage() {{
       ? parsed.edits
       : parsed;
     if (!editsObj || typeof editsObj !== 'object') return;
+    detachedGids.clear();
+    if (parsed && Array.isArray(parsed.detached_gids)) {{
+      for (const dg of parsed.detached_gids) {{
+        const n = Number(dg);
+        if (Number.isInteger(n) && GID_TO_CARD.has(n)) detachedGids.add(n);
+      }}
+    }}
     let applied = 0;
     const fpMismatch = Boolean(
       parsed && typeof parsed === 'object' && parsed.font_fingerprint && PROFILE_META.font_fingerprint
@@ -4522,11 +4914,12 @@ function restoreFromLocalStorage() {{
         applied++;
       }}
     }}
-    const snap = buildDiffSnapshot();
+    const snap = migratedFromLegacy ? persistToLocalStorage() : buildDiffSnapshot();
     const hms = (parsed && parsed.time_hms) ? parsed.time_hms : snap.time_hms;
     updateSavePill(snap.edit_count, hms, '');
-    if (applied > 0 && snap.edit_count > 0) {{
-      showBanner(statusMsg, '✅ 已自动恢复上次保存的本地进度（共 ' + snap.edit_count + ' 项修改 · ' + hms + '）', 'ok', 5000);
+    if ((applied > 0 && snap.edit_count > 0) || snap.detached_gids.length > 0) {{
+      const migNote = migratedFromLegacy ? '（已自动迁移旧版缓存）' : '';
+      showBanner(statusMsg, '✅ 已自动恢复上次保存的本地进度' + migNote + '（共 ' + snap.edit_count + ' 项修改 · ' + hms + '）', 'ok', 5000);
     }}
   }} catch (_err) {{
     updateSavePill(0, '', '');
@@ -4546,26 +4939,133 @@ function makePill(label, cls, targetFilter) {{
   return btn;
 }}
 
+function computeGroupKey(c) {{
+  if (detachedGids.has(c.gid)) return null;
+  const k = c.kind || 'ignore';
+  if (k === 'units') {{
+    const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+    return 'units|' + (f.isol || '').trim() + '|' + (f.init || '').trim() + '|' + (f.medi || '').trim() + '|' + (f.fina || '').trim();
+  }}
+  if (k === 'control') {{
+    return 'control|' + ((c.control && c.control.trim()) ? c.control.trim() : 'Mvs');
+  }}
+  if (k === 'silent' || k === 'visible_fvs' || k === 'not_def') {{
+    return 'kind|' + k;
+  }}
+  if (k === 'passthrough') {{
+    return null;
+  }}
+  // Never lump `ignore` / unmapped candidates with different outlines together:
+  // only group strictly by 100% identical non-empty SVG path + bbox within the same bucket.
+  if (c.svg && Array.isArray(c.bbox)) {{
+    const bTag = IS_PUA_PROFILE ? puaLedgerCategory(c) : effectiveBucket(c);
+    return 'ignore|' + bTag + '|svg:' + c.svg + '|' + c.bbox.join(',');
+  }}
+  return null;
+}}
+
+function cardSortUnitKey(c) {{
+  const f = c.forms || {{}};
+  return (f.medi || f.init || f.isol || f.fina || c.control || ('~' + (c.kind || 'ignore'))).trim();
+}}
+
+function buildDisplayItems(cardsList, mode) {{
+  const asc = [...cardsList].sort((a, b) => a.gid - b.gid);
+  if (mode !== 'grouped') {{
+    return asc.map(c => ({{
+      type: 'single',
+      card: c,
+      minGid: c.gid,
+      sortUnit: cardSortUnitKey(c)
+    }}));
+  }}
+
+  const groupsByKey = new Map();
+  const items = [];
+  for (let i = 0; i < asc.length; i++) {{
+    const c = asc[i];
+    const gk = computeGroupKey(c);
+    if (!gk) {{
+      items.push({{
+        type: 'single',
+        card: c,
+        minGid: c.gid,
+        sortUnit: cardSortUnitKey(c)
+      }});
+      continue;
+    }}
+    let grp = groupsByKey.get(gk);
+    if (!grp) {{
+      grp = {{
+        type: 'group',
+        key: gk,
+        members: [c],
+        minGid: c.gid,
+        sortUnit: cardSortUnitKey(c)
+      }};
+      groupsByKey.set(gk, grp);
+      items.push(grp);
+    }} else {{
+      grp.members.push(c);
+    }}
+  }}
+  for (let i = 0; i < items.length; i++) {{
+    const it = items[i];
+    if (it.type === 'group' && it.members.length === 1) {{
+      items[i] = {{
+        type: 'single',
+        card: it.members[0],
+        minGid: it.members[0].gid,
+        sortUnit: it.sortUnit
+      }};
+    }}
+  }}
+  return items;
+}}
+
+function countGroupedStats(cardsSubset) {{
+  const items = buildDisplayItems(cardsSubset, 'grouped');
+  let reviewGroups = 0;
+  for (let i = 0; i < items.length; i++) {{
+    const it = items[i];
+    const hasRev = it.type === 'group'
+      ? it.members.some(m => !!m.review)
+      : !!it.card.review;
+    if (hasRev) reviewGroups++;
+  }}
+  return {{ totalGroups: items.length, reviewGroups }};
+}}
+
 function updateLedger() {{
   if (IS_PUA_PROFILE) {{
     let hudum = 0, unmapped = 0, punct = 0, ext = 0, other = 0, totalReview = 0;
+    const hudumCards = [];
     for (let i = 0; i < CARDS.length; i++) {{
       const c = CARDS[i];
       const cat = puaLedgerCategory(c);
-      if (cat === 'pua_hudum') hudum++;
-      else if (cat === 'pua_unmapped') unmapped++;
-      else if (cat === 'pua_punct') punct++;
-      else if (cat === 'pua_ext') ext++;
-      else other++;
+      if (cat === 'pua_hudum') {{
+        hudum++;
+        hudumCards.push(c);
+      }} else if (cat === 'pua_unmapped') {{
+        unmapped++;
+      }} else if (cat === 'pua_punct') {{
+        punct++;
+      }} else if (cat === 'pua_ext') {{
+        ext++;
+      }} else {{
+        other++;
+      }}
       if (c.kind && c.kind !== 'ignore' && c.review) totalReview++;
     }}
+    const grpStats = countGroupedStats(hudumCards);
     ledgerBar.replaceChildren();
     ledgerBar.appendChild(makePill('Total GIDs: ' + CARDS.length, '', 'all_gids'));
     const eq = document.createElement('span');
     eq.textContent = '=';
     ledgerBar.appendChild(eq);
     ledgerBar.appendChild(makePill('Hudum PUA: ' + hudum, 'm-pill-mapped', 'mapped_only'));
-    ledgerBar.appendChild(makePill('Review: ' + totalReview + ' (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
+    ledgerBar.appendChild(makePill('🔗 Groups: ' + grpStats.totalGroups + ' (← ' + hudum + ' GIDs)', 'm-pill-group', 'mapped_only'));
+    ledgerBar.appendChild(makePill('Review: ' + totalReview + ' GIDs / ' + grpStats.reviewGroups + ' groups (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
     const p1 = document.createElement('span');
     p1.textContent = '+';
     ledgerBar.appendChild(p1);
@@ -4586,11 +5086,13 @@ function updateLedger() {{
   }}
 
   let mapped = 0, reviewMapped = 0, unmapped = 0, pua = 0, other = 0;
+  const mappedCards = [];
   for (let i = 0; i < CARDS.length; i++) {{
     const c = CARDS[i];
     const b = effectiveBucket(c);
     if (b === 'mapped_hudum') {{
       mapped++;
+      mappedCards.push(c);
       if (c.review) reviewMapped++;
     }} else if (b === 'unmapped_hudum') {{
       unmapped++;
@@ -4600,13 +5102,15 @@ function updateLedger() {{
       other++;
     }}
   }}
+  const grpStats = countGroupedStats(mappedCards);
   ledgerBar.replaceChildren();
   ledgerBar.appendChild(makePill('Total GIDs: ' + CARDS.length, '', 'all_gids'));
   const eq = document.createElement('span');
   eq.textContent = '=';
   ledgerBar.appendChild(eq);
   ledgerBar.appendChild(makePill('Hudum Mapped: ' + mapped, 'm-pill-mapped', 'mapped_only'));
-  ledgerBar.appendChild(makePill('Review: ' + reviewMapped + ' (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
+  ledgerBar.appendChild(makePill('🔗 Groups: ' + grpStats.totalGroups + ' (← ' + mapped + ' GIDs)', 'm-pill-group', 'mapped_only'));
+  ledgerBar.appendChild(makePill('Review: ' + reviewMapped + ' GIDs / ' + grpStats.reviewGroups + ' groups (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
   const p1 = document.createElement('span');
   p1.textContent = '+';
   ledgerBar.appendChild(p1);
@@ -4729,40 +5233,52 @@ function syncCardAppearance(cardEl, badgeWrap, c) {{
       rSpan.textContent = 'Review';
       badgeWrap.appendChild(rSpan);
     }}
-    return;
-  }}
-
-  const b = effectiveBucket(c);
-  cardEl.className = 'm-card'
-    + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
-
-  const bSpan = document.createElement('span');
-  if (b === 'mapped_hudum') {{
-    bSpan.className = 'm-badge b-mapped';
-    bSpan.textContent = 'Mapped';
-  }} else if (b === 'unmapped_hudum') {{
-    bSpan.className = 'm-badge b-unmapped';
-    bSpan.textContent = '🚨 Unmapped Hudum';
-  }} else if (b === 'pua_only') {{
-    bSpan.className = 'm-badge b-pua';
-    bSpan.textContent = 'PUA-only';
   }} else {{
-    bSpan.className = 'm-badge';
-    bSpan.textContent = 'Excluded';
-  }}
-  badgeWrap.appendChild(bSpan);
+    const b = effectiveBucket(c);
+    cardEl.className = 'm-card'
+      + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
 
-  if (c.gsub) {{
-    const gSpan = document.createElement('span');
-    gSpan.className = 'm-badge b-gsub';
-    gSpan.textContent = 'GSUB';
-    badgeWrap.appendChild(gSpan);
+    const bSpan = document.createElement('span');
+    if (b === 'mapped_hudum') {{
+      bSpan.className = 'm-badge b-mapped';
+      bSpan.textContent = 'Mapped';
+    }} else if (b === 'unmapped_hudum') {{
+      bSpan.className = 'm-badge b-unmapped';
+      bSpan.textContent = '🚨 Unmapped Hudum';
+    }} else if (b === 'pua_only') {{
+      bSpan.className = 'm-badge b-pua';
+      bSpan.textContent = 'PUA-only';
+    }} else {{
+      bSpan.className = 'm-badge';
+      bSpan.textContent = 'Excluded';
+    }}
+    badgeWrap.appendChild(bSpan);
+
+    if (c.gsub) {{
+      const gSpan = document.createElement('span');
+      gSpan.className = 'm-badge b-gsub';
+      gSpan.textContent = 'GSUB';
+      badgeWrap.appendChild(gSpan);
+    }}
+    if (c.review) {{
+      const rSpan = document.createElement('span');
+      rSpan.className = 'm-badge b-review';
+      rSpan.textContent = 'Review';
+      badgeWrap.appendChild(rSpan);
+    }}
   }}
-  if (c.review) {{
-    const rSpan = document.createElement('span');
-    rSpan.className = 'm-badge b-review';
-    rSpan.textContent = 'Review';
-    badgeWrap.appendChild(rSpan);
+  if (detachedGids.has(c.gid)) {{
+    const rejoinBtn = document.createElement('button');
+    rejoinBtn.type = 'button';
+    rejoinBtn.className = 'm-rejoin-btn';
+    rejoinBtn.textContent = '🔗 并入同映射组';
+    rejoinBtn.addEventListener('click', () => {{
+      detachedGids.delete(c.gid);
+      persistToLocalStorage();
+      recomputeAndRender();
+      showBanner(statusMsg, '🔗 GID #' + c.gid + ' 已重新并入同映射聚合组。 / Rejoined matching mapping group.', 'info', 3500);
+    }});
+    badgeWrap.appendChild(rejoinBtn);
   }}
 }}
 
@@ -5010,29 +5526,430 @@ function buildCardElement(c) {{
   return card;
 }}
 
+function syncGroupCardAppearance(cardEl, badgeWrap, members) {{
+  badgeWrap.replaceChildren();
+  const anyReview = members.some(m => !!m.review);
+  const revCount = members.filter(m => !!m.review).length;
+  const anyUnmapped = members.some(m => IS_PUA_PROFILE ? puaLedgerCategory(m) === 'pua_unmapped' : effectiveBucket(m) === 'unmapped_hudum');
+  const anyGsub = members.some(m => !!m.gsub);
+  cardEl.className = 'm-card is-group'
+    + (members.length >= 4 ? ' is-group-wide' : '')
+    + (anyUnmapped ? ' is-unmapped' : (anyReview ? ' is-review' : ''));
+
+  const gBadge = document.createElement('span');
+  gBadge.className = 'm-badge b-group';
+  gBadge.textContent = '🔗 聚合组 · ' + members.length + ' 个字形';
+  badgeWrap.appendChild(gBadge);
+
+  const firstKind = members[0].kind || 'ignore';
+  if (firstKind !== 'ignore') {{
+    const mBadge = document.createElement('span');
+    mBadge.className = 'm-badge b-mapped';
+    mBadge.textContent = firstKind === 'control' ? 'Control' : (firstKind === 'units' ? 'Mapped' : firstKind);
+    badgeWrap.appendChild(mBadge);
+  }} else if (anyUnmapped) {{
+    const uBadge = document.createElement('span');
+    uBadge.className = 'm-badge b-unmapped';
+    uBadge.textContent = '🚨 Unmapped';
+    badgeWrap.appendChild(uBadge);
+  }}
+
+  if (anyGsub) {{
+    const gsBadge = document.createElement('span');
+    gsBadge.className = 'm-badge b-gsub';
+    gsBadge.textContent = 'GSUB';
+    badgeWrap.appendChild(gsBadge);
+  }}
+  if (anyReview) {{
+    const rBadge = document.createElement('span');
+    rBadge.className = 'm-badge b-review';
+    rBadge.textContent = revCount === members.length ? 'Needs Review' : ('Review ' + revCount + '/' + members.length);
+    badgeWrap.appendChild(rBadge);
+  }}
+}}
+
+function buildGroupCardElement(group) {{
+  const members = group.members;
+  const lead = members[0];
+  if (!lead.forms) lead.forms = {{ isol: '', init: '', medi: '', fina: '' }};
+  const card = document.createElement('div');
+  card.id = 'gid-group-' + group.minGid;
+
+  const head = document.createElement('div');
+  head.className = 'm-card-head';
+  const gidSummary = document.createElement('span');
+  gidSummary.className = 'm-gid-tag';
+  const gidList = members.slice(0, 4).map(m => '#' + m.gid).join(', ');
+  const gidMore = members.length > 4 ? (' +' + (members.length - 4)) : '';
+  gidSummary.textContent = gidList + gidMore;
+  const badgeWrap = document.createElement('div');
+  badgeWrap.className = 'm-badges';
+  head.appendChild(gidSummary);
+  head.appendChild(badgeWrap);
+  card.appendChild(head);
+
+  syncGroupCardAppearance(card, badgeWrap, members);
+
+  // Side-by-side Tiled SVG Thumbnail Strip/Grid — every member GID outline is 100% visible!
+  const tileGrid = document.createElement('div');
+  tileGrid.className = 'm-tile-grid';
+  const seenSvgs = new Set();
+  const tileReviewRefs = [];
+
+  for (let i = 0; i < members.length; i++) {{
+    const m = members[i];
+    if (!m.forms) m.forms = {{ isol: '', init: '', medi: '', fina: '' }};
+    const svgSig = m.svg ? (m.svg + '|' + (m.bbox || []).join(',')) : '';
+    const isSameSvg = Boolean(svgSig && seenSvgs.has(svgSig));
+    if (svgSig) seenSvgs.add(svgSig);
+
+    const tile = document.createElement('div');
+    tile.className = 'm-member-tile' + (m.review ? ' is-tile-review' : '');
+
+    const tTop = document.createElement('div');
+    tTop.className = 'm-tile-top';
+    const tGid = document.createElement('span');
+    tGid.className = 'm-tile-gid';
+    tGid.textContent = '#' + m.gid;
+    const tTags = document.createElement('span');
+    tTags.className = 'm-tile-tags';
+    if (isSameSvg) {{
+      const sameTag = document.createElement('span');
+      sameTag.className = 'm-mini-tag t-same-svg';
+      sameTag.textContent = '≡同形';
+      sameTag.title = '100% identical SVG outline to an earlier member / 与前序成员 SVG 轮廓完全一致';
+      tTags.appendChild(sameTag);
+    }}
+    const revDot = document.createElement('span');
+    revDot.className = m.review ? 'm-review-dot' : 'm-review-dot m-hidden';
+    revDot.title = 'Needs Review / 待复核';
+    tTags.appendChild(revDot);
+    tileReviewRefs.push({{ tile, revDot, member: m }});
+    tTop.appendChild(tGid);
+    tTop.appendChild(tTags);
+    tile.appendChild(tTop);
+
+    const tSvgBox = document.createElement('div');
+    tSvgBox.className = 'm-tile-svg-box';
+    if (m.svg) {{
+      const svgEl = document.createElementNS(SVG_NS, 'svg');
+      svgEl.setAttribute('class', 'm-glyph-svg m-tile-svg');
+      svgEl.setAttribute('viewBox', m.bbox.join(' '));
+      const pathEl = document.createElementNS(SVG_NS, 'path');
+      pathEl.setAttribute('d', m.svg);
+      svgEl.appendChild(pathEl);
+      tSvgBox.appendChild(svgEl);
+    }} else {{
+      const zero = document.createElement('span');
+      zero.className = 'm-zero-ink';
+      zero.textContent = '(Zero-ink)';
+      tSvgBox.appendChild(zero);
+    }}
+    tile.appendChild(tSvgBox);
+
+    const tName = document.createElement('div');
+    tName.className = 'm-tile-name';
+    const puaList = cardPuaCodepoints(m);
+    const labelText = (IS_PUA_PROFILE && puaList.length > 0)
+      ? (puaList[0] + (m.gname ? (' ' + m.gname) : ''))
+      : (m.gname || ((m.cps && m.cps.length > 0) ? m.cps.join(',') : '(nameless)'));
+    tName.textContent = labelText;
+    tName.title = labelText + ((m.cps && m.cps.length > 0) ? (' · cmap: ' + m.cps.join(', ')) : '');
+    tile.appendChild(tName);
+
+    if (m.probes && m.probes.length > 0) {{
+      const tProbe = document.createElement('div');
+      tProbe.className = 'm-tile-probe';
+      const pText = m.probes[0].text + '[' + m.probes[0].glyph_index + ']';
+      tProbe.textContent = pText;
+      tProbe.title = m.probes.map(p => p.text + '[' + p.glyph_index + ']').join(' · ');
+      tile.appendChild(tProbe);
+    }}
+
+    if (members.length > 1) {{
+      const splitBtn = document.createElement('button');
+      splitBtn.type = 'button';
+      splitBtn.className = 'm-split-btn';
+      splitBtn.textContent = '✂️ 拆出';
+      splitBtn.title = 'Detach GID #' + m.gid + ' into its own standalone card / 将此字形拆出独立编辑';
+      splitBtn.addEventListener('click', () => {{
+        detachedGids.add(m.gid);
+        persistToLocalStorage();
+        recomputeAndRender();
+        showBanner(statusMsg, '✂️ 已将 GID #' + m.gid + ' 拆出为独立卡片（可随时点击「🔗 并入同映射组」恢复）。', 'info', 4000);
+      }});
+      tile.appendChild(splitBtn);
+    }}
+
+    tileGrid.appendChild(tile);
+  }}
+  card.appendChild(tileGrid);
+
+  // Compact deduplicated review notes preview across members
+  const uniqueNotes = [];
+  const noteSeen = new Set();
+  for (const m of members) {{
+    const nt = (m.note || '').trim();
+    if (nt && !noteSeen.has(nt)) {{
+      noteSeen.add(nt);
+      uniqueNotes.push(nt);
+    }}
+  }}
+  if (uniqueNotes.length > 0) {{
+    const nDiv = document.createElement('div');
+    nDiv.className = 'm-note-box';
+    const preview = uniqueNotes.slice(0, 2).join('  |  ');
+    nDiv.textContent = preview + (uniqueNotes.length > 2 ? ('  (+ ' + (uniqueNotes.length - 2) + ' more notes)') : '');
+    card.appendChild(nDiv);
+  }}
+
+  // Master Shared Editor — updates ALL member GIDs simultaneously
+  const kindRow = document.createElement('div');
+  kindRow.className = 'm-field';
+  const kindLbl = document.createElement('label');
+  kindLbl.textContent = 'Kind/状态';
+  const kindSel = document.createElement('select');
+  const kindOptions = [
+    ['ignore', 'ignore / unmapped (不导出)'],
+    ['units', 'units (四槽位字形单元)'],
+    ['control', 'control (控制符 Mvs/Nirugu)'],
+    ['silent', 'silent (静默零宽)'],
+    ['passthrough', 'passthrough (原样透传)'],
+    ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
+    ['not_def', 'not_def (缺字报错)']
+  ];
+  for (const [val, text] of kindOptions) {{
+    const opt = document.createElement('option');
+    opt.value = val;
+    opt.textContent = text;
+    if (lead.kind === val) opt.selected = true;
+    kindSel.appendChild(opt);
+  }}
+  kindRow.appendChild(kindLbl);
+  kindRow.appendChild(kindSel);
+  card.appendChild(kindRow);
+
+  const slotsGrid = document.createElement('div');
+  slotsGrid.className = 'm-slots-grid';
+  const slotDefs = [
+    ['isol', 'isol (孤立)'],
+    ['init', 'init (词首)'],
+    ['medi', 'medi (词中)'],
+    ['fina', 'fina (词尾)']
+  ];
+  const slotInputs = {{}};
+  for (const [sKey, sLabel] of slotDefs) {{
+    const cell = document.createElement('div');
+    cell.className = 'm-slot-cell';
+    const lbl = document.createElement('span');
+    lbl.className = 'm-slot-lbl';
+    lbl.textContent = sLabel;
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.className = 'm-slot-inp';
+    inp.setAttribute('data-slot', sKey);
+    inp.value = lead.forms[sKey] || '';
+    inp.placeholder = 'e.g. O:' + (sKey === 'isol' ? 'init' : (sKey === 'fina' ? 'medi' : sKey));
+    slotInputs[sKey] = inp;
+    cell.appendChild(lbl);
+    cell.appendChild(inp);
+    slotsGrid.appendChild(cell);
+  }}
+  card.appendChild(slotsGrid);
+
+  const ctrlRow = document.createElement('div');
+  ctrlRow.className = 'm-field';
+  const ctrlLbl = document.createElement('label');
+  ctrlLbl.textContent = 'Control';
+  const ctrlSel = document.createElement('select');
+  for (const cu of ['Mvs', 'Nirugu']) {{
+    const opt = document.createElement('option');
+    opt.value = cu;
+    opt.textContent = cu;
+    if ((lead.control || 'Mvs') === cu) opt.selected = true;
+    ctrlSel.appendChild(opt);
+  }}
+  ctrlRow.appendChild(ctrlLbl);
+  ctrlRow.appendChild(ctrlSel);
+  card.appendChild(ctrlRow);
+
+  function syncGroupModeVisibility() {{
+    const k = lead.kind || 'ignore';
+    const showSlots = (k === 'units' || k === 'ignore');
+    slotsGrid.className = showSlots ? 'm-slots-grid' : 'm-slots-grid m-hidden';
+    ctrlRow.className = (k === 'control') ? 'm-field' : 'm-field m-hidden';
+    for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+      const isEmpty = !(lead.forms[sKey] && lead.forms[sKey].trim());
+      slotInputs[sKey].className = 'm-slot-inp' + ((k === 'units' && isEmpty) ? ' is-empty-slot' : '');
+    }}
+  }}
+  syncGroupModeVisibility();
+
+  const noteRow = document.createElement('div');
+  noteRow.className = 'm-field';
+  const noteLbl = document.createElement('label');
+  noteLbl.textContent = 'Note/备注';
+  const noteInp = document.createElement('input');
+  noteInp.type = 'text';
+  const allSameNote = members.every(m => (m.note || '') === (lead.note || ''));
+  noteInp.value = allSameNote ? (lead.note || '') : '';
+  noteInp.placeholder = allSameNote
+    ? 'Batch note for all ' + members.length + ' GIDs / 同步写入组内全部 ' + members.length + ' 个字形备注'
+    : 'Members have distinct notes — type to overwrite all ' + members.length + ' / 组内备注各异，输入将统一覆盖';
+  noteRow.appendChild(noteLbl);
+  noteRow.appendChild(noteInp);
+  card.appendChild(noteRow);
+
+  const chkRow = document.createElement('label');
+  chkRow.className = 'm-check-row';
+  const chkLeft = document.createElement('span');
+  chkLeft.className = 'm-chk-left';
+  const chk = document.createElement('input');
+  chk.type = 'checkbox';
+  const revCntInit = members.filter(m => !!m.review).length;
+  chk.checked = revCntInit > 0;
+  chk.indeterminate = revCntInit > 0 && revCntInit < members.length;
+  const chkTxt = document.createElement('span');
+  chkTxt.textContent = 'Needs Review / 待复核 (整组 ' + members.length + ' 个字形)';
+  chkLeft.appendChild(chk);
+  chkLeft.appendChild(chkTxt);
+  chkRow.appendChild(chkLeft);
+  card.appendChild(chkRow);
+
+  kindSel.addEventListener('change', () => {{
+    const nextKind = kindSel.value;
+    for (const m of members) {{
+      m.kind = nextKind;
+      if (nextKind === 'control' && !m.control) {{
+        m.control = ctrlSel.value || 'Mvs';
+      }}
+    }}
+    setStatusError('');
+    syncGroupModeVisibility();
+    syncGroupCardAppearance(card, badgeWrap, members);
+    updateLedger();
+    persistToLocalStorage();
+  }});
+
+  for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
+    slotInputs[sKey].addEventListener('input', () => {{
+      const v = slotInputs[sKey].value.trim();
+      for (const m of members) {{
+        m.forms[sKey] = v;
+      }}
+      syncGroupModeVisibility();
+      persistToLocalStorage();
+    }});
+    slotInputs[sKey].addEventListener('change', () => {{
+      const v = slotInputs[sKey].value.trim();
+      const othersEmpty = ['isol', 'init', 'medi', 'fina']
+        .filter(k => k !== sKey)
+        .every(k => !(lead.forms[k] && lead.forms[k].trim()));
+      let autoForms = null;
+      if (v && othersEmpty) {{
+        autoForms = derivePositionalFormsJs(v);
+      }}
+      for (const m of members) {{
+        m.forms[sKey] = v;
+        if (autoForms) {{
+          for (const k of ['isol', 'init', 'medi', 'fina']) {{
+            if (!m.forms[k]) m.forms[k] = autoForms[k];
+          }}
+        }}
+        if (v && m.kind === 'ignore') {{
+          m.kind = 'units';
+        }}
+      }}
+      if (autoForms) {{
+        for (const k of ['isol', 'init', 'medi', 'fina']) {{
+          if (!slotInputs[k].value.trim() && autoForms[k]) {{
+            slotInputs[k].value = autoForms[k];
+          }}
+        }}
+      }}
+      if (v && kindSel.value === 'ignore') {{
+        kindSel.value = 'units';
+      }}
+      setStatusError('');
+      syncGroupModeVisibility();
+      syncGroupCardAppearance(card, badgeWrap, members);
+      updateLedger();
+      persistToLocalStorage();
+    }});
+  }}
+
+  ctrlSel.addEventListener('change', () => {{
+    const val = ctrlSel.value;
+    for (const m of members) {{
+      m.control = val;
+    }}
+    persistToLocalStorage();
+  }});
+
+  function syncBatchNote() {{
+    const val = noteInp.value.trim();
+    for (const m of members) {{
+      m.note = val;
+    }}
+    persistToLocalStorage();
+  }}
+  noteInp.addEventListener('input', syncBatchNote);
+  noteInp.addEventListener('change', syncBatchNote);
+
+  chk.addEventListener('change', () => {{
+    chk.indeterminate = false;
+    const nextRev = chk.checked;
+    for (const ref of tileReviewRefs) {{
+      ref.member.review = nextRev;
+      ref.tile.className = 'm-member-tile' + (nextRev ? ' is-tile-review' : '');
+      ref.revDot.className = nextRev ? 'm-review-dot' : 'm-review-dot m-hidden';
+    }}
+    syncGroupCardAppearance(card, badgeWrap, members);
+    updateLedger();
+    persistToLocalStorage();
+  }});
+
+  return card;
+}}
+
 function renderPage() {{
   const pageSize = Number(pageSizeSel.value) || 120;
-  const total = filteredList.length;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const totalItems = displayItems.length;
+  const totalGids = filteredList.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
   if (currentPage >= totalPages) currentPage = totalPages - 1;
   if (currentPage < 0) currentPage = 0;
 
   const start = currentPage * pageSize;
-  const end = Math.min(total, start + pageSize);
+  const end = Math.min(totalItems, start + pageSize);
 
   grid.replaceChildren();
   const frag = document.createDocumentFragment();
   for (let i = start; i < end; i++) {{
-    frag.appendChild(buildCardElement(filteredList[i]));
+    const item = displayItems[i];
+    if (item.type === 'group') {{
+      frag.appendChild(buildGroupCardElement(item));
+    }} else {{
+      frag.appendChild(buildCardElement(item.card));
+    }}
   }}
   grid.appendChild(frag);
 
-  pagerInfo.textContent = total === 0
-    ? 'Showing 0 matching GIDs / 无匹配字形'
-    : ('Showing ' + (start + 1) + '–' + end + ' of ' + total + ' matching GIDs (Strict per-GID cards)');
+  if (totalItems === 0) {{
+    pagerInfo.textContent = 'Showing 0 matching GIDs / 无匹配字形';
+  }} else if (viewMode === 'grouped') {{
+    pagerInfo.textContent = 'Showing ' + (start + 1) + '–' + end + ' of ' + totalItems + ' grouped cards (covering ' + totalGids + ' GIDs · 方式 A 导出展开为逐 GID 规则)';
+  }} else {{
+    pagerInfo.textContent = 'Showing ' + (start + 1) + '–' + end + ' of ' + totalGids + ' matching GIDs (Strict per-GID cards)';
+  }}
   pageIndicator.textContent = 'Page ' + (currentPage + 1) + ' / ' + totalPages;
   prevPageBtn.disabled = currentPage <= 0;
   nextPageBtn.disabled = currentPage + 1 >= totalPages;
+}}
+
+function syncViewButtons() {{
+  viewGroupedBtn.className = 'm-view-btn' + (viewMode === 'grouped' ? ' is-active' : '');
+  viewPerGidBtn.className = 'm-view-btn' + (viewMode === 'per_gid' ? ' is-active' : '');
 }}
 
 function recomputeAndRender() {{
@@ -5041,20 +5958,19 @@ function recomputeAndRender() {{
   const q = searchBox.value.trim().toLowerCase();
 
   filteredList = CARDS.filter(c => matchesFilter(c, mode) && matchesQuery(c, q));
+  displayItems = buildDisplayItems(filteredList, viewMode);
+
   if (sort === 'by_unit') {{
-    filteredList.sort((a, b) => {{
-      const fa = a.forms || {{}};
-      const fb = b.forms || {{}};
-      const ua = fa.medi || fa.init || fa.isol || fa.fina || a.control || ('~' + a.kind);
-      const ub = fb.medi || fb.init || fb.isol || fb.fina || b.control || ('~' + b.kind);
-      if (ua < ub) return -1;
-      if (ua > ub) return 1;
-      return a.gid - b.gid;
+    displayItems.sort((a, b) => {{
+      if (a.sortUnit < b.sortUnit) return -1;
+      if (a.sortUnit > b.sortUnit) return 1;
+      return a.minGid - b.minGid;
     }});
   }} else {{
-    filteredList.sort((a, b) => a.gid - b.gid);
+    displayItems.sort((a, b) => a.minGid - b.minGid);
   }}
 
+  syncViewButtons();
   updateLedger();
   renderPage();
 }}
@@ -5326,42 +6242,52 @@ async function handleExplicitSave() {{
   openIoDrawer();
 }}
 
-function findMatchingCardForImportedRule(rule) {{
+function findMatchingCardsForImportedRule(rule) {{
+  const out = [];
+  const seen = new Set();
+  function addCard(c) {{
+    if (c && !seen.has(c.gid)) {{
+      seen.add(c.gid);
+      out.push(c);
+    }}
+  }}
   if (IS_PUA_PROFILE && Array.isArray(rule.codepoints) && rule.codepoints.some(isPuaCodepointStr)) {{
     for (const cpStr of rule.codepoints) {{
       if (isPuaCodepointStr(cpStr)) {{
-        const byCp = CP_TO_CARD.get(String(cpStr).toUpperCase());
-        if (byCp) return byCp;
+        const list = CP_TO_CARDS.get(String(cpStr).toUpperCase()) || [];
+        for (const c of list) addCard(c);
       }}
     }}
-    return null;
+    return out;
   }}
   if (typeof rule.gid === 'number' && GID_TO_CARD.has(rule.gid)) {{
-    return GID_TO_CARD.get(rule.gid);
+    addCard(GID_TO_CARD.get(rule.gid));
   }}
   if (Array.isArray(rule.glyph_names)) {{
     for (const gn of rule.glyph_names) {{
-      const g = GNAME_TO_GID.get(gn);
-      if (g !== undefined && GID_TO_CARD.has(g)) return GID_TO_CARD.get(g);
-    }}
-  }}
-  if (Array.isArray(rule.probes) && rule.probes.length > 0) {{
-    const p0 = rule.probes[0];
-    for (let i = 0; i < CARDS.length; i++) {{
-      const c = CARDS[i];
-      if (Array.isArray(c.probes) && c.probes.some(cp => cp.text === p0.text && cp.glyph_index === p0.glyph_index)) {{
-        return c;
+      const gids = GNAME_TO_GIDS.get(gn);
+      if (gids) {{
+        for (const g of gids) addCard(GID_TO_CARD.get(g));
       }}
     }}
   }}
-  if (Array.isArray(rule.codepoints) && rule.codepoints.length > 0) {{
-    const cp0 = rule.codepoints[0];
-    for (let i = 0; i < CARDS.length; i++) {{
-      const c = CARDS[i];
-      if (Array.isArray(c.cps) && c.cps.includes(cp0)) return c;
+  if (out.length === 0 && Array.isArray(rule.probes) && rule.probes.length > 0) {{
+    for (const p of rule.probes) {{
+      for (let i = 0; i < CARDS.length; i++) {{
+        const c = CARDS[i];
+        if (Array.isArray(c.probes) && c.probes.some(cp => cp.text === p.text && cp.glyph_index === p.glyph_index)) {{
+          addCard(c);
+        }}
+      }}
     }}
   }}
-  return null;
+  if (out.length === 0 && Array.isArray(rule.codepoints) && rule.codepoints.length > 0) {{
+    for (const cpStr of rule.codepoints) {{
+      const list = CP_TO_CARDS.get(String(cpStr).toUpperCase()) || [];
+      for (const c of list) addCard(c);
+    }}
+  }}
+  return out;
 }}
 
 function applyImportedJsonText(rawText) {{
@@ -5400,22 +6326,23 @@ function applyImportedJsonText(rawText) {{
     }}
     let matched = 0;
     for (const r of parsed.rules) {{
-      const card = findMatchingCardForImportedRule(r);
-      if (!card) continue;
-      card.kind = r.kind || 'units';
-      if (card.kind === 'units' && r.forms) {{
-        card.forms = {{
-          isol: r.forms.isol.trim(),
-          init: r.forms.init.trim(),
-          medi: r.forms.medi.trim(),
-          fina: r.forms.fina.trim()
-        }};
-      }} else if (card.kind === 'control') {{
-        card.control = (r.control || 'Mvs').trim();
+      const cards = findMatchingCardsForImportedRule(r);
+      for (const card of cards) {{
+        card.kind = r.kind || 'units';
+        if (card.kind === 'units' && r.forms) {{
+          card.forms = {{
+            isol: r.forms.isol.trim(),
+            init: r.forms.init.trim(),
+            medi: r.forms.medi.trim(),
+            fina: r.forms.fina.trim()
+          }};
+        }} else if (card.kind === 'control') {{
+          card.control = (r.control || 'Mvs').trim();
+        }}
+        card.review = !!r.review;
+        card.note = typeof r.note === 'string' ? r.note : '';
+        matched++;
       }}
-      card.review = !!r.review;
-      card.note = typeof r.note === 'string' ? r.note : '';
-      matched++;
     }}
     const snap = persistToLocalStorage();
     recomputeAndRender();
@@ -5453,6 +6380,13 @@ function applyImportedJsonText(rawText) {{
       }}
       if (card && applyCardEditObject(card, ed)) count++;
     }}
+    if (parsed && Array.isArray(parsed.detached_gids)) {{
+      detachedGids.clear();
+      for (const dg of parsed.detached_gids) {{
+        const n = Number(dg);
+        if (Number.isInteger(n) && GID_TO_CARD.has(n)) detachedGids.add(n);
+      }}
+    }}
     const snap = persistToLocalStorage();
     recomputeAndRender();
     openIoDrawer();
@@ -5463,6 +6397,19 @@ function applyImportedJsonText(rawText) {{
 
   showBanner(modalStatusMsg, '未识别的 JSON 结构（需要包含 rules 数组或 edits 字典）。', 'error', 0);
 }}
+
+viewGroupedBtn.addEventListener('click', () => {{
+  if (viewMode === 'grouped') return;
+  viewMode = 'grouped';
+  currentPage = 0;
+  recomputeAndRender();
+}});
+viewPerGidBtn.addEventListener('click', () => {{
+  if (viewMode === 'per_gid') return;
+  viewMode = 'per_gid';
+  currentPage = 0;
+  recomputeAndRender();
+}});
 
 document.getElementById('toggleOrient').addEventListener('click', (e) => {{
   document.body.classList.toggle('vertical');
@@ -5497,7 +6444,7 @@ document.getElementById('applyImportBtn').addEventListener('click', () => {{
 
 document.getElementById('resetDraftBtn').addEventListener('click', () => {{
   const snap = buildDiffSnapshot();
-  if (snap.edit_count === 0) {{
+  if (snap.edit_count === 0 && snap.detached_gids.length === 0) {{
     showBanner(statusMsg, '当前没有任何未重置的本地草稿修改。 / No local draft edits to reset.', 'info', 3500);
     return;
   }}
@@ -5518,6 +6465,7 @@ document.getElementById('confirmResetYesBtn').addEventListener('click', () => {{
       c.review = base.review;
     }}
   }}
+  detachedGids.clear();
   try {{ localStorage.removeItem(STORAGE_KEY); }} catch (_e) {{}}
   resetConfirmBar.className = 'm-confirm-bar m-hidden';
   updateSavePill(0, '', '');
@@ -6172,7 +7120,8 @@ mod tests {
             "/tests/fonts/NotoSansMongolian-Regular.ttf"
         );
         let bytes = std::fs::read(font_path).unwrap();
-        let font = Font::new(bytes, 0).unwrap();
+        let font = Font::new(bytes.clone(), 0).unwrap();
+        let font_ref = FontRef::from_index(&bytes, 0).unwrap();
         let num_glyphs = font.num_glyphs() as usize;
 
         let mut gid_to_cps: HashMap<u16, Vec<u32>> = HashMap::new();
@@ -6185,18 +7134,76 @@ mod tests {
         }
         // Empty `gid_to_name` simulates vendor/nameless fonts where Pass 1 has no UTN #57 `.Unit.pos` names.
         let empty_names: HashMap<u16, String> = HashMap::new();
-        let rules = generate_unicode_rules(&font, num_glyphs, &empty_names, &gid_to_cps).unwrap();
+        let rules = generate_unicode_rules(&font, &font_ref, num_glyphs, &empty_names, &gid_to_cps)
+            .unwrap();
         assert!(!rules.is_empty());
-        assert!(
-            rules
-                .iter()
-                .any(|r| r.review && r.note.contains("collision")),
-            "same-letter target collisions must be flagged review=true"
-        );
         assert!(
             rules.iter().any(|r| r.review && r.note.contains("FVS")),
             "FVS-only inferred variants must be flagged review=true"
         );
+        // On the UTN #57 reference font, siblings sharing identical 4-slot PositionalForms must NOT
+        // trigger false `same-letter slot collision` flags.
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.review && r.note.contains("same-letter slot collision")),
+            "identical-4-slot siblings must not be falsely flagged as same-letter slot collisions"
+        );
+    }
+
+    #[test]
+    fn slot_collision_suppresses_identical_forms_and_svg_but_flags_competing_forms() {
+        let forms_same = PositionalForms::uniform("B:init O:fina");
+        let forms_i = PositionalForms::new("I:init", "I:init", "I:medi", "I:fina");
+        let forms_w = PositionalForms::new("I:init", "I:init", "I:medi", "W:fina");
+
+        let mut base_slot_groups: HashMap<(u32, usize, String), Vec<u16>> = HashMap::new();
+        // Siblings #10 & #11 share identical 4-slot forms (different SVGs) and #12 shares exact SVG with #10.
+        base_slot_groups.insert((0x182A, 0, "B:init O:fina".to_owned()), vec![10, 11, 12]);
+        // Competing #20 & #21 collide on observed `medi="I:medi"` with distinct SVGs and DIFFERENT 4-slot forms (`I:fina` vs `W:fina`).
+        base_slot_groups.insert((0x1822, 2, "I:medi".to_owned()), vec![20, 21]);
+        // #22 shares exact SVG with #20 even if forms differed: identical SVG is never flagged.
+        base_slot_groups.insert((0x1822, 0, "I:init".to_owned()), vec![20, 22]);
+
+        let inferred_gids: HashSet<u16> = [10, 11, 12, 20, 21, 22].into_iter().collect();
+        let mut resolved_forms_by_gid = HashMap::new();
+        resolved_forms_by_gid.insert(10, forms_same.clone());
+        resolved_forms_by_gid.insert(11, forms_same.clone());
+        resolved_forms_by_gid.insert(12, forms_same.clone());
+        resolved_forms_by_gid.insert(20, forms_i.clone());
+        resolved_forms_by_gid.insert(21, forms_w.clone());
+        resolved_forms_by_gid.insert(22, forms_w.clone());
+
+        let mut gid_to_svg = HashMap::new();
+        gid_to_svg.insert(10, ("M0 0L10 10Z".to_owned(), [0, 0, 10, 10]));
+        gid_to_svg.insert(11, ("M0 0L12 10Z".to_owned(), [0, 0, 12, 10]));
+        gid_to_svg.insert(12, ("M0 0L10 10Z".to_owned(), [0, 0, 10, 10]));
+        gid_to_svg.insert(20, ("M1 1L20 20Z".to_owned(), [1, 1, 20, 20]));
+        gid_to_svg.insert(21, ("M1 1L30 20Z".to_owned(), [1, 1, 30, 20]));
+        gid_to_svg.insert(22, ("M1 1L20 20Z".to_owned(), [1, 1, 20, 20]));
+
+        let ctx = SlotCollisionCtx {
+            base_slot_groups: &base_slot_groups,
+            inferred_gids: &inferred_gids,
+            resolved_forms_by_gid: &resolved_forms_by_gid,
+            gid_to_svg: &gid_to_svg,
+        };
+
+        // Identical 4-slot forms (whether SVG matches or differs) -> 0 collisions.
+        let (sibs_10, _) = find_competing_slot_collisions(
+            10,
+            0x182A,
+            &forms_same,
+            &[true, false, false, false],
+            &ctx,
+        );
+        assert!(sibs_10.is_empty());
+
+        // Distinct SVGs + colliding observed slot + DIFFERENT 4-slot forms -> flagged!
+        let (sibs_20, slots_20) =
+            find_competing_slot_collisions(20, 0x1822, &forms_i, &[true, false, true, false], &ctx);
+        assert_eq!(sibs_20, vec![21]);
+        assert_eq!(slots_20, vec!["medi=I:medi".to_owned()]);
     }
 
     #[test]
