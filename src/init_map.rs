@@ -2489,6 +2489,22 @@ fn safe_script_json<T: Serialize>(value: &T) -> Result<String, Error> {
     Ok(raw.replace("</", "<\\/").replace("<!--", "<\\!--"))
 }
 
+/// Deterministic 64-bit FNV-1a hex fingerprint of `(font_bytes, face_index)` so `localStorage`
+/// calibration drafts are scoped to the exact font binary and never misapply GID-indexed edits
+/// when regenerating the same `profile.id` from a different font file.
+fn font_bytes_fingerprint(font_bytes: &[u8], face_index: u32) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in &face_index.to_le_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    for &b in font_bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 /// Render a local offline interactive HTML/SVG calibration page for human verification and editing
 /// of a [`FontProfile`], featuring strict per-GID ascending cards and 100% full-font GID accounting.
 ///
@@ -2531,6 +2547,7 @@ fn render_calibration_html_with_options(
         encoding_class: EncodingClass,
         language: &'a str,
         overrides: &'a [crate::profile::FontOverrideSpec],
+        font_fingerprint: String,
     }
 
     #[derive(Serialize)]
@@ -2603,6 +2620,7 @@ fn render_calibration_html_with_options(
         encoding_class: profile.encoding_class,
         language: &profile.language,
         overrides: &profile.overrides,
+        font_fingerprint: font_bytes_fingerprint(font_bytes, face_index),
     };
 
     let meta_json = safe_script_json(&meta)?;
@@ -3148,7 +3166,7 @@ const PROFILE_META = {meta_json};
 const CARDS = {cards_json};
 const IS_PUA_PROFILE = PROFILE_META.encoding_class === 'pua';
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft');
+const STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft') + (PROFILE_META.font_fingerprint ? (':' + PROFILE_META.font_fingerprint) : '');
 const SAVE_TOKEN_EL = document.querySelector('meta[name="m-save-token"]');
 const SAVE_TOKEN = SAVE_TOKEN_EL ? (SAVE_TOKEN_EL.getAttribute('content') || '') : '';
 
@@ -3329,6 +3347,7 @@ function buildDiffSnapshot() {{
   return {{
     version: 2,
     profile_id: PROFILE_META.id || 'draft',
+    font_fingerprint: PROFILE_META.font_fingerprint || '',
     saved_at: now.toISOString(),
     time_hms: formatTimeHMS(now),
     edit_count: count,
@@ -3393,14 +3412,18 @@ function restoreFromLocalStorage() {{
       : parsed;
     if (!editsObj || typeof editsObj !== 'object') return;
     let applied = 0;
+    const fpMismatch = Boolean(
+      parsed && typeof parsed === 'object' && parsed.font_fingerprint && PROFILE_META.font_fingerprint
+      && parsed.font_fingerprint !== PROFILE_META.font_fingerprint
+    );
     for (const [gidStr, ed] of Object.entries(editsObj)) {{
       const gidNum = Number(gidStr);
-      let target = Number.isInteger(gidNum) ? GID_TO_CARD.get(gidNum) : null;
+      let target = (!fpMismatch && Number.isInteger(gidNum)) ? GID_TO_CARD.get(gidNum) : null;
       if (ed && ed.pua_cp) {{
         const normPua = String(ed.pua_cp).toUpperCase();
         const targetPuas = target ? cardPuaCodepoints(target).map(s => s.toUpperCase()) : [];
         if (!target || !targetPuas.includes(normPua)) {{
-          target = CP_TO_CARD.get(normPua) || target;
+          target = CP_TO_CARD.get(normPua) || null;
         }}
       }} else if (target && ed && ed.gname && target.gname && ed.gname !== target.gname) {{
         const byNameGid = GNAME_TO_GID.get(ed.gname);
@@ -4218,13 +4241,14 @@ async function handleExplicitSave() {{
 }}
 
 function findMatchingCardForImportedRule(rule) {{
-  if (IS_PUA_PROFILE && Array.isArray(rule.codepoints) && rule.codepoints.length > 0) {{
+  if (IS_PUA_PROFILE && Array.isArray(rule.codepoints) && rule.codepoints.some(isPuaCodepointStr)) {{
     for (const cpStr of rule.codepoints) {{
       if (isPuaCodepointStr(cpStr)) {{
         const byCp = CP_TO_CARD.get(String(cpStr).toUpperCase());
         if (byCp) return byCp;
       }}
     }}
+    return null;
   }}
   if (typeof rule.gid === 'number' && GID_TO_CARD.has(rule.gid)) {{
     return GID_TO_CARD.get(rule.gid);
@@ -4321,17 +4345,23 @@ function applyImportedJsonText(rawText) {{
     : (parsed && typeof parsed === 'object' ? parsed : null);
   if (editsMap) {{
     let count = 0;
+    const fpMismatch = Boolean(
+      parsed && typeof parsed === 'object' && parsed.font_fingerprint && PROFILE_META.font_fingerprint
+      && parsed.font_fingerprint !== PROFILE_META.font_fingerprint
+    );
     for (const [gidStr, ed] of Object.entries(editsMap)) {{
       const gidNum = Number(gidStr);
-      let card = Number.isInteger(gidNum) ? GID_TO_CARD.get(gidNum) : null;
+      let card = (!fpMismatch && Number.isInteger(gidNum)) ? GID_TO_CARD.get(gidNum) : null;
       if (ed && ed.pua_cp) {{
         const normPua = String(ed.pua_cp).toUpperCase();
         const cardPuas = card ? cardPuaCodepoints(card).map(s => s.toUpperCase()) : [];
         if (!card || !cardPuas.includes(normPua)) {{
-          card = CP_TO_CARD.get(normPua) || card;
+          card = CP_TO_CARD.get(normPua) || null;
         }}
-      }}
-      if (!card && ed && ed.gname) {{
+      }} else if (card && ed && ed.gname && card.gname && ed.gname !== card.gname) {{
+        const g = GNAME_TO_GID.get(ed.gname);
+        card = g !== undefined ? GID_TO_CARD.get(g) : null;
+      }} else if (!card && ed && ed.gname) {{
         const g = GNAME_TO_GID.get(ed.gname);
         if (g !== undefined) card = GID_TO_CARD.get(g);
       }}

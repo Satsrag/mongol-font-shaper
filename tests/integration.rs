@@ -1750,7 +1750,24 @@ fn menk_pua_init_map_cross_font_compilation_shaping_and_html_studio() {
     assert_eq!(dropped_audit.unmapped_hudum_count, 1);
 
     let html = render_calibration_html(&pure_pua_ttf, 0, &profile_from_pure).unwrap();
+    let html_dual = render_calibration_html(&dual_ttf, 0, &profile_from_dual).unwrap();
     assert!(html.contains("mongol-font-shaper:calib:v2:"));
+    assert!(html.contains("PROFILE_META.font_fingerprint"));
+    assert!(html.contains("\"font_fingerprint\":\""));
+    let extract_fp = |doc: &str| -> String {
+        let marker = "\"font_fingerprint\":\"";
+        let start = doc.find(marker).expect("font_fingerprint missing") + marker.len();
+        let end = start + doc[start..].find('"').expect("closing quote");
+        doc[start..end].to_owned()
+    };
+    let fp_pure = extract_fp(&html);
+    let fp_dual = extract_fp(&html_dual);
+    assert_eq!(fp_pure.len(), 16);
+    assert_eq!(fp_dual.len(), 16);
+    assert_ne!(
+        fp_pure, fp_dual,
+        "different font binaries sharing profile.id must get distinct localStorage fingerprints"
+    );
     assert!(html.contains("const IS_PUA_PROFILE = PROFILE_META.encoding_class === 'pua';"));
     assert!(html.contains("value=\"pua_punct\""));
     assert!(html.contains("value=\"pua_ext\""));
