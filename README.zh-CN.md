@@ -43,6 +43,17 @@
 
 ---
 
+## 内置家族配置（Built-in Profiles）
+
+| 配置 ID | 配置文件 | 编码类别 | 规则数 | 说明与适配字体 |
+| :--- | :--- | :--- | :---: | :--- |
+| `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
+| `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
+
+所有内置配置均可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 直接加载。
+
+---
+
 ## 四槽位家族配置结构（`forms` 与 `control`）
 
 `FontProfile` 中的每条字母/合字映射（`kind: "units"`）均显式定义 **`isol`、`init`、`medi`、`fina` 四个非空位置槽位**（不再使用旧版单槽位 `units` + `Join` 开关）。塑形时 `FontShaper` 按 `Mvs` / `U+200C`（`ZWNJ`）切分子链、跨 `Nirugu` / `U+200D`（`ZWJ`）延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 精确择取对应槽位：
@@ -115,7 +126,13 @@ mongol-font-shaper shape \
   --format units \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
-# 3) 使用任意外部字体（如奥云 v2.002、蒙科立、德力海、Baiti）实时自动推断并塑形（-p auto）
+# 3) 使用内置蒙科立 GB/T 25914-2010 家族配置对本地蒙科立 2010 字体塑形（-p menk-gb2010）
+mongol-font-shaper shape \
+  -f "/path/to/MQG8103.ttf" \
+  -p menk-gb2010 \
+  "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
+
+# 4) 使用任意外部字体（如奥云 v2.002、蒙科立 2023、德力海、Baiti）实时自动推断并塑形（-p auto）
 mongol-font-shaper shape \
   -f "/path/to/OyunQaganTig.ttf" \
   -p auto \
@@ -129,7 +146,7 @@ mongol-font-shaper shape \
 # 单条文本多字体判别（例如检测 GB2023 格后缀 FVS3：奥云/蒙科立 2023 零错码胜出，旧国标/Baiti 因显式 FVS 被淘汰）
 mongol-font-shaper detect \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
-  --pool "menk2010=/path/to/MQG8F02.ttf:auto" \
+  --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
   "ᠭᠡᠷ ᠲᠦ᠍"
 
@@ -138,7 +155,7 @@ mongol-font-shaper detect \
   --corpus \
   --pool "utn57=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
-  --pool "menk2010=/path/to/MQG8F02.ttf:auto" \
+  --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
   -i "/path/to/corpus.txt"
 ```
@@ -177,7 +194,7 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 use mongol_font_shaper::{DetectionStatus, FontPool, FontProfile, FontShaper};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
-    // 加载内置 UTN #57 配置与外部字体文件
+    // 加载内置家族配置（`builtin_utn57()`、`builtin_menk_gb2010()` 或 `builtin_by_id(...)`）与外部字体文件
     let profile = FontProfile::builtin_utn57();
     let shaper = FontShaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
 
