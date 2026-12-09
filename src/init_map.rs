@@ -368,35 +368,81 @@ const fn slot_idx(pos: Position) -> usize {
 
 const SLOT_NAMES: [&str; 4] = ["isol", "init", "medi", "fina"];
 
+/// Returns `true` for units whose `Init` and `Medi` glyphs share the exact same visual body
+/// differing only by the top vertical connector stem:
+/// - All 7 bowl consonants: `B`, `P`, `G`, `Gx`, `F`, `K2`, `K`
+/// - Crownless vowels/glides & stem consonants: `O`, `I`, `Y`, `W`, `S`, `Sh`, `T`, `D`, `Ch`, `R`, `C`, `Z`, `Rh`
+///
+/// Explicitly excludes crowned or masculine horned-head units (`A`, `N`, `H`, `Hx`, `M`, `L`)
+/// whose `Init` carries a crown or horned head that `Medi` lacks.
+const fn is_stem_equiv_leading_unit(unit: WrittenUnit) -> bool {
+    matches!(
+        unit,
+        WrittenUnit::B
+            | WrittenUnit::P
+            | WrittenUnit::G
+            | WrittenUnit::Gx
+            | WrittenUnit::F
+            | WrittenUnit::K2
+            | WrittenUnit::K
+            | WrittenUnit::O
+            | WrittenUnit::I
+            | WrittenUnit::Y
+            | WrittenUnit::W
+            | WrittenUnit::S
+            | WrittenUnit::Sh
+            | WrittenUnit::T
+            | WrittenUnit::D
+            | WrittenUnit::Ch
+            | WrittenUnit::R
+            | WrittenUnit::C
+            | WrittenUnit::Z
+            | WrittenUnit::Rh
+    )
+}
+
 /// Propagate one canonical `PositionedWrittenUnit` sequence across all 4 subchain slots
-/// (`isol`, `init`, `medi`, `fina`) using UTN #57 crownless visual-equivalence rules:
-/// - Single crownless closed-tail units (`Aa`, `I` at `Isol|Fina`, `U` at `Isol|Fina`):
+/// (`isol`, `init`, `medi`, `fina`) using UTN #57 bowl-consonant and crownless-stem
+/// visual-equivalence rules:
+/// - Single closed-tail crownless (`Aa`, `I`, `U` at `Isol|Fina`, plus `O` at `Isol`):
 ///   `{ isol: "<U>:isol", init: "<U>:isol", medi: "<U>:fina", fina: "<U>:fina" }`
-/// - Single or multi-unit sequences starting with crownless open-bottom vowel/glide
-///   (`O`, `I`, `Y`, `W` at `Init|Medi`, e.g. `O:medi`, `I:medi`, `O:medi I:medi`):
-///   leading unit uses `:init` in `(isol, init)` and `:medi` in `(medi, fina)`
-/// - All other shapes (crowned `A:init`, consonants `B:init`/`B:medi`/`B:fina`, bowed ligatures `B:init A:fina`):
-///   uniform across all 4 slots.
+/// - Single `Zr:init` or `Hr:medi`:
+///   `{ isol: "Zr:init", init: "Zr:init", medi: "Hr:medi", fina: "Hr:medi" }`
+/// - Single stem-equivalent leading unit (`B, P, G, Gx, F, K2, K, O, I, Y, W, S, Sh, T, D, Ch, R, C, Z, Rh`)
+///   at `Init|Medi`:
+///   `{ isol: "<U>:init", init: "<U>:init", medi: "<U>:medi", fina: "<U>:medi" }`
+/// - Multi-unit ligatures `[u_0, ..., u_{k-1}]`:
+///   - Left boundary `u_0`: stem-equivalent `Init|Medi` (or `Zr:init`/`Hr:medi`) uses `:init` in
+///     `(isol, init)` and `:medi` in `(medi, fina)`; crowned/horned units (`A`, `N`, `H`, `Hx`, `M`, `L`)
+///     stay unchanged across all 4 slots.
+///   - Middle units `u_1..u_{k-2}`: preserved as-is across all 4 slots.
+///   - Right boundary `u_{k-1}`: round loop `O` at `Medi|Fina` uses `O:fina` in `(isol, fina)` and
+///     `O:medi` in `(init, medi)`; all other endings (`Ue:fina`, `Aa:fina`, `I:medi`, `W:medi`, etc.)
+///     preserve their position across all 4 slots.
 fn derive_positional_forms(positioned: &[PositionedWrittenUnit]) -> PositionalForms {
     if positioned.is_empty() {
         return PositionalForms::default();
     }
     let first = positioned[0];
     if positioned.len() == 1 {
-        if matches!(
+        if (matches!(
             first.unit,
             WrittenUnit::Aa | WrittenUnit::I | WrittenUnit::U
-        ) && matches!(first.position, UnitPosition::Isol | UnitPosition::Fina)
+        ) && matches!(first.position, UnitPosition::Isol | UnitPosition::Fina))
+            || (first.unit == WrittenUnit::O && first.position == UnitPosition::Isol)
         {
             let u = first.unit.as_str();
             let isol_s = format!("{u}:isol");
             let fina_s = format!("{u}:fina");
             return PositionalForms::new(isol_s.clone(), isol_s, fina_s.clone(), fina_s);
         }
-        if matches!(
-            first.unit,
-            WrittenUnit::O | WrittenUnit::I | WrittenUnit::Y | WrittenUnit::W
-        ) && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
+        if (first.unit == WrittenUnit::Zr && first.position == UnitPosition::Init)
+            || (first.unit == WrittenUnit::Hr && first.position == UnitPosition::Medi)
+        {
+            return PositionalForms::new("Zr:init", "Zr:init", "Hr:medi", "Hr:medi");
+        }
+        if is_stem_equiv_leading_unit(first.unit)
+            && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
         {
             let u = first.unit.as_str();
             let init_s = format!("{u}:init");
@@ -406,21 +452,51 @@ fn derive_positional_forms(positioned: &[PositionedWrittenUnit]) -> PositionalFo
         return PositionalForms::uniform(format_positioned_unit(first.unit, first.position));
     }
 
-    if matches!(
-        first.unit,
-        WrittenUnit::O | WrittenUnit::I | WrittenUnit::Y | WrittenUnit::W
-    ) && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
+    let (first_init, first_medi) = if is_stem_equiv_leading_unit(first.unit)
+        && matches!(first.position, UnitPosition::Init | UnitPosition::Medi)
     {
-        let mut init_vec = positioned.to_vec();
-        init_vec[0] = PositionedWrittenUnit::new(first.unit, UnitPosition::Init);
-        let mut medi_vec = positioned.to_vec();
-        medi_vec[0] = PositionedWrittenUnit::new(first.unit, UnitPosition::Medi);
-        let init_s = format_positioned_unit_list(&init_vec);
-        let medi_s = format_positioned_unit_list(&medi_vec);
-        return PositionalForms::new(init_s.clone(), init_s, medi_s.clone(), medi_s);
-    }
+        (
+            PositionedWrittenUnit::new(first.unit, UnitPosition::Init),
+            PositionedWrittenUnit::new(first.unit, UnitPosition::Medi),
+        )
+    } else if (first.unit == WrittenUnit::Zr && first.position == UnitPosition::Init)
+        || (first.unit == WrittenUnit::Hr && first.position == UnitPosition::Medi)
+    {
+        (
+            PositionedWrittenUnit::new(WrittenUnit::Zr, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::Hr, UnitPosition::Medi),
+        )
+    } else {
+        (first, first)
+    };
 
-    PositionalForms::uniform(format_positioned_unit_list(positioned))
+    let last = positioned[positioned.len() - 1];
+    let (last_fina, last_medi) = if last.unit == WrittenUnit::O
+        && matches!(last.position, UnitPosition::Medi | UnitPosition::Fina)
+    {
+        (
+            PositionedWrittenUnit::new(WrittenUnit::O, UnitPosition::Fina),
+            PositionedWrittenUnit::new(WrittenUnit::O, UnitPosition::Medi),
+        )
+    } else {
+        (last, last)
+    };
+
+    let mid = &positioned[1..positioned.len() - 1];
+    let build = |f: PositionedWrittenUnit, l: PositionedWrittenUnit| {
+        let mut seq = Vec::with_capacity(positioned.len());
+        seq.push(f);
+        seq.extend_from_slice(mid);
+        seq.push(l);
+        format_positioned_unit_list(&seq)
+    };
+
+    PositionalForms::new(
+        build(first_init, last_fina),
+        build(first_init, last_medi),
+        build(first_medi, last_medi),
+        build(first_medi, last_fina),
+    )
 }
 
 fn derive_positional_forms_from_str(spec: &str) -> PositionalForms {
@@ -4498,6 +4574,7 @@ fn render_calibration_html_with_options(
       <button type="button" class="m-view-btn is-active" id="viewGroupedBtn" data-view="grouped">🔗 同映射聚合组 (Grouped View)</button>
       <button type="button" class="m-view-btn" id="viewPerGidBtn" data-view="per_gid">📋 单字形明细 (Per-GID View)</button>
     </div>
+    <button type="button" id="regroupBtn">🔄 重新归组 (Regroup)</button>
     <button type="button" id="toggleOrient">Orientation: Vertical (90° CW) / 方向：竖排蒙文</button>
     <select id="filterMode" aria-label="Filter GIDs">
 {filter_options_html}
@@ -4568,7 +4645,7 @@ const PROFILE_META = {meta_json};
 const CARDS = {cards_json};
 const IS_PUA_PROFILE = PROFILE_META.encoding_class === 'pua';
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v2:' + (PROFILE_META.id || 'draft');
+const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v3:' + (PROFILE_META.id || 'draft');
 const STORAGE_KEY = LEGACY_STORAGE_KEY + (PROFILE_META.font_fingerprint ? (':' + PROFILE_META.font_fingerprint) : '');
 const SAVE_TOKEN_EL = document.querySelector('meta[name="m-save-token"]');
 const SAVE_TOKEN = SAVE_TOKEN_EL ? (SAVE_TOKEN_EL.getAttribute('content') || '') : '';
@@ -5169,31 +5246,62 @@ function matchesQuery(c, q) {{
   return hay.includes(q);
 }}
 
-// Deterministic UTN #57 crownless visual-equivalence 4-slot helper when typing into an empty unmapped card.
+// Deterministic UTN #57 bowl-consonant & crownless-stem visual-equivalence 4-slot helper.
+const STEM_EQUIV_LEADING_UNITS = new Set([
+  'B', 'P', 'G', 'Gx', 'F', 'K2', 'K',
+  'O', 'I', 'Y', 'W', 'S', 'Sh', 'T', 'D', 'Ch', 'R', 'C', 'Z', 'Rh'
+]);
+
 function derivePositionalFormsJs(spec) {{
   const tokens = spec.trim().split(/[\s,]+/).filter(Boolean);
   if (tokens.length === 0) return {{ isol: '', init: '', medi: '', fina: '' }};
   const firstParts = tokens[0].split(':');
-  const u = firstParts[0];
-  const p = firstParts[1] || '';
+  const u0 = firstParts[0];
+  const p0 = firstParts[1] || '';
+
   if (tokens.length === 1) {{
-    if ((u === 'Aa' || u === 'I' || u === 'U') && (p === 'isol' || p === 'fina')) {{
-      return {{ isol: u + ':isol', init: u + ':isol', medi: u + ':fina', fina: u + ':fina' }};
+    if (((u0 === 'Aa' || u0 === 'I' || u0 === 'U') && (p0 === 'isol' || p0 === 'fina')) || (u0 === 'O' && p0 === 'isol')) {{
+      return {{ isol: u0 + ':isol', init: u0 + ':isol', medi: u0 + ':fina', fina: u0 + ':fina' }};
     }}
-    if ((u === 'O' || u === 'I' || u === 'Y' || u === 'W') && (p === 'init' || p === 'medi')) {{
-      return {{ isol: u + ':init', init: u + ':init', medi: u + ':medi', fina: u + ':medi' }};
+    if ((u0 === 'Zr' && p0 === 'init') || (u0 === 'Hr' && p0 === 'medi')) {{
+      return {{ isol: 'Zr:init', init: 'Zr:init', medi: 'Hr:medi', fina: 'Hr:medi' }};
+    }}
+    if (STEM_EQUIV_LEADING_UNITS.has(u0) && (p0 === 'init' || p0 === 'medi')) {{
+      return {{ isol: u0 + ':init', init: u0 + ':init', medi: u0 + ':medi', fina: u0 + ':medi' }};
     }}
     const s = tokens.join(' ');
     return {{ isol: s, init: s, medi: s, fina: s }};
   }}
-  if ((u === 'O' || u === 'I' || u === 'Y' || u === 'W') && (p === 'init' || p === 'medi')) {{
-    const rest = tokens.slice(1).join(' ');
-    const initS = u + ':init ' + rest;
-    const mediS = u + ':medi ' + rest;
-    return {{ isol: initS, init: initS, medi: mediS, fina: mediS }};
+
+  let firstInit = tokens[0];
+  let firstMedi = tokens[0];
+  if (STEM_EQUIV_LEADING_UNITS.has(u0) && (p0 === 'init' || p0 === 'medi')) {{
+    firstInit = u0 + ':init';
+    firstMedi = u0 + ':medi';
+  }} else if ((u0 === 'Zr' && p0 === 'init') || (u0 === 'Hr' && p0 === 'medi')) {{
+    firstInit = 'Zr:init';
+    firstMedi = 'Hr:medi';
   }}
-  const s = tokens.join(' ');
-  return {{ isol: s, init: s, medi: s, fina: s }};
+
+  const mid = tokens.slice(1, tokens.length - 1);
+  const lastTok = tokens[tokens.length - 1];
+  const lastParts = lastTok.split(':');
+  const uLast = lastParts[0];
+  const pLast = lastParts[1] || '';
+  let lastFina = lastTok;
+  let lastMedi = lastTok;
+  if (uLast === 'O' && (pLast === 'medi' || pLast === 'fina')) {{
+    lastFina = 'O:fina';
+    lastMedi = 'O:medi';
+  }}
+
+  const joinParts = (f, l) => [f, ...mid, l].join(' ');
+  return {{
+    isol: joinParts(firstInit, lastFina),
+    init: joinParts(firstInit, lastMedi),
+    medi: joinParts(firstMedi, lastMedi),
+    fina: joinParts(firstMedi, lastFina)
+  }};
 }}
 
 function syncCardAppearance(cardEl, badgeWrap, c) {{
@@ -6195,6 +6303,7 @@ async function handleExplicitSave() {{
     active.dispatchEvent(new Event('change'));
   }}
   const snap = persistToLocalStorage();
+  recomputeAndRender();
   const built = buildExportProfileResult();
 
   if (SAVE_TOKEN) {{
@@ -6409,6 +6518,16 @@ viewPerGidBtn.addEventListener('click', () => {{
   viewMode = 'per_gid';
   currentPage = 0;
   recomputeAndRender();
+}});
+
+document.getElementById('regroupBtn').addEventListener('click', () => {{
+  const active = document.activeElement;
+  if (active && (active.tagName === 'INPUT' || active.tagName === 'SELECT' || active.tagName === 'TEXTAREA') && active !== searchBox && active !== importJsonArea && active !== exportJsonArea) {{
+    active.dispatchEvent(new Event('change'));
+  }}
+  persistToLocalStorage();
+  recomputeAndRender();
+  showBanner(statusMsg, '🔄 已按当前四槽位映射重新归组。 / Regrouped by current 4-slot mappings.', 'info', 3000);
 }});
 
 document.getElementById('toggleOrient').addEventListener('click', (e) => {{
@@ -7096,10 +7215,15 @@ mod tests {
             derive_positional_forms_from_str("A:medi"),
             PositionalForms::uniform("A:medi")
         );
-        // Bowed ligature `B:init A:fina` stays uniform across all 4 slots.
+        // Bowed ligature `B:init A:fina` adapts stem-equivalent leading `B` (`init`/`medi`) while preserving `A:fina`.
         assert_eq!(
             derive_positional_forms_from_str("B:init A:fina"),
-            PositionalForms::uniform("B:init A:fina")
+            PositionalForms::new(
+                "B:init A:fina",
+                "B:init A:fina",
+                "B:medi A:fina",
+                "B:medi A:fina"
+            )
         );
         // Multi-unit crownless `O:medi I:medi` (`OI.medi`) adapts leading `O` at `isol/init`.
         assert_eq!(
@@ -7109,6 +7233,154 @@ mod tests {
                 "O:init I:medi",
                 "O:medi I:medi",
                 "O:medi I:medi"
+            )
+        );
+    }
+
+    #[test]
+    fn bowl_consonant_and_stem_four_slot_projection() {
+        // All 7 bowl consonants (`B, P, G, Gx, F, K2, K`) must unify all 4 visual shapes:
+        for c in ["B", "P", "G", "Gx", "F", "K2", "K"] {
+            // 1. Round plain bowl (`C + O`): all 4 observed slots merge into 1 identical 4-slot form.
+            let expected_bo = PositionalForms::new(
+                format!("{c}:init O:fina"),
+                format!("{c}:init O:medi"),
+                format!("{c}:medi O:medi"),
+                format!("{c}:medi O:fina"),
+            );
+            for seed in [
+                format!("{c}:init O:fina"),
+                format!("{c}:init O:medi"),
+                format!("{c}:medi O:medi"),
+                format!("{c}:medi O:fina"),
+            ] {
+                assert_eq!(
+                    derive_positional_forms_from_str(&seed),
+                    expected_bo,
+                    "round bowl {seed}"
+                );
+            }
+
+            // 2. Closed long-tail bowl (`C + Ue:fina`): top-stem variants merge into 1 form.
+            let expected_bue = PositionalForms::new(
+                format!("{c}:init Ue:fina"),
+                format!("{c}:init Ue:fina"),
+                format!("{c}:medi Ue:fina"),
+                format!("{c}:medi Ue:fina"),
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:init Ue:fina")),
+                expected_bue
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:medi Ue:fina")),
+                expected_bue
+            );
+
+            // 3. Belly-tooth bowl (`C + O:medi + I:medi`): top-stem variants merge into 1 form.
+            let expected_boi = PositionalForms::new(
+                format!("{c}:init O:medi I:medi"),
+                format!("{c}:init O:medi I:medi"),
+                format!("{c}:medi O:medi I:medi"),
+                format!("{c}:medi O:medi I:medi"),
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:init O:medi I:medi")),
+                expected_boi
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:medi O:medi I:medi")),
+                expected_boi
+            );
+
+            // 4. Medial-hook (`C + W:medi`) and closed-tail hook (`C + W:fina`):
+            let expected_bw_med = PositionalForms::new(
+                format!("{c}:init W:medi"),
+                format!("{c}:init W:medi"),
+                format!("{c}:medi W:medi"),
+                format!("{c}:medi W:medi"),
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:init W:medi")),
+                expected_bw_med
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:medi W:medi")),
+                expected_bw_med
+            );
+            let expected_bw_fin = PositionalForms::new(
+                format!("{c}:init W:fina"),
+                format!("{c}:init W:fina"),
+                format!("{c}:medi W:fina"),
+                format!("{c}:medi W:fina"),
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:init W:fina")),
+                expected_bw_fin
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:medi W:fina")),
+                expected_bw_fin
+            );
+
+            // Single bowl at Init/Medi projects to init/medi, while closed `:fina` stays uniform.
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:init")),
+                PositionalForms::new(
+                    format!("{c}:init"),
+                    format!("{c}:init"),
+                    format!("{c}:medi"),
+                    format!("{c}:medi"),
+                )
+            );
+            assert_eq!(
+                derive_positional_forms_from_str(&format!("{c}:fina")),
+                PositionalForms::uniform(format!("{c}:fina"))
+            );
+        }
+
+        // `Zr:init <-> Hr:medi` pair and `O:isol`:
+        assert_eq!(
+            derive_positional_forms_from_str("Zr:init"),
+            PositionalForms::new("Zr:init", "Zr:init", "Hr:medi", "Hr:medi")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("Hr:medi"),
+            PositionalForms::new("Zr:init", "Zr:init", "Hr:medi", "Hr:medi")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("O:isol"),
+            PositionalForms::new("O:isol", "O:isol", "O:fina", "O:fina")
+        );
+
+        // Crowned & masculine horned-head units (`A, N, H, Hx, M, L`) must NOT drop their crown/horn!
+        for crowned in ["A:init", "N:init", "H:init", "Hx:init", "M:init", "L:init"] {
+            assert_eq!(
+                derive_positional_forms_from_str(crowned),
+                PositionalForms::uniform(crowned),
+                "crowned/horned {crowned} must remain uniform"
+            );
+        }
+        assert_eq!(
+            derive_positional_forms_from_str("M:init Aa:fina"),
+            PositionalForms::uniform("M:init Aa:fina")
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("A:init O:fina"),
+            PositionalForms::new(
+                "A:init O:fina",
+                "A:init O:medi",
+                "A:init O:medi",
+                "A:init O:fina"
+            )
+        );
+        assert_eq!(
+            derive_positional_forms_from_str("A:medi O:medi"),
+            PositionalForms::new(
+                "A:medi O:fina",
+                "A:medi O:medi",
+                "A:medi O:medi",
+                "A:medi O:fina"
             )
         );
     }
@@ -7436,7 +7708,9 @@ mod tests {
         );
         assert_eq!(
             parse_noto_1x_glyph_name("u182C.iniV1"),
-            Some(ExactTarget::Units(PositionalForms::uniform("G:init")))
+            Some(ExactTarget::Units(PositionalForms::new(
+                "G:init", "G:init", "G:medi", "G:medi"
+            )))
         );
         assert_eq!(
             parse_noto_1x_glyph_name("u1828.medV1"),
@@ -7444,20 +7718,29 @@ mod tests {
         );
         assert_eq!(
             parse_noto_1x_glyph_name("u182D_1822.fin"),
-            Some(ExactTarget::Units(PositionalForms::uniform(
+            Some(ExactTarget::Units(PositionalForms::new(
+                "G:init W:fina",
+                "G:init W:fina",
+                "G:medi W:fina",
                 "G:medi W:fina"
             )))
         );
         assert_eq!(
             parse_noto_1x_glyph_name("u182C_1825"),
-            Some(ExactTarget::Units(PositionalForms::uniform(
-                "G:init Ue:fina"
+            Some(ExactTarget::Units(PositionalForms::new(
+                "G:init Ue:fina",
+                "G:init Ue:fina",
+                "G:medi Ue:fina",
+                "G:medi Ue:fina"
             )))
         );
         assert_eq!(
             parse_noto_1x_glyph_name("u182C_1826"),
-            Some(ExactTarget::Units(PositionalForms::uniform(
-                "G:init O:fina"
+            Some(ExactTarget::Units(PositionalForms::new(
+                "G:init O:fina",
+                "G:init O:medi",
+                "G:medi O:medi",
+                "G:medi O:fina"
             )))
         );
 

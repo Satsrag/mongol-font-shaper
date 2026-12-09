@@ -339,7 +339,8 @@ fn init_map_and_calibration_html_generation() {
     assert!(html.contains("\"medi\""));
     assert!(html.contains("\"fina\""));
     assert!(!html.contains("连写"));
-    assert!(html.contains("mongol-font-shaper:calib:v2:"));
+    assert!(html.contains("mongol-font-shaper:calib:v3:"));
+    assert!(html.contains("id=\"regroupBtn\""));
     assert!(html.contains("id=\"saveBtn\""));
     assert!(html.contains("id=\"resetDraftBtn\""));
     assert!(html.contains("id=\"ioDrawer\""));
@@ -1751,7 +1752,8 @@ fn menk_pua_init_map_cross_font_compilation_shaping_and_html_studio() {
 
     let html = render_calibration_html(&pure_pua_ttf, 0, &profile_from_pure).unwrap();
     let html_dual = render_calibration_html(&dual_ttf, 0, &profile_from_dual).unwrap();
-    assert!(html.contains("mongol-font-shaper:calib:v2:"));
+    assert!(html.contains("mongol-font-shaper:calib:v3:"));
+    assert!(html.contains("id=\"regroupBtn\""));
     assert!(html.contains("PROFILE_META.font_fingerprint"));
     assert!(html.contains("\"font_fingerprint\":\""));
     let extract_fp = |doc: &str| -> String {
@@ -1911,7 +1913,7 @@ fn studio_grouped_inheritance_html_and_method_a_export_contract() {
     assert!(html.contains("function findMatchingCardsForImportedRule(rule)"));
 
     // 3. Fingerprinted localStorage key + safe legacy migration + detached_gids persistence.
-    assert!(html.contains("const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v2:'"));
+    assert!(html.contains("const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v3:'"));
     assert!(html.contains("function canSafelyMigrateLegacySnapshot(parsed)"));
     assert!(html.contains("detached_gids: Array.from(detachedGids)"));
 
