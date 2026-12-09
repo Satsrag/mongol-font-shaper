@@ -145,6 +145,12 @@ impl FontPool {
         });
     }
 
+    /// Register the built-in zero-font Menksoft PUA shaper ([`FontShaper::builtin_menk_pua`]) under `label`.
+    /// 向字体池注册内置免字体、免 JSON 的蒙科立私用区塑形器（[`FontShaper::builtin_menk_pua`]）。
+    pub fn push_menk_pua(&mut self, label: impl Into<String>) {
+        self.push(label, FontShaper::builtin_menk_pua());
+    }
+
     /// Number of registered shapers in this pool.
     /// 当前池中已注册的字体数量。
     pub fn len(&self) -> usize {

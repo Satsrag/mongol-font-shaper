@@ -35,7 +35,7 @@
 pub mod cli;
 pub mod error;
 pub mod init_map;
-pub(crate) mod menk_pua;
+pub mod menk_pua;
 pub mod pool;
 pub mod profile;
 pub mod shaper;
@@ -46,6 +46,7 @@ pub use init_map::{
     render_calibration_html, CalibrationServer, FontGidAuditReport, FontInspectionReport,
     GidAuditEntry, GidBucket,
 };
+pub use menk_pua::{menk_word_to_utn57, KLetter, MenkShape, MenkShapeError};
 pub use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 pub use pool::{
     CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, FontPool,
