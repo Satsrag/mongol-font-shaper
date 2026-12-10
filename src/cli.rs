@@ -8,11 +8,11 @@ use serde::Serialize;
 
 use crate::error::{format_positioned_unit, Diagnostics, Error};
 use crate::init_map::{
-    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
-    CalibrationServer,
+    audit_font_gids, generate_draft_profile, generate_draft_profile_with_encoding, inspect_font,
+    render_calibration_html, CalibrationServer,
 };
 use crate::pool::FontPool;
-use crate::profile::{CompiledGlyph, FontProfile};
+use crate::profile::{CompiledGlyph, EncodingClass, FontProfile};
 use crate::shaper::FontShaper;
 
 const HELP_MAIN: &str = "\
@@ -83,12 +83,14 @@ mongol-font-shaper init-map — Pre-generate a human-editable family FontProfile
 mongol-font-shaper init-map — 预生成可人工修改的家族级 FontProfile 映射配置
 
 USAGE / 用法:
-  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--html <CALIB.html>] [--serve] [--port <PORT>]
+  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--encoding <CLASS>] [--html <CALIB.html>] [--serve] [--port <PORT>]
 
 OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (or pass as first positional arg) / 字体路径
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
       --id <ID>            Profile identifier (e.g. 'menk-gb2023', 'oyun-gb2023', 'menk-pua') / 配置 ID
+      --encoding <CLASS>   Override encoding class: auto | unicode | pua | z52 | latin_mapped (default: auto)
+                           指定编码流派类别：auto（自动推断）| unicode | pua | z52 | latin_mapped（默认 auto）
   -o, --output <FILE>      Output path for *.profile.json / 生成的 JSON 配置文件保存路径
       --html <FILE>        Optional local HTML/SVG visual calibration page path (do NOT commit to git!)
                            可选：生成本地离线 HTML/SVG 竖排字形人工标定网页（含轮廓预览，切勿提交公开仓库！）
@@ -523,6 +525,7 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let mut font_path: Option<String> = None;
     let mut face_index: u32 = 0;
     let mut profile_id: Option<String> = None;
+    let mut encoding_override: Option<EncodingClass> = None;
     let mut output_json: Option<String> = None;
     let mut html_out: Option<String> = None;
     let mut serve_mode = false;
@@ -548,6 +551,11 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
             "--id" => {
                 i += 1;
                 profile_id = Some(next_arg(args, i, "--id")?);
+            }
+            "--encoding" => {
+                i += 1;
+                let enc_val = next_arg(args, i, "--encoding")?;
+                encoding_override = parse_encoding_flag(&enc_val)?;
             }
             "-o" | "--output" => {
                 i += 1;
@@ -598,12 +606,22 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let profile = if serve_mode && Path::new(&output_json).is_file() {
         match FontProfile::from_path(&output_json) {
             Ok(existing) => existing,
-            Err(_) => generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
-                .map_err(|e| e.to_string())?,
+            Err(_) => generate_draft_profile_with_encoding(
+                &font_bytes,
+                face_index,
+                profile_id.as_deref(),
+                encoding_override,
+            )
+            .map_err(|e| e.to_string())?,
         }
     } else {
-        generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
-            .map_err(|e| e.to_string())?
+        generate_draft_profile_with_encoding(
+            &font_bytes,
+            face_index,
+            profile_id.as_deref(),
+            encoding_override,
+        )
+        .map_err(|e| e.to_string())?
     };
 
     let json_text = profile.to_json_pretty().map_err(|e| e.to_string())?;
@@ -773,6 +791,19 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
 
     let _ = CompiledGlyph::Silent; // keep import used cleanly
     Ok(())
+}
+
+fn parse_encoding_flag(val: &str) -> Result<Option<EncodingClass>, String> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(None),
+        "unicode" => Ok(Some(EncodingClass::Unicode)),
+        "pua" => Ok(Some(EncodingClass::Pua)),
+        "z52" => Ok(Some(EncodingClass::Z52)),
+        "latin_mapped" | "latin-mapped" => Ok(Some(EncodingClass::LatinMapped)),
+        other => Err(format!(
+            "unsupported --encoding '{other}' (expected auto|unicode|pua|z52|latin_mapped) / 不支持的编码流派 '{other}'"
+        )),
+    }
 }
 
 fn next_arg(args: &[String], idx: usize, flag: &str) -> Result<String, String> {

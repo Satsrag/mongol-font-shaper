@@ -312,6 +312,12 @@ impl FontProfile {
     pub fn pending_review_count(&self) -> usize {
         self.rules.iter().filter(|r| r.review).count()
     }
+
+    /// Compile this [`FontProfile`] against a concrete [`Font`] into an O(1) `Vec<CompiledGlyph>` table.
+    /// 将当前 [`FontProfile`] 动态编译绑定到具体 [`Font`] 的 `Glyph ID` 查找表。
+    pub fn compile(&self, font: &Font) -> Result<(Vec<CompiledGlyph>, usize), Error> {
+        compile_profile_for_font(font, self)
+    }
 }
 
 /// O(1) runtime entry indexed by `GlyphId` after binding a [`FontProfile`] to a [`Font`].
@@ -588,6 +594,20 @@ pub fn compile_profile_for_font(
     // 2. Prepare charmap & shaping helper for `codepoints` and `probes`.
     // 2. 准备 `cmap` 映射与 `harfrust` 探针执行环境。
     let charmap = font.charmap();
+    let mut gid_has_pua_cp = vec![false; num_glyphs];
+    let mut gid_has_non_pua_cp = vec![false; num_glyphs];
+    if profile.encoding_class == EncodingClass::Pua {
+        for (cp, gid) in charmap.iter_unicodes() {
+            let g = gid.to_u32() as usize;
+            if g > 0 && g < num_glyphs {
+                if (0xE000..=0xF8FF).contains(&cp) {
+                    gid_has_pua_cp[g] = true;
+                } else {
+                    gid_has_non_pua_cp[g] = true;
+                }
+            }
+        }
+    }
     let language = Language::new(&profile.language);
     let shaper_font = ShaperFont::new(font);
 
@@ -598,22 +618,52 @@ pub fn compile_profile_for_font(
         let mut matched_gids: Vec<u16> = Vec::new();
         let mut from_probe = false;
 
-        // Anchor Priority 1: `post` / `CFF` glyph names.
-        // 优先级 1：按 `post` / `CFF` 字形名匹配。
-        for gname in &spec.glyph_names {
-            if let Some(gids) = name_to_gids.get(gname) {
-                matched_gids.extend(gids.iter().copied());
-            }
-        }
-
-        // Anchor Priority 2: `cmap` Unicode / PUA / ASCII codepoints.
-        // 优先级 2：按 `cmap` 码位（标准区 / PUA 私用区 / Z52 / ASCII）匹配。
-        if matched_gids.is_empty() {
+        if profile.encoding_class == EncodingClass::Pua {
+            // For PUA profiles, PUA codepoints (`U+E000..=U+F8FF`) are the primary cross-font anchor
+            // so GIDs and non-PUA Unicode/ASCII codepoints on dual-encoded fonts never collide.
+            // 对私用区（PUA）配置，优先严格按 PUA 码位（`U+E000..=U+F8FF`）匹配，防止双编码字体上的 Unicode/ASCII 码位或字形名串绑。
+            let mut has_pua_spec_cp = false;
             for cp_str in &spec.codepoints {
                 let cp = parse_codepoint_str(cp_str)?;
-                if let Some(gid) = charmap.map_unicode(cp) {
-                    if (gid.to_u32() as usize) < num_glyphs {
-                        matched_gids.push(gid.to_u32() as u16);
+                if (0xE000..=0xF8FF).contains(&cp) {
+                    has_pua_spec_cp = true;
+                    if let Some(gid) = charmap.map_unicode(cp) {
+                        if (gid.to_u32() as usize) < num_glyphs && gid.to_u32() != 0 {
+                            matched_gids.push(gid.to_u32() as u16);
+                        }
+                    }
+                }
+            }
+            if matched_gids.is_empty() && !has_pua_spec_cp {
+                for gname in &spec.glyph_names {
+                    if let Some(gids) = name_to_gids.get(gname) {
+                        for &gid in gids {
+                            let g = gid as usize;
+                            if is_override || gid_has_pua_cp[g] || !gid_has_non_pua_cp[g] {
+                                matched_gids.push(gid);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Anchor Priority 1: `post` / `CFF` glyph names.
+            // 优先级 1：按 `post` / `CFF` 字形名匹配。
+            for gname in &spec.glyph_names {
+                if let Some(gids) = name_to_gids.get(gname) {
+                    matched_gids.extend(gids.iter().copied());
+                }
+            }
+
+            // Anchor Priority 2: `cmap` Unicode / PUA / ASCII codepoints.
+            // 优先级 2：按 `cmap` 码位（标准区 / PUA 私用区 / Z52 / ASCII）匹配。
+            if matched_gids.is_empty() {
+                for cp_str in &spec.codepoints {
+                    let cp = parse_codepoint_str(cp_str)?;
+                    if let Some(gid) = charmap.map_unicode(cp) {
+                        if (gid.to_u32() as usize) < num_glyphs {
+                            matched_gids.push(gid.to_u32() as u16);
+                        }
                     }
                 }
             }
@@ -621,7 +671,7 @@ pub fn compile_profile_for_font(
 
         // Anchor Priority 3: Dynamic shaping probes (handles `post v3.0` nameless fonts!).
         // 优先级 3：运行动态塑形探针（在剥离了全部字形名的 `post v3.0` 黑盒字体上照样精确命中！）。
-        if matched_gids.is_empty() {
+        if matched_gids.is_empty() && profile.encoding_class != EncodingClass::Pua {
             from_probe = true;
             for probe in &spec.probes {
                 if let Some(gid) = run_single_probe(font, &shaper_font, language.as_ref(), probe) {
@@ -640,7 +690,13 @@ pub fn compile_profile_for_font(
             && spec.probes.is_empty()
         {
             if let Some(gid) = spec.gid {
-                if (gid as usize) < num_glyphs {
+                let g = gid as usize;
+                if g < num_glyphs
+                    && (profile.encoding_class != EncodingClass::Pua
+                        || is_override
+                        || gid_has_pua_cp[g]
+                        || !gid_has_non_pua_cp[g])
+                {
                     matched_gids.push(gid);
                 }
             }
