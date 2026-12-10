@@ -2148,46 +2148,68 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     };
 
     let cases: &[(&str, &str)] = &[
-        // Cursive Aa:fina after A:init, A:medi, I, O
-        ("\u{1865}\u{1868}", "A:init Aa:fina"), // isolated `a` (`ᠠ`)
-        ("\u{1873}\u{186A}\u{1868}", "B:init A:medi Aa:fina"), // `ba` (`ᠪᠠ`)
-        ("\u{1876}\u{186A}\u{1868}", "P:init A:medi Aa:fina"), // `pa` (`ᠫᠠ`)
-        ("\u{188A}\u{186A}\u{1868}", "G:init A:medi Aa:fina"), // `ge` (`ᠭᠡ`)
-        ("\u{18A1}\u{186A}\u{1868}", "F:init A:medi Aa:fina"), // `fa` (`ᠹᠠ`)
-        ("\u{18A4}\u{186A}\u{1868}", "K:init A:medi Aa:fina"), // `ka` (`ᠺᠠ`)
+        // Cursive Aa:fina after open-spine shapes (`joins_cursive_aa() == true`, 26 shapes)
+        ("\u{1865}\u{1868}", "A:init Aa:fina"), // 'ᡥᡨ' isolated `a` (`ᠠ`)
+        ("\u{1873}\u{186A}\u{1868}", "B:init A:medi Aa:fina"), // 'ᡳᡪᡨ' `ba` (`ᠪᠠ`)
+        ("\u{1876}\u{186A}\u{1868}", "P:init A:medi Aa:fina"), // 'ᡶᡪᡨ' `pa` (`ᠫᠠ`)
+        ("\u{188A}\u{186A}\u{1868}", "G:init A:medi Aa:fina"), // 'ᢊᡪᡨ' `ge` (`ᠭᠡ`)
+        ("\u{18A1}\u{186A}\u{1868}", "F:init A:medi Aa:fina"), // 'ᢡᡪᡨ' `fa` (`ᠹᠠ`)
+        ("\u{18A4}\u{186A}\u{1868}", "K:init A:medi Aa:fina"), // 'ᢤᡪᡨ' `ka` (`ᠺᠠ`)
         (
             "\u{1865}\u{188A}\u{186A}\u{1897}\u{186C}\u{186C}\u{1868}",
             "A:init G:medi A:medi Sh:medi I:medi I:medi Aa:fina",
-        ), // `egshig` (I + Aa -> final G)
-        ("\u{1865}\u{186D}\u{1868}", "A:init O:medi Aa:fina"), // `O + Aa` -> cursive `Aa:fina`
-        // Chachlag Aa:isol after strictly final glyphs or non-Aa-joining consonants
+        ), // 'ᡥᢊᡪᢗᡬᡬᡨ' `egshig` (I + Aa -> final G)
+        ("\u{1865}\u{186D}\u{1868}", "A:init O:medi Aa:fina"), // 'ᡥᡭᡨ' `O + Aa` -> cursive `Aa:fina`
+        ("\u{1898}\u{1868}", "T:init Aa:fina"),                // 'ᢘᡨ' `ta` (`ᠲᠠ`)
+        (
+            "\u{186F}\u{186A}\u{1898}\u{1868}",
+            "N:init A:medi T:medi Aa:fina",
+        ), // 'ᡯᡪᢘᡨ' `nata` (`ᠨᠠᠲᠠ`)
+        ("\u{1894}\u{1868}", "S:init Aa:fina"),                // 'ᢔᡨ' `sa` (`ᠰᠠ`)
+        ("\u{186F}\u{1868}", "N:init Aa:fina"),                // 'ᡯᡨ' `na` (`ᠨᠠ`)
+        ("\u{188C}\u{1868}", "M:init Aa:fina"),                // 'ᢌᡨ' `ma` (`ᠮᠠ`)
+        ("\u{189C}\u{1868}", "Y:init Aa:fina"),                // 'ᢜᡨ' `ya` (`ᠶᠠ`)
+        // Chachlag Aa:isol after `only_fina` (16 shapes) or `bow` (10 shapes) (`splits_before_aa() == true`)
         (
             "\u{1873}\u{186A}\u{186C}\u{186C}\u{1870}\u{1868}",
             "B:init A:medi I:medi I:medi N:fina Aa:isol",
-        ), // `bayina` (`ᠪᠠᠢᠨ᠎ᠠ`)
+        ), // 'ᡳᡪᡬᡬᡰᡨ' `bayina` (`ᠪᠠᠢᠨ᠎ᠠ`)
         (
             "\u{1898}\u{186D}\u{1889}\u{1868}",
             "T:init O:medi Hx:fina Aa:isol",
-        ), // `toga` (`ᠲᠣᠭ᠎ᠠ`)
+        ), // 'ᢘᡭᢉᡨ' `toga` (`ᠲᠣᠭ᠎ᠠ`)
         (
             "\u{1865}\u{186A}\u{1887}\u{1868}",
             "A:init A:medi H:fina Aa:isol",
-        ), // `aqa` (`ᠠᠬ᠎ᠠ`)
+        ), // 'ᡥᡪᢇᡨ' `aqa` (`ᠠᠬ᠎ᠠ`)
         (
             "\u{1894}\u{186A}\u{189D}\u{1868}",
             "S:init A:medi R:fina Aa:isol",
-        ), // `sara` (`ᠰᠠᠷ᠎ᠠ`)
-        ("\u{1865}\u{186B}\u{1868}", "A:init I:fina Aa:isol"), // `eya` (`ᠡᠢ᠎ᠠ`)
-        ("\u{1865}\u{1890}\u{1868}", "A:init L:fina Aa:isol"), // `ala` (`ᠠᠯ᠎ᠠ`)
-        ("\u{1865}\u{188D}\u{1868}", "A:init M:fina Aa:isol"), // `ama` (`ᠠᠮ᠎ᠠ`)
+        ), // 'ᢔᡪᢝᡨ' `sara` (`ᠰᠠᠷ᠎ᠠ`)
+        ("\u{1865}\u{186B}\u{1868}", "A:init I:fina Aa:isol"), // 'ᡥᡫᡨ' `eya` (`ᠡᠢ᠎ᠠ`)
         (
-            "\u{1865}\u{186D}\u{1891}\u{186D}\u{1894}\u{1868}",
+            "\u{1873}\u{186A}\u{186B}\u{1868}",
+            "B:init A:medi I:fina Aa:isol",
+        ), // 'ᡳᡪᡫᡨ' `baya` / `beye` (`ᠪᠠᠶ᠎ᠠ`)
+        ("\u{1865}\u{1890}\u{1868}", "A:init L:fina Aa:isol"), // 'ᡥᢐᡨ' `ala` (`ᠠᠯ᠎ᠠ`)
+        ("\u{1865}\u{188D}\u{1868}", "A:init M:fina Aa:isol"), // 'ᡥᢍᡨ' `ama` (`ᠠᠮ᠎ᠠ`)
+        (
+            "\u{1865}\u{186D}\u{1891}\u{186D}\u{1893}\u{1868}",
             "A:init O:medi L:medi O:medi S:fina Aa:isol",
-        ), // `olosa` (`ᠣᠯᠣᠰ᠎ᠠ`)
+        ), // 'ᡥᡭᢑᡭᢓᡨ' `olosa` (`ᠣᠯᠣᠰ᠎ᠠ`)
         (
             "\u{1888}\u{186D}\u{1873}\u{1868}",
             "Hx:init O:medi U:fina Aa:isol",
-        ), // `goba` (`ᠭᠣᠪ᠎ᠠ`)
+        ), // 'ᢈᡭᡳᡨ' `goba` (`ᠭᠣᠪ᠎ᠠ`)
+        (
+            "\u{1878}\u{186D}\u{189E}\u{1873}\u{1868}",
+            "H:init O:medi R:medi U:fina Aa:isol",
+        ), // 'ᡸᡭᢞᡳᡨ' `qoru-a` (`ᠬᠣᠷᠤ᠎ᠠ` — bow `B` before `Aa`)
+        (
+            "\u{188A}\u{186D}\u{1873}\u{1868}",
+            "G:init O:medi U:fina Aa:isol",
+        ), // 'ᢊᡭᡳᡨ' `guu-a` (`ᠭᠤᠤ᠎ᠠ` — bow `B` before `Aa`)
+        ("\u{1865}\u{188A}\u{1868}", "A:init I:fina Aa:isol"), // 'ᡥᢊᡨ' bow `G` (`I:fina`) before `Aa`
         // Bow + round belly + Tail (`Ue:fina`), Bow + I + Tail (`I:fina`), and open-stem + Tail (`*:fina`)
         ("\u{1865}\u{186D}\u{1866}", "A:init Ue:fina"), // isolated `oe`/`ue`
         ("\u{1874}\u{186D}\u{1866}", "B:init Ue:fina"), // `boe`/`bue`
@@ -2214,8 +2236,9 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         ("\u{1865}\u{18A7}\u{1866}", "A:init Z:fina"),  // `az`
         ("\u{1865}\u{18A8}\u{1866}", "A:init Hr:fina"), // `ahr`
         ("\u{1865}\u{18AA}\u{1866}", "A:init Rh:fina"), // `arh`
-        // Nirugu (`U+186E`) spine preservation
-        ("\u{1865}\u{186E}\u{1868}", "A:init Nirugu Aa:fina"),
+        // Nirugu (`U+186E` 'ᡮ') spine preservation
+        ("\u{1865}\u{186E}\u{1868}", "A:init Nirugu Aa:fina"), // 'ᡥᡮᡨ'
+        ("\u{1898}\u{186E}\u{1868}", "T:init Nirugu Aa:fina"), // 'ᢘᡮᡨ' (`ᠲ᠊ᠠ`)
     ];
 
     for &(zcode_word, expected_pos) in cases {
@@ -2239,6 +2262,58 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         );
     }
 
+    // Verify exact normalized UTN #57 text for open-spine cursive `Aa:fina` (no MVS `U+180E`)
+    // vs `only_fina` / `bow` Chachlag `Aa:isol` (with MVS `U+180E`).
+    let exact_cursive_utn57: &[(&str, &str)] = &[
+        ("\u{1898}\u{1868}", "ᠲᠠ\u{180B}"), // 'ᢘᡨ' `ta` (cursive `Aa:fina`, NOT Chachlag)
+        ("\u{186F}\u{186A}\u{1898}\u{1868}", "ᠨᠠᠲ\u{180B}ᠠ\u{180B}"), // 'ᡯᡪᢘᡨ' `nata`
+        ("\u{1894}\u{1868}", "ᠰᠠ\u{180B}"), // 'ᢔᡨ' `sa`
+        ("\u{186F}\u{1868}", "ᠨᠠ\u{180B}"), // 'ᡯᡨ' `na`
+        ("\u{188C}\u{1868}", "ᠮᠠ\u{180B}"), // 'ᢌᡨ' `ma`
+        ("\u{189C}\u{1868}", "ᠶ\u{180C}ᠠ\u{180B}"), // 'ᢜᡨ' `ya`
+        ("\u{1898}\u{186E}\u{1868}", "ᠲ\u{180A}ᠠ\u{180B}"), // 'ᢘᡮᡨ' `T + Nirugu + Aa`
+    ];
+    for &(zcode_word, expected_utn57) in exact_cursive_utn57 {
+        let norm = shaper.normalize_text(zcode_word).unwrap();
+        assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+        assert_eq!(norm.value, expected_utn57, "zcode={zcode_word:?}");
+        assert!(
+            !norm.value.contains('\u{180E}'),
+            "cursive Aa:fina must not emit MVS: {zcode_word:?} -> {:?}",
+            norm.value
+        );
+    }
+
+    let exact_chachlag_utn57: &[(&str, &str)] = &[
+        ("\u{1873}\u{186A}\u{186B}\u{1868}", "ᠪᠠᠢ\u{180E}ᠠ"), // 'ᡳᡪᡫᡨ' `I:fina + Aa`
+        (
+            "\u{1878}\u{186D}\u{189E}\u{1873}\u{1868}",
+            "ᠬ\u{180D}ᠣᠷᠣ\u{180C}\u{180E}ᠠ",
+        ), // 'ᡸᡭᢞᡳᡨ' bow `B` (`U:fina`) + Chachlag `Aa:isol`
+        (
+            "\u{188A}\u{186D}\u{1873}\u{1868}",
+            "ᠭ\u{180C}ᠥ\u{180D}ᠣ\u{180C}\u{180E}ᠠ",
+        ), // 'ᢊᡭᡳᡨ' bow `B` (`U:fina`) + Chachlag `Aa:isol`
+    ];
+    for &(zcode_word, expected_utn57) in exact_chachlag_utn57 {
+        let norm = shaper.normalize_text(zcode_word).unwrap();
+        assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+        assert_eq!(norm.value, expected_utn57, "zcode={zcode_word:?}");
+        assert!(
+            norm.value.contains('\u{180E}'),
+            "Chachlag Aa:isol must emit MVS: {zcode_word:?} -> {:?}",
+            norm.value
+        );
+    }
+
+    // Verify `zcode_word_to_utn57` and `FontShaper::builtin_zcode` agree even on malformed
+    // `<splits_before_aa> + Nirugu + Aa` inputs.
+    for malformed in ["\u{1870}\u{186E}\u{1868}", "\u{1873}\u{186E}\u{1868}"] {
+        let direct = zcode_word_to_utn57(malformed).unwrap();
+        let via_shaper = shaper.shape_positioned(malformed).unwrap();
+        assert_eq!(via_shaper.value, direct, "malformed={malformed:?}");
+    }
+
     // Explicit MVS (`U+180E`) before `Aa` deduplicates cleanly without `RedundantChachlagMvs`.
     let mvs_chachlag = shaper
         .normalize_text("\u{1865}\u{186A}\u{1887}\u{180E}\u{1868}")
@@ -2255,6 +2330,143 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     // Stray `Tail` (`U+1866`) without a combinable predecessor flags `ChainPositionBreak`.
     let stray_tail = shaper.shape_positioned("\u{1866}").unwrap();
     assert!(stray_tail.diagnostics.chain_break_count > 0);
+}
+
+/// Exhaustively verify the owner-approved 52-character `Aa` (`U+1868` 'ᡨ') partition
+/// (`zcode-aa-chachlag-v1`): 26 `splits_before_aa` (`16 is_only_fina + 10 is_bow`) vs
+/// 26 `joins_cursive_aa` (`open_spine`).
+#[test]
+fn zcode_52_char_aa_chachlag_vs_cursive_partition() {
+    let expected_only_fina: &[char] = &[
+        '\u{1866}', // 'ᡦ' Tail
+        '\u{1867}', // 'ᡧ' A:fina
+        '\u{1868}', // 'ᡨ' Aa
+        '\u{186B}', // 'ᡫ' I:fina
+        '\u{1870}', // 'ᡰ' N:fina
+        '\u{1872}', // 'ᡲ' B:fina
+        '\u{1875}', // 'ᡵ' P:fina
+        '\u{1887}', // 'ᢇ' H:fina
+        '\u{1889}', // 'ᢉ' Hx:fina
+        '\u{188D}', // 'ᢍ' M:fina
+        '\u{1890}', // 'ᢐ' L:fina
+        '\u{1893}', // 'ᢓ' S:fina
+        '\u{1896}', // 'ᢖ' Sh:fina
+        '\u{189D}', // 'ᢝ' R:fina
+        '\u{18A0}', // 'ᢠ' F:fina
+        '\u{18A3}', // 'ᢣ' K:fina
+    ];
+    let expected_bow: &[char] = &[
+        '\u{1873}', // 'ᡳ' B
+        '\u{1874}', // 'ᡴ' B:round
+        '\u{1876}', // 'ᡶ' P
+        '\u{1877}', // 'ᡷ' P:round
+        '\u{188A}', // 'ᢊ' G
+        '\u{188B}', // 'ᢋ' G:round
+        '\u{18A1}', // 'ᢡ' F
+        '\u{18A2}', // 'ᢢ' F:round
+        '\u{18A4}', // 'ᢤ' K
+        '\u{18A5}', // 'ᢥ' K:round
+    ];
+    let expected_open_spine: &[char] = &[
+        '\u{1865}', // 'ᡥ' A:init
+        '\u{186A}', // 'ᡪ' A:medi
+        '\u{186C}', // 'ᡬ' I
+        '\u{186D}', // 'ᡭ' O
+        '\u{186E}', // 'ᡮ' Nirugu
+        '\u{186F}', // 'ᡯ' N:init
+        '\u{1871}', // 'ᡱ' N:medi
+        '\u{1878}', // 'ᡸ' H:init
+        '\u{1888}', // 'ᢈ' Hx:init
+        '\u{188C}', // 'ᢌ' M:init
+        '\u{188E}', // 'ᢎ' M:medi
+        '\u{188F}', // 'ᢏ' L:init
+        '\u{1891}', // 'ᢑ' L:medi
+        '\u{1894}', // 'ᢔ' S
+        '\u{1897}', // 'ᢗ' Sh
+        '\u{1898}', // 'ᢘ' T
+        '\u{1899}', // 'ᢙ' D
+        '\u{189A}', // 'ᢚ' Ch
+        '\u{189B}', // 'ᢛ' J
+        '\u{189C}', // 'ᢜ' Y
+        '\u{189E}', // 'ᢞ' R
+        '\u{189F}', // 'ᢟ' W
+        '\u{18A6}', // 'ᢦ' C
+        '\u{18A7}', // 'ᢧ' Z
+        '\u{18A8}', // 'ᢨ' Hr
+        '\u{18AA}', // 'ᢪ' Rh
+    ];
+
+    assert_eq!(expected_only_fina.len(), 16);
+    assert_eq!(expected_bow.len(), 10);
+    assert_eq!(expected_open_spine.len(), 26);
+    assert_eq!(
+        expected_only_fina.len() + expected_bow.len() + expected_open_spine.len(),
+        52
+    );
+
+    let mut only_fina_count = 0usize;
+    let mut bow_count = 0usize;
+    let mut splits_count = 0usize;
+    let mut cursive_count = 0usize;
+
+    for &shape in ZCodeShape::ALL {
+        let ch = shape.as_char();
+        let is_of = expected_only_fina.contains(&ch);
+        let is_b = expected_bow.contains(&ch);
+        let is_os = expected_open_spine.contains(&ch);
+        assert_eq!(
+            usize::from(is_of) + usize::from(is_b) + usize::from(is_os),
+            1,
+            "shape {shape:?} (U+{:04X}) must belong to exactly one partition",
+            ch as u32
+        );
+
+        assert_eq!(shape.is_only_fina(), is_of, "is_only_fina({shape:?})");
+        assert_eq!(shape.is_bow(), is_b, "is_bow({shape:?})");
+        assert_eq!(
+            shape.splits_before_aa(),
+            is_of || is_b,
+            "splits_before_aa({shape:?})"
+        );
+        assert_eq!(
+            shape.joins_cursive_aa(),
+            is_os,
+            "joins_cursive_aa({shape:?})"
+        );
+
+        if shape.is_only_fina() {
+            only_fina_count += 1;
+        }
+        if shape.is_bow() {
+            bow_count += 1;
+        }
+        if shape.splits_before_aa() {
+            splits_count += 1;
+        }
+        if shape.joins_cursive_aa() {
+            cursive_count += 1;
+        }
+
+        // Verify actual `zcode_word_to_utn57(&format!("{ch}\u{1868}"))` output for every shape!
+        let pair = format!("{ch}\u{1868}");
+        let units = zcode_word_to_utn57(&pair).unwrap();
+        let last_aa = units.last().copied().unwrap();
+        let expected_aa = if shape.joins_cursive_aa() {
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina)
+        } else {
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
+        };
+        assert_eq!(
+            last_aa, expected_aa,
+            "pair {shape:?} (U+{:04X}) + Aa yielded {units:?}",
+            ch as u32
+        );
+    }
+
+    assert_eq!(only_fina_count, 16);
+    assert_eq!(bow_count, 10);
+    assert_eq!(splits_count, 26);
+    assert_eq!(cursive_count, 26);
 }
 
 /// Test `FontShaper::builtin_zcode()` / `builtin_z52()` / `zcode()` (zero font, zero JSON),

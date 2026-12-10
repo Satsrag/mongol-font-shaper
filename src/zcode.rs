@@ -105,8 +105,10 @@ pub enum ZCodeShape {
     Tail,
     /// `A:fina` (`'ᡧ'`, `U+1867`): upward-right sweeping final `A`/`E` tail (`orhits`).
     A_FINA,
-    /// `Aa` (`'ᡨ'`, `U+1868`): downward-left sweeping `Aa` tail (`Aa:fina` when cursive after `A:init`/`A:medi`/`I`/`O`,
-    /// or Chachlag `Aa:isol` when detached).
+    /// `Aa` (`'ᡨ'`, `U+1868`): downward-left sweeping `Aa` tail (`Aa:fina` when cursive after any
+    /// of the 26 open-spine shapes where [`Self::joins_cursive_aa`] is `true`, or Chachlag
+    /// `Aa:isol` when detached at word start or after any of the 26 `only_fina` / `bow` shapes
+    /// where [`Self::splits_before_aa`] is `true`).
     Aa,
     /// `A:medi` (`'ᡪ'`, `U+186A`): single medial tooth.
     A_MEDI,
@@ -162,11 +164,11 @@ pub enum ZCodeShape {
     L_MEDI,
     /// `S:fina` (`'ᢓ'`, `U+1893`): final `S` tail.
     S_FINA,
-    /// `S` (`'ᢔ'`, `U+1894`): initial/medial `S` (`S:init` / `S:medi` / `S:fina` before detached `Aa`).
+    /// `S` (`'ᢔ'`, `U+1894`): initial/medial `S` (`S:init` / `S:medi`; joins cursively before `Aa`).
     S,
     /// `Sh:fina` (`'ᢖ'`, `U+1896`): final `Sh` tail (with 2 dots).
     Sh_FINA,
-    /// `Sh` (`'ᢗ'`, `U+1897`): initial/medial `Sh` (`Sh:init` / `Sh:medi` / `Sh:fina` before detached `Aa`).
+    /// `Sh` (`'ᢗ'`, `U+1897`): initial/medial `Sh` (`Sh:init` / `Sh:medi`; joins cursively before `Aa`).
     Sh,
     /// `T` (`'ᢘ'`, `U+1898`): `T` (`T:init` / `T:medi`; `+ Tail -> T:fina`).
     T,
@@ -465,9 +467,9 @@ impl ZCodeShape {
         )
     }
 
-    /// True when this shape is strictly final (closes the current sub-chain; 17 shapes).
+    /// True when this shape is strictly final (closes the current sub-chain; 16 shapes).
     ///
-    /// 判断该字形是否仅用于词尾（在后方切分子链；共 17 种）。
+    /// 判断该字形是否仅用于词尾（在后方切分子链；共 16 种）。
     pub const fn is_only_fina(self) -> bool {
         matches!(
             self,
@@ -490,13 +492,45 @@ impl ZCodeShape {
         )
     }
 
-    /// True when [`ZCodeShape::Aa`] (`U+1868`) can cursively attach to `self` as `Aa:fina`
-    /// (`A:init`, `A:medi`, `I`, `O`). After any other shape, `Aa` detaches as Chachlag `Aa:isol`.
+    /// True when this shape is one of the 10 overhanging bow shapes (`B`, `B:round`, `P`,
+    /// `P:round`, `G`, `G:round`, `F`, `F:round`, `K`, `K:round`).
     ///
-    /// 判断 [`ZCodeShape::Aa`]（`U+1868`）紧随 `self` 之后时是否构成连写 `Aa:fina`
-    /// （仅限 `A:init`、`A:medi`、`I`、`O`；其余字形后的 `Aa` 均切分为脱离式 `Aa:isol`）。
+    /// 判断该字形是否属于 10 种悬弓字形（`B`、`B:round`、`P`、`P:round`、`G`、`G:round`、
+    /// `F`、`F:round`、`K`、`K:round`）。
+    pub const fn is_bow(self) -> bool {
+        matches!(
+            self,
+            Self::B
+                | Self::B_ROUND
+                | Self::P
+                | Self::P_ROUND
+                | Self::G
+                | Self::G_ROUND
+                | Self::F
+                | Self::F_ROUND
+                | Self::K
+                | Self::K_ROUND
+        )
+    }
+
+    /// True when a following [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`) detaches into a new sub-chain
+    /// as Chachlag `Aa:isol` (26 shapes: 16 [`Self::is_only_fina`] + 10 [`Self::is_bow`]).
+    ///
+    /// 判断紧随 `self` 之后的 [`ZCodeShape::Aa`]（`'ᡨ'`，`U+1868`）是否切分为脱离式牙床甩尾
+    /// `Aa:isol`（共 26 种：16 种 [`Self::is_only_fina`] + 10 种 [`Self::is_bow`]）。
+    pub const fn splits_before_aa(self) -> bool {
+        self.is_only_fina() || self.is_bow()
+    }
+
+    /// True when [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`) cursively attaches to `self` as `Aa:fina`
+    /// (the 26 open-spine shapes where `!self.splits_before_aa()`). After any of the 26
+    /// [`Self::splits_before_aa`] shapes, `Aa` detaches as Chachlag `Aa:isol`.
+    ///
+    /// 判断 [`ZCodeShape::Aa`]（`'ᡨ'`，`U+1868`）紧随 `self` 之后时是否构成连写 `Aa:fina`
+    /// （共 26 种开放主干字形，即 `!self.splits_before_aa()`；其余 26 种 `only_fina` / `bow`
+    /// 字形后的 `Aa` 均切分为脱离式 `Aa:isol`）。
     pub const fn joins_cursive_aa(self) -> bool {
-        matches!(self, Self::A_INIT | Self::A_MEDI | Self::I | Self::O)
+        !self.splits_before_aa()
     }
 
     /// When `self` is immediately followed by [`ZCodeShape::Tail`] (`U+1866`), return the
@@ -876,8 +910,9 @@ const fn slot_position(index: usize, count: usize) -> Position {
 /// 1. [`ZCodeShape::Tail`] (`U+1866`): fuses with a preceding `O` (`Ue:fina`), `I` (`I:fina`), or
 ///    open-stem consonant (`T/D/Ch/J/W/C/Z/Hr/Rh -> *:fina`) and flushes the sub-chain;
 /// 2. [`ZCodeShape::is_only_init`]: flushes any preceding sub-chain before a strictly initial glyph;
-/// 3. [`ZCodeShape::Aa`] (`U+1868`): joins onto `A:init | A:medi | I | O` as cursive `Aa:fina`,
-///    otherwise detaches as Chachlag `Aa:isol`;
+/// 3. [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`): joins onto any of the 26 open-spine shapes
+///    ([`ZCodeShape::joins_cursive_aa`]) as cursive `Aa:fina`, otherwise detaches after any of the
+///    26 `only_fina` / `bow` shapes ([`ZCodeShape::splits_before_aa`]) as Chachlag `Aa:isol`;
 /// 4. [`ZCodeShape::is_only_fina`]: flushes the current sub-chain after a strictly final glyph;
 /// 5. [`ZCodeShape::Nirugu`] (`U+186E`): emits `Nirugu` control while keeping adjacent spans joined.
 pub fn zcode_word_to_utn57(word: &str) -> Result<Vec<PositionedWrittenUnit>, ZCodeShapeError> {
