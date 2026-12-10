@@ -50,27 +50,27 @@ impl StdError for ZCodeShapeError {}
 /// 仅限在 ZCode / Z52 塑形器内部调用，切勿在普通 Unicode 文本中误转托忒/锡伯字母。
 pub const fn zcode_punctuation(ch: char) -> Option<char> {
     match ch {
-        '\u{184F}' => Some('\u{00B7}'), // · MIDDLE DOT
-        '\u{1850}' => Some('\u{2048}'), // ⁈ QUESTION EXCLAMATION MARK
-        '\u{1851}' => Some('\u{2049}'), // ⁉ EXCLAMATION QUESTION MARK
-        '\u{1852}' => Some('!'),        // ! EXCLAMATION MARK
-        '\u{1853}' => Some('?'),        // ? QUESTION MARK
-        '\u{1854}' => Some(';'),        // ; SEMICOLON
-        '\u{1855}' => Some('('),        // ( LEFT PARENTHESIS
-        '\u{1856}' => Some(')'),        // ) RIGHT PARENTHESIS
-        '\u{1857}' => Some('\u{3008}'), // 〈 LEFT ANGLE BRACKET
-        '\u{1858}' => Some('\u{3009}'), // 〉 RIGHT ANGLE BRACKET
-        '\u{1859}' => Some('\u{3014}'), // 〔 LEFT TORTOISE SHELL BRACKET
-        '\u{185A}' => Some('\u{3015}'), // 〕 RIGHT TORTOISE SHELL BRACKET
-        '\u{185B}' => Some('\u{300A}'), // 《 LEFT DOUBLE ANGLE BRACKET
-        '\u{185C}' => Some('\u{300B}'), // 》 RIGHT DOUBLE ANGLE BRACKET
-        '\u{185D}' => Some('\u{300E}'), // 『 LEFT WHITE CORNER BRACKET
-        '\u{185E}' => Some('\u{300F}'), // 』 RIGHT WHITE CORNER BRACKET
-        '\u{185F}' => Some(','),        // , COMMA
-        '\u{1860}' => Some('\u{00D7}'), // × MULTIPLICATION SIGN
-        '\u{1861}' => Some('\u{203B}'), // ※ REFERENCE MARK
-        '\u{1862}' => Some('-'),        // - HYPHEN-MINUS
-        '\u{1863}' => Some('|'),        // | VERTICAL LINE
+        '\u{184F}' => Some('\u{00B7}'), // 'ᡏ' -> · MIDDLE DOT
+        '\u{1850}' => Some('\u{2048}'), // 'ᡐ' -> ⁈ QUESTION EXCLAMATION MARK
+        '\u{1851}' => Some('\u{2049}'), // 'ᡑ' -> ⁉ EXCLAMATION QUESTION MARK
+        '\u{1852}' => Some('!'),        // 'ᡒ' -> ! EXCLAMATION MARK
+        '\u{1853}' => Some('?'),        // 'ᡓ' -> ? QUESTION MARK
+        '\u{1854}' => Some(';'),        // 'ᡔ' -> ; SEMICOLON
+        '\u{1855}' => Some('('),        // 'ᡕ' -> ( LEFT PARENTHESIS
+        '\u{1856}' => Some(')'),        // 'ᡖ' -> ) RIGHT PARENTHESIS
+        '\u{1857}' => Some('\u{3008}'), // 'ᡗ' -> 〈 LEFT ANGLE BRACKET
+        '\u{1858}' => Some('\u{3009}'), // 'ᡘ' -> 〉 RIGHT ANGLE BRACKET
+        '\u{1859}' => Some('\u{3014}'), // 'ᡙ' -> 〔 LEFT TORTOISE SHELL BRACKET
+        '\u{185A}' => Some('\u{3015}'), // 'ᡚ' -> 〕 RIGHT TORTOISE SHELL BRACKET
+        '\u{185B}' => Some('\u{300A}'), // 'ᡛ' -> 《 LEFT DOUBLE ANGLE BRACKET
+        '\u{185C}' => Some('\u{300B}'), // 'ᡜ' -> 》 RIGHT DOUBLE ANGLE BRACKET
+        '\u{185D}' => Some('\u{300E}'), // 'ᡝ' -> 『 LEFT WHITE CORNER BRACKET
+        '\u{185E}' => Some('\u{300F}'), // 'ᡞ' -> 』 RIGHT WHITE CORNER BRACKET
+        '\u{185F}' => Some(','),        // 'ᡟ' -> , COMMA
+        '\u{1860}' => Some('\u{00D7}'), // 'ᡠ' -> × MULTIPLICATION SIGN
+        '\u{1861}' => Some('\u{203B}'), // 'ᡡ' -> ※ REFERENCE MARK
+        '\u{1862}' => Some('-'),        // 'ᡢ' -> - HYPHEN-MINUS
+        '\u{1863}' => Some('|'),        // 'ᡣ' -> | VERTICAL LINE
         _ => None,
     }
 }
@@ -86,7 +86,7 @@ pub const fn is_zcode_punctuation(ch: char) -> bool {
 ///
 /// 判断 `ch` 是否为 ZCode 延音符 Nirugu（`U+186E`，对应 `U+180A ᠊`）。
 pub const fn is_zcode_nirugu(ch: char) -> bool {
-    ch == '\u{186E}'
+    ch == '\u{186E}' // 'ᡮ'
 }
 
 /// Atomic 1-to-1 ZCode (`Z52`) glyph shape (`52` distinct codepoints in `U+1865..=U+18AA` sparse).
@@ -98,111 +98,111 @@ pub const fn is_zcode_nirugu(ch: char) -> bool {
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ZCodeShape {
-    /// `A:init` (`U+1865`): initial crown + tooth.
+    /// `A:init` (`'ᡥ'`, `U+1865`): initial crown + tooth.
     A_INIT,
-    /// `Tail` (`U+1866`): short left-curving final-closing stroke (turns `O -> Ue:fina`, `I -> I:fina`,
+    /// `Tail` (`'ᡦ'`, `U+1866`): short left-curving final-closing stroke (turns `O -> Ue:fina`, `I -> I:fina`,
     /// and open-stem consonants `T/D/Ch/J/W/C/Z/Hr/Rh -> *:fina`).
     Tail,
-    /// `A:fina` (`U+1867`): upward-right sweeping final `A`/`E` tail (`orhits`).
+    /// `A:fina` (`'ᡧ'`, `U+1867`): upward-right sweeping final `A`/`E` tail (`orhits`).
     A_FINA,
-    /// `Aa` (`U+1868`): downward-left sweeping `Aa` tail (`Aa:fina` when cursive after `A:init`/`A:medi`/`I`/`O`,
+    /// `Aa` (`'ᡨ'`, `U+1868`): downward-left sweeping `Aa` tail (`Aa:fina` when cursive after `A:init`/`A:medi`/`I`/`O`,
     /// or Chachlag `Aa:isol` when detached).
     Aa,
-    /// `A:medi` (`U+186A`): single medial tooth.
+    /// `A:medi` (`'ᡪ'`, `U+186A`): single medial tooth.
     A_MEDI,
-    /// `I:fina` (`U+186B`): hooked final/isolated `I` bow (`I:isol` when isolated, `I:fina` when attached).
+    /// `I:fina` (`'ᡫ'`, `U+186B`): hooked final/isolated `I` bow (`I:isol` when isolated, `I:fina` when attached).
     I_FINA,
-    /// `I` (`U+186C`): shin stroke (`I:init` / `I:medi`; `+ Tail -> I:fina`).
+    /// `I` (`'ᡬ'`, `U+186C`): shin stroke (`I:init` / `I:medi`; `+ Tail -> I:fina`).
     I,
-    /// `O` (`U+186D`): round belly loop (`O:init` / `O:medi` / `O:fina`; `+ Tail -> Ue:fina`).
+    /// `O` (`'ᡭ'`, `U+186D`): round belly loop (`O:init` / `O:medi` / `O:fina`; `+ Tail -> Ue:fina`).
     O,
-    /// `Nirugu` (`U+186E`): spine extender bar (`WrittenUnit::Nirugu`).
+    /// `Nirugu` (`'ᡮ'`, `U+186E`): spine extender bar (`WrittenUnit::Nirugu`).
     Nirugu,
-    /// `N:init` (`U+186F`): initial dotted `N`.
+    /// `N:init` (`'ᡯ'`, `U+186F`): initial dotted `N`.
     N_INIT,
-    /// `N:fina` (`U+1870`): final dotted `N` tail (`N:fina`; followed by `Aa` yields `[N:fina, Aa:isol]`).
+    /// `N:fina` (`'ᡰ'`, `U+1870`): final dotted `N` tail (`N:fina`; followed by `Aa` yields `[N:fina, Aa:isol]`).
     N_FINA,
-    /// `N:medi` (`U+1871`): medial dotted `N` tooth.
+    /// `N:medi` (`'ᡱ'`, `U+1871`): medial dotted `N` tooth.
     N_MEDI,
-    /// `B:fina` (`U+1872`): closed final `B`.
+    /// `B:fina` (`'ᡲ'`, `U+1872`): closed final `B`.
     B_FINA,
-    /// `B` (`U+1873`): narrow `B` bow (`U:isol` / `B:init` / `B:medi` / `U:fina`).
+    /// `B` (`'ᡳ'`, `U+1873`): narrow `B` bow (`U:isol` / `B:init` / `B:medi` / `U:fina`).
     B,
-    /// `B:round` (`U+1874`): wide/round `B` bow preceding round vowel `O` (`B:init` / `B:medi`).
+    /// `B:round` (`'ᡴ'`, `U+1874`): wide/round `B` bow preceding round vowel `O` (`B:init` / `B:medi`).
     B_ROUND,
-    /// `P:fina` (`U+1875`): closed final `P`.
+    /// `P:fina` (`'ᡵ'`, `U+1875`): closed final `P`.
     P_FINA,
-    /// `P` (`U+1876`): narrow `P` bow (`P:init` / `P:medi`).
+    /// `P` (`'ᡶ'`, `U+1876`): narrow `P` bow (`P:init` / `P:medi`).
     P,
-    /// `P:round` (`U+1877`): wide/round `P` bow preceding round vowel `O` (`P:init` / `P:medi`).
+    /// `P:round` (`'ᡷ'`, `U+1877`): wide/round `P` bow preceding round vowel `O` (`P:init` / `P:medi`).
     P_ROUND,
-    /// `H:init` (`U+1878`): initial masculine `H` (double-bow crown, undotted).
+    /// `H:init` (`'ᡸ'`, `U+1878`): initial masculine `H` (double-bow crown, undotted).
     H_INIT,
-    /// `H:fina` (`U+1887`): final masculine `H` (double-tooth + upward-right tail, undotted).
+    /// `H:fina` (`'ᢇ'`, `U+1887`): final masculine `H` (double-tooth + upward-right tail, undotted).
     H_FINA,
-    /// `Hx:init` (`U+1888`): initial dotted `G`/`Hx` (double-bow crown + 2 dots).
+    /// `Hx:init` (`'ᢈ'`, `U+1888`): initial dotted `G`/`Hx` (double-bow crown + 2 dots).
     Hx_INIT,
-    /// `Hx:fina` (`U+1889`): final dotted `G`/`Hx` tail (`Hx:fina`; followed by `Aa` yields `[Hx:fina, Aa:isol]`).
+    /// `Hx:fina` (`'ᢉ'`, `U+1889`): final dotted `G`/`Hx` tail (`Hx:fina`; followed by `Aa` yields `[Hx:fina, Aa:isol]`).
     Hx_FINA,
-    /// `G` (`U+188A`): narrow feminine `G`/`K` bow (`G:init` / `G:medi`).
+    /// `G` (`'ᢊ'`, `U+188A`): narrow feminine `G`/`K` bow (`G:init` / `G:medi`).
     G,
-    /// `G:round` (`U+188B`): wide/round feminine `G`/`K` bow preceding round vowel `O` (`G:init` / `G:medi`).
+    /// `G:round` (`'ᢋ'`, `U+188B`): wide/round feminine `G`/`K` bow preceding round vowel `O` (`G:init` / `G:medi`).
     G_ROUND,
-    /// `M:init` (`U+188C`): initial `M`.
+    /// `M:init` (`'ᢌ'`, `U+188C`): initial `M`.
     M_INIT,
-    /// `M:fina` (`U+188D`): final `M`.
+    /// `M:fina` (`'ᢍ'`, `U+188D`): final `M`.
     M_FINA,
-    /// `M:medi` (`U+188E`): medial `M`.
+    /// `M:medi` (`'ᢎ'`, `U+188E`): medial `M`.
     M_MEDI,
-    /// `L:init` (`U+188F`): initial `L`.
+    /// `L:init` (`'ᢏ'`, `U+188F`): initial `L`.
     L_INIT,
-    /// `L:fina` (`U+1890`): final `L`.
+    /// `L:fina` (`'ᢐ'`, `U+1890`): final `L`.
     L_FINA,
-    /// `L:medi` (`U+1891`): medial `L`.
+    /// `L:medi` (`'ᢑ'`, `U+1891`): medial `L`.
     L_MEDI,
-    /// `S:fina` (`U+1893`): final `S` tail.
+    /// `S:fina` (`'ᢓ'`, `U+1893`): final `S` tail.
     S_FINA,
-    /// `S` (`U+1894`): initial/medial `S` (`S:init` / `S:medi` / `S:fina` before detached `Aa`).
+    /// `S` (`'ᢔ'`, `U+1894`): initial/medial `S` (`S:init` / `S:medi` / `S:fina` before detached `Aa`).
     S,
-    /// `Sh:fina` (`U+1896`): final `Sh` tail (with 2 dots).
+    /// `Sh:fina` (`'ᢖ'`, `U+1896`): final `Sh` tail (with 2 dots).
     Sh_FINA,
-    /// `Sh` (`U+1897`): initial/medial `Sh` (`Sh:init` / `Sh:medi` / `Sh:fina` before detached `Aa`).
+    /// `Sh` (`'ᢗ'`, `U+1897`): initial/medial `Sh` (`Sh:init` / `Sh:medi` / `Sh:fina` before detached `Aa`).
     Sh,
-    /// `T` (`U+1898`): `T` (`T:init` / `T:medi`; `+ Tail -> T:fina`).
+    /// `T` (`'ᢘ'`, `U+1898`): `T` (`T:init` / `T:medi`; `+ Tail -> T:fina`).
     T,
-    /// `D` (`U+1899`): `D` (`D:init` / `D:medi`; `+ Tail -> D:fina`).
+    /// `D` (`'ᢙ'`, `U+1899`): `D` (`D:init` / `D:medi`; `+ Tail -> D:fina`).
     D,
-    /// `Ch` (`U+189A`): `Ch` (`Ch:init` / `Ch:medi`; `+ Tail -> Ch:fina`).
+    /// `Ch` (`'ᢚ'`, `U+189A`): `Ch` (`Ch:init` / `Ch:medi`; `+ Tail -> Ch:fina`).
     Ch,
-    /// `J` (`U+189B`): `J` (`J:medi`; `+ Tail -> J:fina`).
+    /// `J` (`'ᢛ'`, `U+189B`): `J` (`J:medi`; `+ Tail -> J:fina`).
     J,
-    /// `Y` (`U+189C`): `Y` (`Y:init` / `Y:medi`).
+    /// `Y` (`'ᢜ'`, `U+189C`): `Y` (`Y:init` / `Y:medi`).
     Y,
-    /// `R:fina` (`U+189D`): final `R`.
+    /// `R:fina` (`'ᢝ'`, `U+189D`): final `R`.
     R_FINA,
-    /// `R` (`U+189E`): initial/medial `R` (`R:init` / `R:medi`).
+    /// `R` (`'ᢞ'`, `U+189E`): initial/medial `R` (`R:init` / `R:medi`).
     R,
-    /// `W` (`U+189F`): `W` (`W:init` / `W:medi`; `+ Tail -> W:fina`).
+    /// `W` (`'ᢟ'`, `U+189F`): `W` (`W:init` / `W:medi`; `+ Tail -> W:fina`).
     W,
-    /// `F:fina` (`U+18A0`): closed final `F`.
+    /// `F:fina` (`'ᢠ'`, `U+18A0`): closed final `F`.
     F_FINA,
-    /// `F` (`U+18A1`): narrow `F` bow (`F:init` / `F:medi`).
+    /// `F` (`'ᢡ'`, `U+18A1`): narrow `F` bow (`F:init` / `F:medi`).
     F,
-    /// `F:round` (`U+18A2`): wide/round `F` bow preceding round vowel `O` (`F:init` / `F:medi`).
+    /// `F:round` (`'ᢢ'`, `U+18A2`): wide/round `F` bow preceding round vowel `O` (`F:init` / `F:medi`).
     F_ROUND,
-    /// `K:fina` (`U+18A3`): closed final `K`.
+    /// `K:fina` (`'ᢣ'`, `U+18A3`): closed final `K`.
     K_FINA,
-    /// `K` (`U+18A4`): narrow `K` bow (`K:init` / `K:medi`).
+    /// `K` (`'ᢤ'`, `U+18A4`): narrow `K` bow (`K:init` / `K:medi`).
     K,
-    /// `K:round` (`U+18A5`): wide/round `K` bow preceding round vowel `O` (`K:init` / `K:medi`).
+    /// `K:round` (`'ᢥ'`, `U+18A5`): wide/round `K` bow preceding round vowel `O` (`K:init` / `K:medi`).
     K_ROUND,
-    /// `C` (`U+18A6`): `C` (`C:init` / `C:medi`; `+ Tail -> C:fina`).
+    /// `C` (`'ᢦ'`, `U+18A6`): `C` (`C:init` / `C:medi`; `+ Tail -> C:fina`).
     C,
-    /// `Z` (`U+18A7`): `Z` (`Z:init` / `Z:medi`; `+ Tail -> Z:fina`).
+    /// `Z` (`'ᢧ'`, `U+18A7`): `Z` (`Z:init` / `Z:medi`; `+ Tail -> Z:fina`).
     Z,
-    /// `Hr` (`U+18A8`): Galik `Hr` (`Zr:init` / `Hr:medi`; `+ Tail -> Hr:fina`).
+    /// `Hr` (`'ᢨ'`, `U+18A8`): Galik `Hr` (`Zr:init` / `Hr:medi`; `+ Tail -> Hr:fina`).
     Hr,
-    /// `Rh` (`U+18AA`): Galik `Rh` (`Rh:init` / `Rh:medi`; `+ Tail -> Rh:fina`).
+    /// `Rh` (`'ᢪ'`, `U+18AA`): Galik `Rh` (`Rh:init` / `Rh:medi`; `+ Tail -> Rh:fina`).
     Rh,
 }
 
@@ -334,58 +334,58 @@ impl ZCodeShape {
     /// 返回该字形唯一对应的 ZCode（`Z52`）字符（`U+1865..=U+18AA`）。
     pub const fn as_char(self) -> char {
         match self {
-            Self::A_INIT => '\u{1865}',
-            Self::Tail => '\u{1866}',
-            Self::A_FINA => '\u{1867}',
-            Self::Aa => '\u{1868}',
-            Self::A_MEDI => '\u{186A}',
-            Self::I_FINA => '\u{186B}',
-            Self::I => '\u{186C}',
-            Self::O => '\u{186D}',
-            Self::Nirugu => '\u{186E}',
-            Self::N_INIT => '\u{186F}',
-            Self::N_FINA => '\u{1870}',
-            Self::N_MEDI => '\u{1871}',
-            Self::B_FINA => '\u{1872}',
-            Self::B => '\u{1873}',
-            Self::B_ROUND => '\u{1874}',
-            Self::P_FINA => '\u{1875}',
-            Self::P => '\u{1876}',
-            Self::P_ROUND => '\u{1877}',
-            Self::H_INIT => '\u{1878}',
-            Self::H_FINA => '\u{1887}',
-            Self::Hx_INIT => '\u{1888}',
-            Self::Hx_FINA => '\u{1889}',
-            Self::G => '\u{188A}',
-            Self::G_ROUND => '\u{188B}',
-            Self::M_INIT => '\u{188C}',
-            Self::M_FINA => '\u{188D}',
-            Self::M_MEDI => '\u{188E}',
-            Self::L_INIT => '\u{188F}',
-            Self::L_FINA => '\u{1890}',
-            Self::L_MEDI => '\u{1891}',
-            Self::S_FINA => '\u{1893}',
-            Self::S => '\u{1894}',
-            Self::Sh_FINA => '\u{1896}',
-            Self::Sh => '\u{1897}',
-            Self::T => '\u{1898}',
-            Self::D => '\u{1899}',
-            Self::Ch => '\u{189A}',
-            Self::J => '\u{189B}',
-            Self::Y => '\u{189C}',
-            Self::R_FINA => '\u{189D}',
-            Self::R => '\u{189E}',
-            Self::W => '\u{189F}',
-            Self::F_FINA => '\u{18A0}',
-            Self::F => '\u{18A1}',
-            Self::F_ROUND => '\u{18A2}',
-            Self::K_FINA => '\u{18A3}',
-            Self::K => '\u{18A4}',
-            Self::K_ROUND => '\u{18A5}',
-            Self::C => '\u{18A6}',
-            Self::Z => '\u{18A7}',
-            Self::Hr => '\u{18A8}',
-            Self::Rh => '\u{18AA}',
+            Self::A_INIT => '\u{1865}',  // 'ᡥ'
+            Self::Tail => '\u{1866}',    // 'ᡦ'
+            Self::A_FINA => '\u{1867}',  // 'ᡧ'
+            Self::Aa => '\u{1868}',      // 'ᡨ'
+            Self::A_MEDI => '\u{186A}',  // 'ᡪ'
+            Self::I_FINA => '\u{186B}',  // 'ᡫ'
+            Self::I => '\u{186C}',       // 'ᡬ'
+            Self::O => '\u{186D}',       // 'ᡭ'
+            Self::Nirugu => '\u{186E}',  // 'ᡮ'
+            Self::N_INIT => '\u{186F}',  // 'ᡯ'
+            Self::N_FINA => '\u{1870}',  // 'ᡰ'
+            Self::N_MEDI => '\u{1871}',  // 'ᡱ'
+            Self::B_FINA => '\u{1872}',  // 'ᡲ'
+            Self::B => '\u{1873}',       // 'ᡳ'
+            Self::B_ROUND => '\u{1874}', // 'ᡴ'
+            Self::P_FINA => '\u{1875}',  // 'ᡵ'
+            Self::P => '\u{1876}',       // 'ᡶ'
+            Self::P_ROUND => '\u{1877}', // 'ᡷ'
+            Self::H_INIT => '\u{1878}',  // 'ᡸ'
+            Self::H_FINA => '\u{1887}',  // 'ᢇ'
+            Self::Hx_INIT => '\u{1888}', // 'ᢈ'
+            Self::Hx_FINA => '\u{1889}', // 'ᢉ'
+            Self::G => '\u{188A}',       // 'ᢊ'
+            Self::G_ROUND => '\u{188B}', // 'ᢋ'
+            Self::M_INIT => '\u{188C}',  // 'ᢌ'
+            Self::M_FINA => '\u{188D}',  // 'ᢍ'
+            Self::M_MEDI => '\u{188E}',  // 'ᢎ'
+            Self::L_INIT => '\u{188F}',  // 'ᢏ'
+            Self::L_FINA => '\u{1890}',  // 'ᢐ'
+            Self::L_MEDI => '\u{1891}',  // 'ᢑ'
+            Self::S_FINA => '\u{1893}',  // 'ᢓ'
+            Self::S => '\u{1894}',       // 'ᢔ'
+            Self::Sh_FINA => '\u{1896}', // 'ᢖ'
+            Self::Sh => '\u{1897}',      // 'ᢗ'
+            Self::T => '\u{1898}',       // 'ᢘ'
+            Self::D => '\u{1899}',       // 'ᢙ'
+            Self::Ch => '\u{189A}',      // 'ᢚ'
+            Self::J => '\u{189B}',       // 'ᢛ'
+            Self::Y => '\u{189C}',       // 'ᢜ'
+            Self::R_FINA => '\u{189D}',  // 'ᢝ'
+            Self::R => '\u{189E}',       // 'ᢞ'
+            Self::W => '\u{189F}',       // 'ᢟ'
+            Self::F_FINA => '\u{18A0}',  // 'ᢠ'
+            Self::F => '\u{18A1}',       // 'ᢡ'
+            Self::F_ROUND => '\u{18A2}', // 'ᢢ'
+            Self::K_FINA => '\u{18A3}',  // 'ᢣ'
+            Self::K => '\u{18A4}',       // 'ᢤ'
+            Self::K_ROUND => '\u{18A5}', // 'ᢥ'
+            Self::C => '\u{18A6}',       // 'ᢦ'
+            Self::Z => '\u{18A7}',       // 'ᢧ'
+            Self::Hr => '\u{18A8}',      // 'ᢨ'
+            Self::Rh => '\u{18AA}',      // 'ᢪ'
         }
     }
 
@@ -394,58 +394,58 @@ impl ZCodeShape {
     /// 将单个 ZCode（`Z52`）字形码位直接解析为对应的 [`ZCodeShape`]（1 对 1 映射）。
     pub const fn from_char(ch: char) -> Option<Self> {
         match ch {
-            '\u{1865}' => Some(Self::A_INIT),
-            '\u{1866}' => Some(Self::Tail),
-            '\u{1867}' => Some(Self::A_FINA),
-            '\u{1868}' => Some(Self::Aa),
-            '\u{186A}' => Some(Self::A_MEDI),
-            '\u{186B}' => Some(Self::I_FINA),
-            '\u{186C}' => Some(Self::I),
-            '\u{186D}' => Some(Self::O),
-            '\u{186E}' => Some(Self::Nirugu),
-            '\u{186F}' => Some(Self::N_INIT),
-            '\u{1870}' => Some(Self::N_FINA),
-            '\u{1871}' => Some(Self::N_MEDI),
-            '\u{1872}' => Some(Self::B_FINA),
-            '\u{1873}' => Some(Self::B),
-            '\u{1874}' => Some(Self::B_ROUND),
-            '\u{1875}' => Some(Self::P_FINA),
-            '\u{1876}' => Some(Self::P),
-            '\u{1877}' => Some(Self::P_ROUND),
-            '\u{1878}' => Some(Self::H_INIT),
-            '\u{1887}' => Some(Self::H_FINA),
-            '\u{1888}' => Some(Self::Hx_INIT),
-            '\u{1889}' => Some(Self::Hx_FINA),
-            '\u{188A}' => Some(Self::G),
-            '\u{188B}' => Some(Self::G_ROUND),
-            '\u{188C}' => Some(Self::M_INIT),
-            '\u{188D}' => Some(Self::M_FINA),
-            '\u{188E}' => Some(Self::M_MEDI),
-            '\u{188F}' => Some(Self::L_INIT),
-            '\u{1890}' => Some(Self::L_FINA),
-            '\u{1891}' => Some(Self::L_MEDI),
-            '\u{1893}' => Some(Self::S_FINA),
-            '\u{1894}' => Some(Self::S),
-            '\u{1896}' => Some(Self::Sh_FINA),
-            '\u{1897}' => Some(Self::Sh),
-            '\u{1898}' => Some(Self::T),
-            '\u{1899}' => Some(Self::D),
-            '\u{189A}' => Some(Self::Ch),
-            '\u{189B}' => Some(Self::J),
-            '\u{189C}' => Some(Self::Y),
-            '\u{189D}' => Some(Self::R_FINA),
-            '\u{189E}' => Some(Self::R),
-            '\u{189F}' => Some(Self::W),
-            '\u{18A0}' => Some(Self::F_FINA),
-            '\u{18A1}' => Some(Self::F),
-            '\u{18A2}' => Some(Self::F_ROUND),
-            '\u{18A3}' => Some(Self::K_FINA),
-            '\u{18A4}' => Some(Self::K),
-            '\u{18A5}' => Some(Self::K_ROUND),
-            '\u{18A6}' => Some(Self::C),
-            '\u{18A7}' => Some(Self::Z),
-            '\u{18A8}' => Some(Self::Hr),
-            '\u{18AA}' => Some(Self::Rh),
+            '\u{1865}' => Some(Self::A_INIT),  // 'ᡥ'
+            '\u{1866}' => Some(Self::Tail),    // 'ᡦ'
+            '\u{1867}' => Some(Self::A_FINA),  // 'ᡧ'
+            '\u{1868}' => Some(Self::Aa),      // 'ᡨ'
+            '\u{186A}' => Some(Self::A_MEDI),  // 'ᡪ'
+            '\u{186B}' => Some(Self::I_FINA),  // 'ᡫ'
+            '\u{186C}' => Some(Self::I),       // 'ᡬ'
+            '\u{186D}' => Some(Self::O),       // 'ᡭ'
+            '\u{186E}' => Some(Self::Nirugu),  // 'ᡮ'
+            '\u{186F}' => Some(Self::N_INIT),  // 'ᡯ'
+            '\u{1870}' => Some(Self::N_FINA),  // 'ᡰ'
+            '\u{1871}' => Some(Self::N_MEDI),  // 'ᡱ'
+            '\u{1872}' => Some(Self::B_FINA),  // 'ᡲ'
+            '\u{1873}' => Some(Self::B),       // 'ᡳ'
+            '\u{1874}' => Some(Self::B_ROUND), // 'ᡴ'
+            '\u{1875}' => Some(Self::P_FINA),  // 'ᡵ'
+            '\u{1876}' => Some(Self::P),       // 'ᡶ'
+            '\u{1877}' => Some(Self::P_ROUND), // 'ᡷ'
+            '\u{1878}' => Some(Self::H_INIT),  // 'ᡸ'
+            '\u{1887}' => Some(Self::H_FINA),  // 'ᢇ'
+            '\u{1888}' => Some(Self::Hx_INIT), // 'ᢈ'
+            '\u{1889}' => Some(Self::Hx_FINA), // 'ᢉ'
+            '\u{188A}' => Some(Self::G),       // 'ᢊ'
+            '\u{188B}' => Some(Self::G_ROUND), // 'ᢋ'
+            '\u{188C}' => Some(Self::M_INIT),  // 'ᢌ'
+            '\u{188D}' => Some(Self::M_FINA),  // 'ᢍ'
+            '\u{188E}' => Some(Self::M_MEDI),  // 'ᢎ'
+            '\u{188F}' => Some(Self::L_INIT),  // 'ᢏ'
+            '\u{1890}' => Some(Self::L_FINA),  // 'ᢐ'
+            '\u{1891}' => Some(Self::L_MEDI),  // 'ᢑ'
+            '\u{1893}' => Some(Self::S_FINA),  // 'ᢓ'
+            '\u{1894}' => Some(Self::S),       // 'ᢔ'
+            '\u{1896}' => Some(Self::Sh_FINA), // 'ᢖ'
+            '\u{1897}' => Some(Self::Sh),      // 'ᢗ'
+            '\u{1898}' => Some(Self::T),       // 'ᢘ'
+            '\u{1899}' => Some(Self::D),       // 'ᢙ'
+            '\u{189A}' => Some(Self::Ch),      // 'ᢚ'
+            '\u{189B}' => Some(Self::J),       // 'ᢛ'
+            '\u{189C}' => Some(Self::Y),       // 'ᢜ'
+            '\u{189D}' => Some(Self::R_FINA),  // 'ᢝ'
+            '\u{189E}' => Some(Self::R),       // 'ᢞ'
+            '\u{189F}' => Some(Self::W),       // 'ᢟ'
+            '\u{18A0}' => Some(Self::F_FINA),  // 'ᢠ'
+            '\u{18A1}' => Some(Self::F),       // 'ᢡ'
+            '\u{18A2}' => Some(Self::F_ROUND), // 'ᢢ'
+            '\u{18A3}' => Some(Self::K_FINA),  // 'ᢣ'
+            '\u{18A4}' => Some(Self::K),       // 'ᢤ'
+            '\u{18A5}' => Some(Self::K_ROUND), // 'ᢥ'
+            '\u{18A6}' => Some(Self::C),       // 'ᢦ'
+            '\u{18A7}' => Some(Self::Z),       // 'ᢧ'
+            '\u{18A8}' => Some(Self::Hr),      // 'ᢨ'
+            '\u{18AA}' => Some(Self::Rh),      // 'ᢪ'
             _ => None,
         }
     }
