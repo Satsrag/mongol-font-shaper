@@ -45,6 +45,7 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 | :--- | :--- | :--- | :---: | :--- |
 | `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | Built-in (`FontProfile::builtin_utn57()`) — Noto Sans Mongolian (`.ttf` / nameless `.otf`), UTN #57 reference & `mongfontbuilder` fonts |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | Built-in, owner-reviewed (`FontProfile::builtin_menk_gb2010()`) — Menksoft GB/T 25914-2010 family (verified against `Menk Qagan Tig` v1.02 & `MQG8103` v1.03) |
+| `delehi-gb2010` | `profiles/delehi-gb2010.profile.json` | `unicode` | 741 | Built-in, owner-reviewed (`FontProfile::builtin_delehi_gb2010()`) — Delehi GB/T 25914-2010 family (`Mongolian White` v1.1 / v1.2.0 OpenType `GSUB` & Apple `AAT/morx`, plus nameless `post v3.0` `Mongolian Art` v1.00) |
 | `menk-pua` | Pure Rust (`src/menk_pua.rs`, zero font & zero JSON) | `pua` | 284 CPs (`44` `MenkShape`s) | Built-in fontless shaper (`FontShaper::builtin_menk_pua()` / `menk_word_to_utn57`) — Menksoft PUA `U+E234..=U+E34F` (ported from [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)) |
 | `zcode` (`z52`) | Pure Rust (`src/zcode.rs`, zero font & zero JSON) | `z52` | 73 CPs (`52` `ZCodeShape`s + `21` punct) | Built-in fontless shaper (`FontShaper::builtin_zcode()` / `zcode_word_to_utn57`) — 1-to-1 ZCode/Z52 `U+1865..=U+18AA` + punctuation `U+184F..=U+1863` |
 
@@ -130,6 +131,13 @@ mongol-font-shaper shape \
   --format text \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
+# Built-in Delehi GB/T 25914-2010 profile with any local Delehi 2010 font
+mongol-font-shaper shape \
+  --font "/path/to/mnglwhiteotf.ttf" \
+  --profile delehi-gb2010 \
+  --format text \
+  "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
+
 # Built-in fontless Menksoft PUA (`U+E234..=U+E34F`) -> UTN #57 (no --font or JSON needed!)
 mongol-font-shaper shape \
   --profile menk-pua \
@@ -211,7 +219,7 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 use mongol_font_shaper::{DetectionStatus, FontPool, FontProfile, FontShaper};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
-    // 1. Load a built-in profile (`builtin_utn57()`, `builtin_menk_gb2010()`, or `builtin_by_id(...)`)
+    // 1. Load a built-in profile (`builtin_utn57()`, `builtin_menk_gb2010()`, `builtin_delehi_gb2010()`, or `builtin_by_id(...)`)
     let profile = FontProfile::builtin_utn57();
     let shaper = FontShaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
 
