@@ -11,10 +11,14 @@ use harfrust::{
     shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Language, Script, ShapeOptions,
     ShapePlan, ShaperFont,
 };
-use mongol_norm::{Locale, PositionedWrittenUnit, Shaper, UnitPosition, WrittenUnit};
+use mongol_norm::{Locale, Position, PositionedWrittenUnit, Shaper, UnitPosition, WrittenUnit};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DiagnosticIssue, Diagnostics, Error};
+use crate::menk_pua::{
+    is_menk_pua_nirugu, is_menk_pua_passthrough, menk_char_shapes, split_menk_char_subchains,
+    MenkShape,
+};
 use crate::profile::{
     compile_profile_for_font, extract_font_identity_name, CompiledGlyph, EncodingClass, FontProfile,
 };
@@ -52,24 +56,55 @@ pub struct ShapedGlyphRecord {
     pub entry: CompiledGlyph,
 }
 
-/// Universal font-backed Mongolian shaper & UTN #57 normalizer.
-///
-/// Safe to share across threads (`Send + Sync`); cloning is cheap (`Arc`-backed `Font`).
-///
-/// 通用外部字体驱动蒙古文塑形与 UTN #57 规范化器。
-/// 线程安全（`Send + Sync`），底层共享字体表缓存。
-pub struct FontShaper {
+struct FontBackedShaper {
     font: Font,
-    font_name: String,
-    profile_id: String,
-    encoding_class: EncodingClass,
     language: Option<Language>,
     plan: ShapePlan,
     table: Vec<CompiledGlyph>,
+}
+
+enum ShaperBackend {
+    Font(Box<FontBackedShaper>),
+    BuiltinMenkPua,
+}
+
+/// Universal Mongolian shaper & UTN #57 normalizer (supporting both arbitrary `.ttf`/`.otf`/`.ttc`
+/// external fonts via [`FontProfile`] and built-in zero-font Menksoft PUA conversion via
+/// [`FontShaper::builtin_menk_pua`]).
+///
+/// Safe to share across threads (`Send + Sync`); cloning is cheap (`Arc`-backed `Font`).
+///
+/// 通用蒙古文塑形与 UTN #57 规范化器（同时支持任意外部字体 + [`FontProfile`] 以及无需字体/JSON 的内置蒙科立私用区 [`FontShaper::builtin_menk_pua`]）。
+/// 线程安全（`Send + Sync`），底层共享字体表缓存。
+pub struct FontShaper {
+    backend: ShaperBackend,
+    font_name: String,
+    profile_id: String,
+    encoding_class: EncodingClass,
     bound_rule_count: usize,
 }
 
 impl FontShaper {
+    /// Built-in zero-font, zero-JSON Menksoft PUA (`U+E234..=U+E34F`) shaper powered directly by
+    /// the [`menk_pua`](crate::menk_pua) (`menk-to-utn57`) conversion rules.
+    ///
+    /// 内置免字体、免 JSON 的蒙科立私用区（`U+E234..=U+E34F`）直转塑形器（基于 [`menk_pua`](crate::menk_pua) / `menk-to-utn57` 算法）。
+    pub fn builtin_menk_pua() -> Self {
+        Self {
+            backend: ShaperBackend::BuiltinMenkPua,
+            font_name: "builtin:menk-pua".to_owned(),
+            profile_id: "menk-pua".to_owned(),
+            encoding_class: EncodingClass::Pua,
+            bound_rule_count: 284,
+        }
+    }
+
+    /// Shorthand alias for [`FontShaper::builtin_menk_pua`].
+    /// [`FontShaper::builtin_menk_pua`] 的简写别名。
+    pub fn menk_pua() -> Self {
+        Self::builtin_menk_pua()
+    }
+
     /// Build a [`FontShaper`] from in-memory `.ttf` / `.otf` / `.ttc` bytes and a [`FontProfile`].
     /// 从内存中的 `.ttf` / `.otf` / `.ttc` 字节切片与 [`FontProfile`] 构建 [`FontShaper`]。
     pub fn from_bytes(
@@ -111,19 +146,21 @@ impl FontShaper {
             &[],
         );
         Ok(Self {
-            font,
+            backend: ShaperBackend::Font(Box::new(FontBackedShaper {
+                font,
+                language,
+                plan,
+                table,
+            })),
             font_name,
             profile_id: profile.id.clone(),
             encoding_class: profile.encoding_class,
-            language,
-            plan,
-            table,
             bound_rule_count,
         })
     }
 
-    /// Font internal PostScript/family name.
-    /// 字体内部标识名称（PostScript 名或家族名）。
+    /// Font internal PostScript/family name (`"builtin:menk-pua"` for [`FontShaper::builtin_menk_pua`]).
+    /// 字体内部标识名称（内置免字体蒙科立私用区返回 `"builtin:menk-pua"`）。
     pub fn font_name(&self) -> &str {
         &self.font_name
     }
@@ -140,49 +177,131 @@ impl FontShaper {
         self.encoding_class
     }
 
-    /// Number of glyph slots matched when compiling the profile against this font.
-    /// 该字体成功命中绑定的字形槽位数量。
+    /// Number of glyph/codepoint slots matched by this shaper.
+    /// 当前塑形器命中绑定的字形或私用区码位数量。
     pub fn bound_rule_count(&self) -> usize {
         self.bound_rule_count
     }
 
-    /// Underlying `harfrust::Font` reference.
-    /// 底层 `harfrust::Font` 引用。
-    pub fn font(&self) -> &Font {
-        &self.font
+    /// Underlying `harfrust::Font` reference (`None` for [`FontShaper::builtin_menk_pua`]).
+    /// 底层 `harfrust::Font` 引用（内置免字体蒙科立私用区返回 `None`）。
+    pub fn font(&self) -> Option<&Font> {
+        match &self.backend {
+            ShaperBackend::Font(fb) => Some(&fb.font),
+            ShaperBackend::BuiltinMenkPua => None,
+        }
     }
 
-    /// Low-level glyph view: runs `harfrust` on `text` and attaches compiled rules to each output glyph.
-    /// 底层字形视图：使用 `harfrust` 对 `text` 塑形，并返回每个输出字形及其编译规则。
+    /// Low-level glyph view: runs `harfrust` on `text` (or inspects per-codepoint Menk PUA shapes
+    /// on [`FontShaper::builtin_menk_pua`]) and attaches compiled rules to each output item.
+    ///
+    /// 底层字形视图：使用 `harfrust`（或内置蒙科立 PUA 逐码位解析）返回每个输出字形及其语义规则。
     pub fn shape_glyphs(&self, text: &str) -> Result<Vec<ShapedGlyphRecord>, Error> {
         let chars: Vec<char> = text.chars().collect();
         if chars.is_empty() {
             return Ok(Vec::new());
         }
-        let raw_infos = self.run_harfrust(&chars)?;
-        let mut out = Vec::with_capacity(raw_infos.len());
-        for (gid, cluster) in raw_infos {
-            let idx = (cluster as usize).min(chars.len() - 1);
-            let ch = chars[idx];
-            let entry = self
-                .table
-                .get(gid as usize)
-                .cloned()
-                .unwrap_or(CompiledGlyph::NotDef);
-            let glyph_name = self
-                .font
-                .glyph_name(read_fonts::types::GlyphId::new(u32::from(gid)))
-                .filter(|n| !n.is_synthesized())
-                .map(|n| n.as_str().to_owned());
-            out.push(ShapedGlyphRecord {
-                glyph_id: gid,
-                glyph_name,
-                cluster: idx,
-                ch,
-                entry,
-            });
+        match &self.backend {
+            ShaperBackend::Font(fb) => {
+                let raw_infos = Self::run_harfrust(fb, &chars)?;
+                let mut out = Vec::with_capacity(raw_infos.len());
+                for (gid, cluster) in raw_infos {
+                    let idx = (cluster as usize).min(chars.len() - 1);
+                    let ch = chars[idx];
+                    let entry = fb
+                        .table
+                        .get(gid as usize)
+                        .cloned()
+                        .unwrap_or(CompiledGlyph::NotDef);
+                    let glyph_name = fb
+                        .font
+                        .glyph_name(read_fonts::types::GlyphId::new(u32::from(gid)))
+                        .filter(|n| !n.is_synthesized())
+                        .map(|n| n.as_str().to_owned());
+                    out.push(ShapedGlyphRecord {
+                        glyph_id: gid,
+                        glyph_name,
+                        cluster: idx,
+                        ch,
+                        entry,
+                    });
+                }
+                Ok(out)
+            }
+            ShaperBackend::BuiltinMenkPua => {
+                let mut out = Vec::with_capacity(chars.len());
+                for (idx, &ch) in chars.iter().enumerate() {
+                    let gid = u16::try_from(ch as u32).unwrap_or(0);
+                    let (glyph_name, entry) = if let Some(shapes) = menk_char_shapes(ch) {
+                        let name = shapes
+                            .iter()
+                            .map(|s| s.name())
+                            .collect::<Vec<_>>()
+                            .join("+");
+                        let to_box = |pos: Position| -> Box<[PositionedWrittenUnit]> {
+                            shapes
+                                .iter()
+                                .enumerate()
+                                .map(|(i, &s)| {
+                                    let p = if shapes.len() == 1 {
+                                        pos
+                                    } else if i == 0 {
+                                        match pos {
+                                            Position::Isol | Position::Init => Position::Init,
+                                            _ => Position::Medi,
+                                        }
+                                    } else if i + 1 == shapes.len() {
+                                        match pos {
+                                            Position::Isol | Position::Fina => Position::Fina,
+                                            _ => Position::Medi,
+                                        }
+                                    } else {
+                                        Position::Medi
+                                    };
+                                    s.to_utn57(p)
+                                })
+                                .collect::<Vec<_>>()
+                                .into_boxed_slice()
+                        };
+                        (
+                            Some(name),
+                            CompiledGlyph::Units {
+                                isol: to_box(Position::Isol),
+                                init: to_box(Position::Init),
+                                medi: to_box(Position::Medi),
+                                fina: to_box(Position::Fina),
+                            },
+                        )
+                    } else if is_menk_pua_nirugu(ch) || ch == '\u{180A}' {
+                        (
+                            Some("Nirugu".to_owned()),
+                            CompiledGlyph::Control(WrittenUnit::Nirugu),
+                        )
+                    } else if matches!(ch, '\u{180E}' | '\u{202F}') {
+                        (
+                            Some("Mvs".to_owned()),
+                            CompiledGlyph::Control(WrittenUnit::Mvs),
+                        )
+                    } else if matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
+                        (None, CompiledGlyph::Silent)
+                    } else if is_menk_pua_passthrough(ch)
+                        || is_safe_external_passthrough(ch, EncodingClass::Pua)
+                    {
+                        (None, CompiledGlyph::Passthrough)
+                    } else {
+                        (None, CompiledGlyph::NotDef)
+                    };
+                    out.push(ShapedGlyphRecord {
+                        glyph_id: gid,
+                        glyph_name,
+                        cluster: idx,
+                        ch,
+                        entry,
+                    });
+                }
+                Ok(out)
+            }
         }
-        Ok(out)
     }
 
     /// Output 1: Shape `text` into [`PositionedWrittenUnit`] records (per Mongolian word/run, flattened).
@@ -353,7 +472,7 @@ impl FontShaper {
         })
     }
 
-    fn run_harfrust(&self, chars: &[char]) -> Result<Vec<(u16, u32)>, Error> {
+    fn run_harfrust(fb: &FontBackedShaper, chars: &[char]) -> Result<Vec<(u16, u32)>, Error> {
         let mut buffer = Buffer::new();
         buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
         buffer.set_flags(
@@ -366,13 +485,13 @@ impl FontShaper {
         }
         buffer.set_direction(Direction::LeftToRight);
         buffer.set_script(Some(Script::MONGOLIAN));
-        buffer.set_language(self.language.clone());
+        buffer.set_language(fb.language.clone());
 
-        let shaper_font = ShaperFont::new(&self.font);
+        let shaper_font = ShaperFont::new(&fb.font);
         shape(
             &shaper_font,
             &mut buffer,
-            ShapeOptions::new().plan(Some(&self.plan)),
+            ShapeOptions::new().plan(Some(&fb.plan)),
         )
         .map_err(|e| Error::ShapeFailure(format!("{e:?}")))?;
 
@@ -384,12 +503,17 @@ impl FontShaper {
     }
 
     fn analyze_text(&self, text: &str, keep_detail: bool) -> Result<TextAnalysis, Error> {
+        let fb = match &self.backend {
+            ShaperBackend::Font(fb) => fb.as_ref(),
+            ShaperBackend::BuiltinMenkPua => return Ok(analyze_menk_pua_text(text, keep_detail)),
+        };
+
         let chars: Vec<char> = text.chars().collect();
         if chars.is_empty() {
             return Ok(TextAnalysis::default());
         }
 
-        let raw_infos = self.run_harfrust(&chars)?;
+        let raw_infos = Self::run_harfrust(fb, &chars)?;
         let mut diagnostics = Diagnostics::default();
 
         // Group consecutive glyphs by monotone character cluster ranges `[c_start, c_end)`.
@@ -432,7 +556,7 @@ impl FontShaper {
             let next_group_has_mapped_items = groups.get(g_idx + 1).is_some_and(|ng| {
                 ng.glyphs.iter().any(|&(ngid, _)| {
                     matches!(
-                        self.table.get(ngid as usize),
+                        fb.table.get(ngid as usize),
                         Some(CompiledGlyph::Units { .. } | CompiledGlyph::Control(_))
                     )
                 })
@@ -450,10 +574,7 @@ impl FontShaper {
             let mut is_pure_silent = true;
 
             for &(gid, _) in group.glyphs {
-                let entry = self
-                    .table
-                    .get(gid as usize)
-                    .unwrap_or(&CompiledGlyph::NotDef);
+                let entry = fb.table.get(gid as usize).unwrap_or(&CompiledGlyph::NotDef);
 
                 match entry {
                     CompiledGlyph::Units {
@@ -1253,4 +1374,461 @@ fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
     }
     // General Unicode scripts outside Mongolian (`U+1800..U+18AF`) and PUA (`U+E000..U+F8FF`).
     !matches!(cp, 0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF)
+}
+
+// ============================================================================
+// Built-in Zero-Font Menksoft PUA (`menk-to-utn57`) Text Analyzer
+// 内置免字体、免 JSON 蒙科立私用区（`menk-to-utn57`）全文分词与塑形分析器
+// ============================================================================
+
+#[derive(Clone, Copy)]
+enum MenkRunToken {
+    Letter { cluster: usize, ch: char },
+    Control { cluster: usize, unit: WrittenUnit },
+    Zwj,
+}
+
+struct ActiveMenkRun {
+    start_cluster: usize,
+    raw_slice: String,
+    tokens: Vec<MenkRunToken>,
+}
+
+fn is_menk_pua_core_char(ch: char) -> bool {
+    menk_char_shapes(ch).is_some() || is_menk_pua_nirugu(ch)
+}
+
+fn analyze_menk_pua_text(text: &str, keep_detail: bool) -> TextAnalysis {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return TextAnalysis::default();
+    }
+
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut diagnostics = Diagnostics::default();
+    let mut current_run: Option<ActiveMenkRun> = None;
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        let next_has_menk = chars.get(idx + 1..).is_some_and(|rest| {
+            rest.iter()
+                .find(|&&c| !matches!(c, '\u{200D}' | '\u{FEFF}'))
+                .is_some_and(|&c| is_menk_pua_core_char(c))
+        });
+
+        if menk_char_shapes(ch).is_some() {
+            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
+                start_cluster: idx,
+                raw_slice: String::new(),
+                tokens: Vec::new(),
+            });
+            run.raw_slice.push(ch);
+            run.tokens.push(MenkRunToken::Letter { cluster: idx, ch });
+            continue;
+        }
+
+        if is_menk_pua_nirugu(ch) || (ch == '\u{180A}' && (current_run.is_some() || next_has_menk))
+        {
+            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
+                start_cluster: idx,
+                raw_slice: String::new(),
+                tokens: Vec::new(),
+            });
+            run.raw_slice.push(ch);
+            run.tokens.push(MenkRunToken::Control {
+                cluster: idx,
+                unit: WrittenUnit::Nirugu,
+            });
+            continue;
+        }
+
+        if matches!(ch, '\u{180E}' | '\u{202F}') && (current_run.is_some() || next_has_menk) {
+            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
+                start_cluster: idx,
+                raw_slice: String::new(),
+                tokens: Vec::new(),
+            });
+            run.raw_slice.push(ch);
+            run.tokens.push(MenkRunToken::Control {
+                cluster: idx,
+                unit: WrittenUnit::Mvs,
+            });
+            continue;
+        }
+
+        if ch == '\u{200C}' {
+            if let Some(run) = current_run.as_mut() {
+                run.raw_slice.push(ch);
+                run.tokens.push(MenkRunToken::Control {
+                    cluster: idx,
+                    unit: WrittenUnit::Zwnj,
+                });
+                continue;
+            }
+        }
+
+        if ch == '\u{200D}' && (current_run.is_some() || next_has_menk) {
+            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
+                start_cluster: idx,
+                raw_slice: String::new(),
+                tokens: Vec::new(),
+            });
+            run.raw_slice.push(ch);
+            run.tokens.push(MenkRunToken::Zwj);
+            continue;
+        }
+
+        if ch == '\u{FEFF}' && (current_run.is_some() || next_has_menk) {
+            if let Some(run) = current_run.as_mut() {
+                run.raw_slice.push(ch);
+            }
+            continue;
+        }
+
+        if let Some(finished) = current_run.take() {
+            finalize_menk_pua_run(finished, &mut segments, &mut diagnostics, keep_detail);
+        }
+
+        if !is_menk_pua_passthrough(ch)
+            && !matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{202F}')
+            && !is_safe_external_passthrough(ch, EncodingClass::Pua)
+        {
+            diagnostics.push(
+                DiagnosticIssue::NotDef {
+                    cluster: idx,
+                    codepoint: ch as u32,
+                },
+                keep_detail,
+            );
+        }
+
+        let mut buf = [0u8; 4];
+        push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
+    }
+
+    if let Some(finished) = current_run.take() {
+        finalize_menk_pua_run(finished, &mut segments, &mut diagnostics, keep_detail);
+    }
+
+    TextAnalysis {
+        segments,
+        diagnostics,
+    }
+}
+
+fn finalize_menk_pua_run(
+    run: ActiveMenkRun,
+    segments: &mut Vec<Segment>,
+    diagnostics: &mut Diagnostics,
+    keep_detail: bool,
+) {
+    // 1. Normalize consecutive Mvs / Zwnj controls identically to `finalize_run`.
+    let mut filtered: Vec<MenkRunToken> = Vec::with_capacity(run.tokens.len());
+    for tok in run.tokens {
+        match tok {
+            MenkRunToken::Control {
+                cluster,
+                unit: WrittenUnit::Mvs,
+            } => {
+                while matches!(
+                    filtered.last(),
+                    Some(MenkRunToken::Control {
+                        unit: WrittenUnit::Zwnj,
+                        ..
+                    })
+                ) {
+                    filtered.pop();
+                }
+                if matches!(
+                    filtered.last(),
+                    Some(MenkRunToken::Control {
+                        unit: WrittenUnit::Mvs,
+                        ..
+                    })
+                ) {
+                    continue;
+                }
+                filtered.push(MenkRunToken::Control {
+                    cluster,
+                    unit: WrittenUnit::Mvs,
+                });
+            }
+            MenkRunToken::Control {
+                cluster,
+                unit: WrittenUnit::Zwnj,
+            } => {
+                if matches!(
+                    filtered.last(),
+                    Some(MenkRunToken::Control {
+                        unit: WrittenUnit::Mvs | WrittenUnit::Zwnj,
+                        ..
+                    })
+                ) {
+                    continue;
+                }
+                filtered.push(MenkRunToken::Control {
+                    cluster,
+                    unit: WrittenUnit::Zwnj,
+                });
+            }
+            MenkRunToken::Zwj => {
+                if matches!(filtered.last(), Some(MenkRunToken::Zwj)) {
+                    continue;
+                }
+                filtered.push(MenkRunToken::Zwj);
+            }
+            other => filtered.push(other),
+        }
+    }
+
+    let mut raw_segments: Vec<Vec<(usize, PositionedWrittenUnit)>> = vec![Vec::new()];
+    let mut idx = 0usize;
+
+    while idx < filtered.len() {
+        match filtered[idx] {
+            MenkRunToken::Zwj => {
+                idx += 1;
+                continue;
+            }
+            MenkRunToken::Control { cluster, unit } => {
+                if unit == WrittenUnit::Zwnj {
+                    raw_segments.push(Vec::new());
+                } else {
+                    raw_segments.last_mut().unwrap().push((
+                        cluster,
+                        PositionedWrittenUnit::new(unit, UnitPosition::Control),
+                    ));
+                }
+                idx += 1;
+                continue;
+            }
+            MenkRunToken::Letter { .. } => {}
+        }
+
+        let span_start = idx;
+        let mut letter_pairs: Vec<(usize, char)> = Vec::new();
+        while let Some(&MenkRunToken::Letter { cluster, ch }) = filtered.get(idx) {
+            letter_pairs.push((cluster, ch));
+            idx += 1;
+        }
+        let span_end = idx;
+
+        let span_joined_left = span_start > 0
+            && matches!(
+                filtered[span_start - 1],
+                MenkRunToken::Zwj
+                    | MenkRunToken::Control {
+                        unit: WrittenUnit::Nirugu,
+                        ..
+                    }
+            );
+        let span_joined_right = span_end < filtered.len()
+            && matches!(
+                filtered[span_end],
+                MenkRunToken::Zwj
+                    | MenkRunToken::Control {
+                        unit: WrittenUnit::Nirugu,
+                        ..
+                    }
+            );
+        let preceded_by_zwnj = span_start > 0
+            && matches!(
+                filtered[span_start - 1],
+                MenkRunToken::Control {
+                    unit: WrittenUnit::Zwnj,
+                    ..
+                }
+            );
+
+        let subchains = split_menk_char_subchains(&letter_pairs);
+        let num_chains = subchains.len();
+
+        for (c_idx, chain) in subchains.into_iter().enumerate() {
+            let m = chain.len();
+            if m == 0 {
+                continue;
+            }
+            let chain_joined_left = c_idx == 0 && span_joined_left;
+            let chain_joined_right = c_idx + 1 == num_chains && span_joined_right;
+
+            let mut emitted: Vec<(usize, PositionedWrittenUnit)> = Vec::with_capacity(m);
+            for (i, &(cluster, shape)) in chain.iter().enumerate() {
+                let connects_left = (i > 0) || chain_joined_left;
+                let connects_right = (i + 1 < m) || chain_joined_right;
+                let pos = match (connects_left, connects_right) {
+                    (false, false) => Position::Isol,
+                    (false, true) => Position::Init,
+                    (true, true) => Position::Medi,
+                    (true, false) => Position::Fina,
+                };
+                let pu: PositionedWrittenUnit = MenkShape::to_utn57(shape, pos);
+                emitted.push((cluster, pu));
+            }
+
+            if !chain_joined_left {
+                let (f_cluster, first_u) = emitted[0];
+                let first_connects_right = (m > 1) || chain_joined_right;
+                let broken_left =
+                    matches!(first_u.position, UnitPosition::Medi | UnitPosition::Fina)
+                        || (first_u.position == UnitPosition::Isol && first_connects_right);
+                if broken_left {
+                    diagnostics.push(
+                        DiagnosticIssue::ChainPositionBreak {
+                            cluster: f_cluster,
+                            detail: if keep_detail {
+                                format!(
+                                    "chain starts with non-initial form {:?}:{:?}",
+                                    first_u.unit, first_u.position
+                                )
+                            } else {
+                                String::new()
+                            },
+                        },
+                        keep_detail,
+                    );
+                }
+            }
+
+            if !chain_joined_right {
+                let (l_cluster, last_u) = emitted[m - 1];
+                let last_connects_left = (m > 1) || chain_joined_left;
+                let single_borrowed_init =
+                    m == 1 && !chain_joined_left && last_u.position == UnitPosition::Init;
+                let init_only_inventory = matches!(last_u.unit, WrittenUnit::Zr | WrittenUnit::Cr);
+                let broken_right = last_u.position == UnitPosition::Medi
+                    || (last_u.position == UnitPosition::Init
+                        && !single_borrowed_init
+                        && !init_only_inventory)
+                    || (last_u.position == UnitPosition::Isol && last_connects_left);
+                if broken_right {
+                    diagnostics.push(
+                        DiagnosticIssue::ChainPositionBreak {
+                            cluster: l_cluster,
+                            detail: if keep_detail {
+                                format!(
+                                    "chain ends with non-final form {:?}:{:?}",
+                                    last_u.unit, last_u.position
+                                )
+                            } else {
+                                String::new()
+                            },
+                        },
+                        keep_detail,
+                    );
+                }
+            }
+
+            for k in 0..m.saturating_sub(1) {
+                let (_, prev_last) = emitted[k];
+                let (right_cluster, next_first) = emitted[k + 1];
+                let prev_init_only = matches!(prev_last.unit, WrittenUnit::Zr | WrittenUnit::Cr);
+                let next_init_only = matches!(next_first.unit, WrittenUnit::Zr | WrittenUnit::Cr);
+                let prev_cannot_join_right = !prev_init_only
+                    && matches!(prev_last.position, UnitPosition::Isol | UnitPosition::Fina);
+                let next_cannot_join_left = !next_init_only
+                    && matches!(next_first.position, UnitPosition::Isol | UnitPosition::Init);
+                if prev_cannot_join_right || next_cannot_join_left {
+                    diagnostics.push(
+                        DiagnosticIssue::ChainPositionBreak {
+                            cluster: right_cluster,
+                            detail: if keep_detail {
+                                format!(
+                                    "broken interior join {:?}:{:?} -> {:?}:{:?}",
+                                    prev_last.unit,
+                                    prev_last.position,
+                                    next_first.unit,
+                                    next_first.position
+                                )
+                            } else {
+                                String::new()
+                            },
+                        },
+                        keep_detail,
+                    );
+                }
+            }
+
+            let keep_chachlag_aa_isol = !(c_idx == 0 && preceded_by_zwnj);
+            let cur_seg = raw_segments.last_mut().unwrap();
+            for (i, (cluster, u)) in emitted.into_iter().enumerate() {
+                if i == 0 && u.unit == WrittenUnit::Aa && u.position == UnitPosition::Isol {
+                    if keep_chachlag_aa_isol {
+                        if cur_seg
+                            .last()
+                            .is_some_and(|(_, prev)| prev.unit == WrittenUnit::Mvs)
+                        {
+                            cur_seg.pop();
+                        }
+                        cur_seg.push((cluster, u));
+                    } else {
+                        cur_seg.push((
+                            cluster,
+                            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
+                        ));
+                    }
+                } else {
+                    cur_seg.push((cluster, u));
+                }
+            }
+        }
+    }
+
+    let mut zwnj_segments: Vec<Vec<PositionedWrittenUnit>> = Vec::with_capacity(raw_segments.len());
+    let mut units: Vec<PositionedWrittenUnit> = Vec::new();
+    for raw_seg in raw_segments {
+        let mut clean_seg: Vec<PositionedWrittenUnit> = Vec::with_capacity(raw_seg.len());
+        for i in 0..raw_seg.len() {
+            let (cluster, rec) = raw_seg[i];
+            if rec.unit == WrittenUnit::Mvs {
+                match raw_seg.get(i + 1).map(|&(_, nxt)| nxt) {
+                    Some(PositionedWrittenUnit {
+                        unit: WrittenUnit::Aa,
+                        position: UnitPosition::Isol,
+                    }) => continue,
+                    Some(PositionedWrittenUnit {
+                        position: UnitPosition::Init | UnitPosition::Isol,
+                        ..
+                    }) => clean_seg.push(rec),
+                    Some(PositionedWrittenUnit {
+                        position: UnitPosition::Medi | UnitPosition::Fina,
+                        ..
+                    }) => continue,
+                    None
+                    | Some(PositionedWrittenUnit {
+                        position: UnitPosition::Control,
+                        ..
+                    }) => {
+                        diagnostics.push(
+                            DiagnosticIssue::ChainPositionBreak {
+                                cluster,
+                                detail: if keep_detail {
+                                    "dangling Mvs control without following initial/isolated suffix"
+                                        .to_owned()
+                                } else {
+                                    String::new()
+                                },
+                            },
+                            keep_detail,
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                clean_seg.push(rec);
+            }
+        }
+        units.extend_from_slice(&clean_seg);
+        zwnj_segments.push(clean_seg);
+    }
+
+    diagnostics.shaped_unit_count += units.len();
+    if units.is_empty() {
+        push_passthrough(segments, &run.raw_slice);
+    } else {
+        segments.push(Segment::MongolianRun {
+            start_cluster: run.start_cluster,
+            raw_slice: run.raw_slice,
+            units,
+            zwnj_segments,
+        });
+    }
 }

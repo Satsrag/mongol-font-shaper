@@ -517,8 +517,8 @@ pub enum GidBucket {
     /// Unmapped Hudum candidate (Hudum `cmap`, Hudum glyph name, or `GSUB`-reachable from pure Hudum inputs).
     /// 未被探针命中的胡都木候选字形（含胡都木 `cmap`、胡都木字形名、或从纯胡都木码位经 `GSUB` 可达的变体）。
     UnmappedHudum,
-    /// Mapped exclusively via Private Use Area `U+E000..=U+F8FF` on a `Unicode` font (deferred to standalone PUA profile).
-    /// 在 `Unicode` 字体中仅绑定了私用区 `U+E000..=U+F8FF` 码位、与 Unicode 胡都木塑形无关的字形（留待独立 `menk-pua` 配置处理）。
+    /// Mapped exclusively via Private Use Area `U+E000..=U+F8FF` on a `Unicode` font (handled by `builtin_menk_pua` or a standalone PUA profile).
+    /// 在 `Unicode` 字体中仅绑定了私用区 `U+E000..=U+F8FF` 码位、与 Unicode 胡都木塑形无关的字形（由内置 `menk-pua` 或独立 PUA 配置处理）。
     PuaOnly,
     /// `.notdef` (`GID #0`), whitespace, punctuation/digits, Latin/CJK, or Extended Mongolian (`U+1843..U+18AA`).
     /// `.notdef`（`GID #0`）、空白、标点数字、拉丁/汉字，或非纯胡都木可达的托忒/锡伯/满/阿礼嘎礼扩展字形。
@@ -1611,11 +1611,10 @@ fn generate_codepoint_rules(
 
         // Emit one rule per PUA-mapped GID in strict ascending GID order, matching exclusively by
         // PUA codepoints (`U+E000..=U+F8FF`) without font-specific GIDs, non-PUA cmap aliases, or
-        // vendor `glyphNNNNN` post names so a single `menk-pua` profile works identically across
-        // pure PUA (`menk-pua-fangzheng.ttf`), subset (`menk-subset.ttf`), and dual-encoded
-        // (`menk-gb2010-qagan.ttf`) fonts.
+        // vendor `glyphNNNNN` post names so a PUA profile works identically across pure PUA,
+        // subset, and dual-encoded fonts without colliding with standard Unicode `cmap` entries.
         // 按严格升序遍历全部绑定了私用区码位（`U+E000..=U+F8FF`）的 GID（包含零墨水 PUA 空白字符），
-        // 仅输出纯私用区 `codepoints` 锚点，确保单一配置跨纯 PUA、子集与双编码字体 100% 通用且不误碰标准 Unicode。
+        // 仅输出纯私用区 `codepoints` 锚点，确保配置跨纯 PUA、子集与双编码字体通用且不误碰标准 Unicode。
         for gid in 1..(num_glyphs.min(u16::MAX as usize) as u16) {
             let Some(cps) = gid_to_cps.get(&gid) else {
                 continue;
@@ -1631,18 +1630,7 @@ fn generate_codepoint_rules(
             let primary_cp = pua_cps[0];
             let gname_opt = gid_to_name.get(&gid);
 
-            let (kind, forms, control, review, note) = if let Some(preset) = pua_cps
-                .iter()
-                .find_map(|&cp| crate::menk_pua::lookup_menk_pua_preset(cp))
-            {
-                (
-                    preset.kind,
-                    preset.forms,
-                    preset.control.to_owned(),
-                    preset.review,
-                    preset.note.to_owned(),
-                )
-            } else if let Some(target) = gname_opt
+            let (kind, forms, control, review, note) = if let Some(target) = gname_opt
                 .and_then(|n| parse_known_glyph_name(font, gid, n, &hudum_vocab, &hud_inventory))
             {
                 let gname = gname_opt.map(String::as_str).unwrap_or("");
@@ -1694,7 +1682,7 @@ fn generate_codepoint_rules(
                     String::new(),
                     true,
                     format!(
-                        "TODO: fill 4-slot PositionedWrittenUnits for U+{primary_cp:04X} (gid #{gid}) / 待填写该私用区码位对应的四槽位字形单元"
+                        "TODO: fill 4-slot PositionedWrittenUnits for U+{primary_cp:04X} / 待填写该私用区码位对应的四槽位字形单元"
                     ),
                 )
             };
@@ -3661,7 +3649,7 @@ pub fn audit_font_gids(
                 control: String::new(),
                 probes: Vec::new(),
                 review: false,
-                note: "PUA-only glyph (deferred to standalone menk-pua profile) / 纯私用区字形（留待独立 menk-pua 配置）".to_owned(),
+                note: "PUA-only glyph (handled by builtin menk-pua or standalone PUA profile) / 纯私用区字形（由内置 menk-pua 或独立 PUA 配置处理）".to_owned(),
             });
             continue;
         }
