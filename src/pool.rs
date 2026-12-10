@@ -151,6 +151,18 @@ impl FontPool {
         self.push(label, FontShaper::builtin_menk_pua());
     }
 
+    /// Register the built-in zero-font ZCode / Z52 shaper ([`FontShaper::builtin_zcode`]) under `label`.
+    /// 向字体池注册内置免字体、免 JSON 的 ZCode / Z52 塑形器（[`FontShaper::builtin_zcode`]）。
+    pub fn push_zcode(&mut self, label: impl Into<String>) {
+        self.push(label, FontShaper::builtin_zcode());
+    }
+
+    /// Alias for [`FontPool::push_zcode`].
+    /// [`FontPool::push_zcode`] 的别名。
+    pub fn push_z52(&mut self, label: impl Into<String>) {
+        self.push_zcode(label);
+    }
+
     /// Number of registered shapers in this pool.
     /// 当前池中已注册的字体数量。
     pub fn len(&self) -> usize {

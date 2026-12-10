@@ -39,6 +39,7 @@ pub mod menk_pua;
 pub mod pool;
 pub mod profile;
 pub mod shaper;
+pub mod zcode;
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
 pub use init_map::{
@@ -57,6 +58,10 @@ pub use profile::{
     ShapingProbe, PROFILE_SCHEMA_V1,
 };
 pub use shaper::{utn57_shaper, FontShaper, ShapedGlyphRecord, ShapedOutput};
+pub use zcode::{
+    is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, zcode_shapes, zcode_word_to_utn57,
+    Z52Shape, ZCodeShape, ZCodeShapeError,
+};
 
 impl FontProfile {
     /// List all built-in family profile identifiers bundled with this crate.

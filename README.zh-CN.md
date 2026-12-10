@@ -50,8 +50,9 @@
 | `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
 | `menk-pua` | 纯 Rust 代码直转（`src/menk_pua.rs`，免字体、免 JSON） | `pua` | 284 码位（`44` `MenkShape`） | 内置免字体塑形器（`FontShaper::builtin_menk_pua()` / `menk_word_to_utn57`）—— 蒙科立私用区 `U+E234..=U+E34F`（直接移植自 [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)） |
+| `zcode`（`z52`） | 纯 Rust 代码直转（`src/zcode.rs`，免字体、免 JSON） | `z52` | 73 码位（`52` `ZCodeShape` + `21` 标点） | 内置免字体塑形器（`FontShaper::builtin_zcode()` / `zcode_word_to_utn57`）—— 1 对 1 ZCode/Z52 `U+1865..=U+18AA` 及 21 标点 `U+184F..=U+1863` |
 
-内置 JSON 配置可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 加载；`menk-pua` 则直接通过 `FontShaper::builtin_menk_pua()`、`FontPool::push_menk_pua` 或 CLI `--profile menk-pua` / `--pool menk-pua` **零字体文件、零 JSON 配置**运行。
+内置 JSON 配置可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 加载；`menk-pua` 与 `zcode`（`z52`）则直接通过 `FontShaper::builtin_menk_pua()` / `FontShaper::builtin_zcode()`、`FontPool::push_menk_pua` / `FontPool::push_zcode` 或 CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **零字体文件、零 JSON 配置**运行。
 
 ---
 
@@ -138,7 +139,12 @@ mongol-font-shaper shape \
   -p menk-pua \
   $'\uE2F1\uE291\uE2BD\uE2D9\uE291\uE2F9\u202F\uE291\uE2B5'
 
-# 5) 使用任意外部字体（如奥云 v2.002、蒙科立 2023、德力海、Baiti）实时自动推断并塑形（-p auto）
+# 5) 内置免字体、免 JSON 的 ZCode / Z52（U+1865..=U+18AA）直转标准 UTN #57（-p zcode / -p z52，无需传 -f）
+mongol-font-shaper shape \
+  -p zcode \
+  $'\u188C\u186D\u186A\u188A\u1871\u1871\u186D\u1890'
+
+# 6) 使用任意外部字体（如奥云 v2.002、蒙科立 2023、德力海、Baiti）实时自动推断并塑形（-p auto）
 mongol-font-shaper shape \
   -f "/path/to/OyunQaganTig.ttf" \
   -p auto \
@@ -149,9 +155,10 @@ mongol-font-shaper shape \
 ### 3. 多字体判别与整本词典投票 (`detect`)
 
 ```bash
-# 单条文本多字体判别（含免字体的内置 menk-pua，及奥云/蒙科立/Baiti 多标准错码淘汰）
+# 单条文本多字体判别（含免字体的内置 menk-pua 与 zcode，及奥云/蒙科立/Baiti 多标准错码淘汰）
 mongol-font-shaper detect \
   --pool "menk-pua" \
+  --pool "zcode" \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
   --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
@@ -217,10 +224,11 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     let text = shaper.normalize_text("《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57")?;
     println!("UTN #57: {}", text.value);
 
-    // 多字体池判别（含免字体、免 JSON 的内置蒙科立私用区 menk-pua）
+    // 多字体池判别（含免字体、免 JSON 的内置蒙科立私用区 menk-pua 与 zcode）
     let mut pool = FontPool::new();
     pool.push("utn57", shaper);
     pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
     let detected = pool.detect_text("ᠮᠣᠩᠭᠣᠯ")?;
     assert_eq!(detected.status, DetectionStatus::Exact);
 

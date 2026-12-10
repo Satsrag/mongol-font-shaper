@@ -12,9 +12,10 @@ use std::io::Cursor;
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
     generate_draft_profile_with_encoding, inspect_font, menk_pua, menk_word_to_utn57,
-    render_calibration_html, utn57_shaper, CalibrationServer, DetectionStatus, EncodingClass,
-    FontPool, FontProfile, FontShaper, GidBucket, GlyphRuleSpec, KLetter, MenkShape,
-    PositionalForms, PositionedWrittenUnit, RuleKind, UnitPosition, WrittenUnit,
+    render_calibration_html, utn57_shaper, zcode, zcode_punctuation, zcode_word_to_utn57,
+    CalibrationServer, DetectionStatus, EncodingClass, FontPool, FontProfile, FontShaper,
+    GidBucket, GlyphRuleSpec, KLetter, MenkShape, PositionalForms, PositionedWrittenUnit, RuleKind,
+    UnitPosition, WrittenUnit, Z52Shape, ZCodeShape,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -2052,4 +2053,366 @@ fn studio_grouped_inheritance_html_and_method_a_export_contract() {
     assert!(!html.contains("prompt("));
     assert!(!html.contains("style=\""));
     assert!(!html.contains("URL.createObjectURL"));
+}
+
+// ============================================================================
+// Built-in Zero-Font ZCode / Z52 (`zcode` / `FontShaper::builtin_zcode`)
+// 内置免字体、免 JSON ZCode / Z52 塑形器测试
+// ============================================================================
+
+/// Verify all 52 `ZCodeShape` codepoints (`U+1865..=U+18AA` sparse) are strictly 1-to-1 bijective,
+/// uniquely named, reject gaps and non-ZCode characters, and translate all 21 ZCode punctuation
+/// codepoints (`U+184F..=U+1863`) exclusively inside `zcode`.
+#[test]
+fn all_52_zcode_codepoints_are_bijective_and_named() {
+    use std::collections::HashSet;
+
+    assert_eq!(ZCodeShape::ALL.len(), 52);
+    let _: Z52Shape = ZCodeShape::A_INIT;
+
+    let mut seen_chars = HashSet::new();
+    let mut seen_names = HashSet::new();
+    for &shape in ZCodeShape::ALL {
+        let ch = shape.as_char();
+        assert!(
+            matches!(ch as u32, 0x1865..=0x18AA),
+            "shape {shape:?} char U+{:04X} outside U+1865..=U+18AA",
+            ch as u32
+        );
+        assert!(
+            seen_chars.insert(ch),
+            "duplicate codepoint U+{:04X} for {shape:?}",
+            ch as u32
+        );
+        assert_eq!(ZCodeShape::from_char(ch), Some(shape));
+
+        let name = shape.name();
+        assert!(!name.is_empty());
+        assert_eq!(shape.to_string(), name);
+        assert!(seen_names.insert(name), "duplicate shape name '{name}'");
+    }
+
+    // Gaps in `U+1865..=U+18AA`, ZCode punctuation, standard Mongolian, and Menk PUA are rejected.
+    for rejected in [
+        '\u{1869}', '\u{1879}', '\u{1886}', '\u{1892}', '\u{1895}', '\u{18A9}', '\u{184F}',
+        '\u{1863}', '\u{1820}', '\u{1842}', '\u{E267}', '\u{E34F}', 'A',
+    ] {
+        assert_eq!(
+            ZCodeShape::from_char(rejected),
+            None,
+            "U+{:04X} must not map to ZCodeShape",
+            rejected as u32
+        );
+    }
+
+    // `zcode_word_to_utn57` returns a structured `ZCodeShapeError` on invalid input.
+    let err = zcode_word_to_utn57("\u{1865}\u{1820}").unwrap_err();
+    assert_eq!(err.index, 1);
+    assert_eq!(err.character, '\u{1820}');
+    assert!(err.to_string().contains("U+1820"));
+
+    // All 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) map cleanly inside `zcode`.
+    let z52_punct = "\u{184F}\u{1850}\u{1851}\u{1852}\u{1853}\u{1854}\u{1855}\u{1856}\u{1857}\u{1858}\u{1859}\u{185A}\u{185B}\u{185C}\u{185D}\u{185E}\u{185F}\u{1860}\u{1861}\u{1862}\u{1863}";
+    let expected_punct = "\u{00B7}\u{2048}\u{2049}!?;()\u{3008}\u{3009}\u{3014}\u{3015}\u{300A}\u{300B}\u{300E}\u{300F},\u{00D7}\u{203B}-|";
+    let mapped: String = z52_punct
+        .chars()
+        .map(|c| zcode_punctuation(c).unwrap())
+        .collect();
+    assert_eq!(mapped, expected_punct);
+
+    let zcode_shaper = FontShaper::builtin_zcode();
+    let norm = zcode_shaper.normalize_text(z52_punct).unwrap();
+    assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+    assert_eq!(norm.value, expected_punct);
+
+    // Outside `zcode` (e.g. `menk-pua`), `U+184F..=U+1863` are NOT remapped to punctuation.
+    let menk_shaper = FontShaper::builtin_menk_pua();
+    let outside = menk_shaper.normalize_text("\u{1852}\u{1853}").unwrap();
+    assert_eq!(outside.value, "\u{1852}\u{1853}");
+    assert_eq!(outside.diagnostics.notdef_count, 2);
+}
+
+/// Verify ZCode `Aa` (`U+1868`) Chachlag (`Aa:isol`) vs cursive (`Aa:fina`), `Tail` (`U+1866`)
+/// final-closing fusion across bows/vowels/open-stem consonants, and `Nirugu` (`U+186E`).
+#[test]
+fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
+    let shaper = FontShaper::builtin_zcode();
+    let ref_shaper = utn57_shaper();
+
+    let fmt_pos = |units: &[PositionedWrittenUnit]| -> String {
+        units
+            .iter()
+            .map(|u| format_positioned_unit(u.unit, u.position))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    let cases: &[(&str, &str)] = &[
+        // Cursive Aa:fina after A:init, A:medi, I, O
+        ("\u{1865}\u{1868}", "A:init Aa:fina"), // isolated `a` (`ᠠ`)
+        ("\u{1873}\u{186A}\u{1868}", "B:init A:medi Aa:fina"), // `ba` (`ᠪᠠ`)
+        ("\u{1876}\u{186A}\u{1868}", "P:init A:medi Aa:fina"), // `pa` (`ᠫᠠ`)
+        ("\u{188A}\u{186A}\u{1868}", "G:init A:medi Aa:fina"), // `ge` (`ᠭᠡ`)
+        ("\u{18A1}\u{186A}\u{1868}", "F:init A:medi Aa:fina"), // `fa` (`ᠹᠠ`)
+        ("\u{18A4}\u{186A}\u{1868}", "K:init A:medi Aa:fina"), // `ka` (`ᠺᠠ`)
+        (
+            "\u{1865}\u{188A}\u{186A}\u{1897}\u{186C}\u{186C}\u{1868}",
+            "A:init G:medi A:medi Sh:medi I:medi I:medi Aa:fina",
+        ), // `egshig` (I + Aa -> final G)
+        ("\u{1865}\u{186D}\u{1868}", "A:init O:medi Aa:fina"), // `O + Aa` -> cursive `Aa:fina`
+        // Chachlag Aa:isol after strictly final glyphs or non-Aa-joining consonants
+        (
+            "\u{1873}\u{186A}\u{186C}\u{186C}\u{1870}\u{1868}",
+            "B:init A:medi I:medi I:medi N:fina Aa:isol",
+        ), // `bayina` (`ᠪᠠᠢᠨ᠎ᠠ`)
+        (
+            "\u{1898}\u{186D}\u{1889}\u{1868}",
+            "T:init O:medi Hx:fina Aa:isol",
+        ), // `toga` (`ᠲᠣᠭ᠎ᠠ`)
+        (
+            "\u{1865}\u{186A}\u{1887}\u{1868}",
+            "A:init A:medi H:fina Aa:isol",
+        ), // `aqa` (`ᠠᠬ᠎ᠠ`)
+        (
+            "\u{1894}\u{186A}\u{189D}\u{1868}",
+            "S:init A:medi R:fina Aa:isol",
+        ), // `sara` (`ᠰᠠᠷ᠎ᠠ`)
+        ("\u{1865}\u{186B}\u{1868}", "A:init I:fina Aa:isol"), // `eya` (`ᠡᠢ᠎ᠠ`)
+        ("\u{1865}\u{1890}\u{1868}", "A:init L:fina Aa:isol"), // `ala` (`ᠠᠯ᠎ᠠ`)
+        ("\u{1865}\u{188D}\u{1868}", "A:init M:fina Aa:isol"), // `ama` (`ᠠᠮ᠎ᠠ`)
+        (
+            "\u{1865}\u{186D}\u{1891}\u{186D}\u{1894}\u{1868}",
+            "A:init O:medi L:medi O:medi S:fina Aa:isol",
+        ), // `olosa` (`ᠣᠯᠣᠰ᠎ᠠ`)
+        (
+            "\u{1888}\u{186D}\u{1873}\u{1868}",
+            "Hx:init O:medi U:fina Aa:isol",
+        ), // `goba` (`ᠭᠣᠪ᠎ᠠ`)
+        // Bow + round belly + Tail (`Ue:fina`), Bow + I + Tail (`I:fina`), and open-stem + Tail (`*:fina`)
+        ("\u{1865}\u{186D}\u{1866}", "A:init Ue:fina"), // isolated `oe`/`ue`
+        ("\u{1874}\u{186D}\u{1866}", "B:init Ue:fina"), // `boe`/`bue`
+        ("\u{1877}\u{186D}\u{1866}", "P:init Ue:fina"), // `poe`/`pue`
+        ("\u{188B}\u{186D}\u{1866}", "G:init Ue:fina"), // `goe`/`gue`
+        ("\u{18A2}\u{186D}\u{1866}", "F:init Ue:fina"), // `foe`/`fue`
+        ("\u{18A5}\u{186D}\u{1866}", "K:init Ue:fina"), // `koe`/`kue`
+        ("\u{1873}\u{186C}\u{1866}", "B:init I:fina"),  // `bi`
+        ("\u{1876}\u{186C}\u{1866}", "P:init I:fina"),  // `pi`
+        ("\u{188A}\u{186C}\u{1866}", "G:init I:fina"),  // `gi`
+        ("\u{18A1}\u{186C}\u{1866}", "F:init I:fina"),  // `fi`
+        ("\u{18A4}\u{186C}\u{1866}", "K:init I:fina"),  // `ki`
+        ("\u{1874}\u{186D}", "B:init O:fina"),          // `bo`
+        (
+            "\u{188B}\u{186D}\u{186C}\u{186B}",
+            "G:init O:medi I:medi I:fina",
+        ), // `gui`
+        ("\u{1865}\u{1898}\u{1866}", "A:init T:fina"),  // `at`
+        ("\u{1865}\u{1899}\u{1866}", "A:init D:fina"),  // `ad`
+        ("\u{1865}\u{189A}\u{1866}", "A:init Ch:fina"), // `ach`
+        ("\u{1865}\u{189B}\u{1866}", "A:init J:fina"),  // `aj`
+        ("\u{1865}\u{189F}\u{1866}", "A:init W:fina"),  // `aw`
+        ("\u{1865}\u{18A6}\u{1866}", "A:init C:fina"),  // `ac`
+        ("\u{1865}\u{18A7}\u{1866}", "A:init Z:fina"),  // `az`
+        ("\u{1865}\u{18A8}\u{1866}", "A:init Hr:fina"), // `ahr`
+        ("\u{1865}\u{18AA}\u{1866}", "A:init Rh:fina"), // `arh`
+        // Nirugu (`U+186E`) spine preservation
+        ("\u{1865}\u{186E}\u{1868}", "A:init Nirugu Aa:fina"),
+    ];
+
+    for &(zcode_word, expected_pos) in cases {
+        let direct = zcode_word_to_utn57(zcode_word).unwrap();
+        assert_eq!(fmt_pos(&direct), expected_pos, "direct: {zcode_word:?}");
+
+        let via_shaper = shaper.shape_positioned(zcode_word).unwrap();
+        assert!(
+            via_shaper.diagnostics.is_clean(),
+            "unexpected diagnostics for {zcode_word:?}: {:?}",
+            via_shaper.diagnostics
+        );
+        assert_eq!(via_shaper.value, direct);
+
+        // Must normalize cleanly under `mongol-norm 0.5.0` with zero errors!
+        let norm = shaper.normalize_text(zcode_word).unwrap();
+        assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+        assert_eq!(
+            ref_shaper.shape(&norm.value).unwrap(),
+            shaper.shape_units(zcode_word).unwrap().value
+        );
+    }
+
+    // Explicit MVS (`U+180E`) before `Aa` deduplicates cleanly without `RedundantChachlagMvs`.
+    let mvs_chachlag = shaper
+        .normalize_text("\u{1865}\u{186A}\u{1887}\u{180E}\u{1868}")
+        .unwrap();
+    assert!(mvs_chachlag.diagnostics.is_clean());
+    assert_eq!(
+        mvs_chachlag.value,
+        shaper
+            .normalize_text("\u{1865}\u{186A}\u{1887}\u{1868}")
+            .unwrap()
+            .value
+    );
+
+    // Stray `Tail` (`U+1866`) without a combinable predecessor flags `ChainPositionBreak`.
+    let stray_tail = shaper.shape_positioned("\u{1866}").unwrap();
+    assert!(stray_tail.diagnostics.chain_break_count > 0);
+}
+
+/// Test `FontShaper::builtin_zcode()` / `builtin_z52()` / `zcode()` (zero font, zero JSON),
+/// `FontPool::push_zcode` / `push_z52` multi-encoding detection, and fontless CLI `-p zcode` / `-p z52`.
+#[test]
+fn builtin_zcode_zero_font_shaper_pool_and_cli() {
+    let shaper = FontShaper::builtin_zcode();
+    assert_eq!(shaper.font_name(), "builtin:zcode");
+    assert_eq!(shaper.profile_id(), "zcode");
+    assert_eq!(shaper.encoding_class(), EncodingClass::Z52);
+    assert!(shaper.font().is_none());
+    assert_eq!(FontShaper::builtin_z52().profile_id(), "zcode");
+    assert_eq!(FontShaper::zcode().profile_id(), "zcode");
+
+    // `monggol` (`ᠮᠣᠩᠭᠣᠯ`) in ZCode: M:init + O + A:medi + G + N:medi + N:medi + O + L:fina
+    let zcode_monggol = "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}";
+    let menk_monggol = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}";
+    let utn57_monggol = "ᠮᠣᠩᠭᠣᠯ";
+
+    let z_norm = shaper.normalize_text(zcode_monggol).unwrap();
+    let m_norm = FontShaper::builtin_menk_pua()
+        .normalize_text(menk_monggol)
+        .unwrap();
+    assert!(z_norm.diagnostics.is_clean(), "{:?}", z_norm.diagnostics);
+    assert_eq!(z_norm.value, m_norm.value);
+
+    // `zcode_shapes` returns exact 1-to-1 `ZCodeShape` sequence.
+    assert_eq!(
+        zcode::zcode_shapes(zcode_monggol).unwrap(),
+        vec![
+            ZCodeShape::M_INIT,
+            ZCodeShape::O,
+            ZCodeShape::A_MEDI,
+            ZCodeShape::G,
+            ZCodeShape::N_MEDI,
+            ZCodeShape::N_MEDI,
+            ZCodeShape::O,
+            ZCodeShape::L_FINA,
+        ]
+    );
+
+    // Mixed ZCode sentence with ZCode punctuation (`\u{1852}` -> `!`, `\u{1855}`/`\u{1856}` -> `()`),
+    // NNBSP bearing around punctuation, standard Mongolian comma `\u{1802}`, CJK & ASCII.
+    let mixed = format!("{zcode_monggol}\u{202F}\u{1852} \u{1855}2026\u{1856}\u{1802}蒙古文");
+    let mixed_out = shaper.normalize_text(&mixed).unwrap();
+    assert!(
+        mixed_out.diagnostics.is_clean(),
+        "{:?}",
+        mixed_out.diagnostics
+    );
+    assert_eq!(
+        mixed_out.value,
+        format!("{}\u{202F}! (2026)\u{1802}蒙古文", z_norm.value)
+    );
+
+    // `shape_glyphs` exposes per-codepoint human-readable shape names without any font binary.
+    let glyphs = shaper.shape_glyphs("\u{1865}\u{186E}\u{1868}").unwrap();
+    assert_eq!(glyphs.len(), 3);
+    assert_eq!(glyphs[0].glyph_name.as_deref(), Some("A:init"));
+    assert_eq!(glyphs[1].glyph_name.as_deref(), Some("Nirugu"));
+    assert_eq!(glyphs[2].glyph_name.as_deref(), Some("Aa"));
+
+    // Standard Unicode Mongolian (`U+1820..=U+1842`) and Menk PUA (`U+E264..=U+E34F`) emit `NotDef`.
+    assert_eq!(
+        shaper
+            .normalize_text(utn57_monggol)
+            .unwrap()
+            .diagnostics
+            .notdef_count,
+        6
+    );
+    assert_eq!(
+        shaper
+            .normalize_text(menk_monggol)
+            .unwrap()
+            .diagnostics
+            .notdef_count,
+        6
+    );
+
+    // `FontPool` cleanly discriminates `zcode` vs `menk-pua` vs `utn57`!
+    let mut pool = FontPool::new();
+    pool.push(
+        "utn57",
+        FontShaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
+    );
+    pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
+    assert_eq!(pool.len(), 3);
+
+    let det_z = pool.detect_text(zcode_monggol).unwrap();
+    assert_eq!(det_z.status, DetectionStatus::Exact);
+    assert_eq!(det_z.candidates[0].label, "zcode");
+    assert_eq!(det_z.best_text, z_norm.value);
+
+    let det_m = pool.detect_text(menk_monggol).unwrap();
+    assert_eq!(det_m.status, DetectionStatus::Exact);
+    assert_eq!(det_m.candidates[0].label, "menk-pua");
+
+    let det_u = pool.detect_text(utn57_monggol).unwrap();
+    assert_eq!(det_u.status, DetectionStatus::Exact);
+    assert_eq!(det_u.candidates[0].label, "utn57");
+
+    let det_corpus = pool
+        .detect_corpus([
+            zcode_monggol,
+            "\u{1873}\u{186A}\u{186C}\u{186C}\u{1870}\u{1868}",
+        ])
+        .unwrap();
+    assert_eq!(det_corpus.total_lines, 2);
+    assert_eq!(det_corpus.winner_label.as_deref(), Some("zcode"));
+
+    // CLI `shape -p zcode` and `shape -p z52` work with NO `--font` argument!
+    for spec in ["zcode", "z52", "builtin:zcode", "builtin:z52"] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_with_io(
+            &[
+                "shape".to_owned(),
+                "-p".to_owned(),
+                spec.to_owned(),
+                "--format".to_owned(),
+                "json".to_owned(),
+                zcode_monggol.to_owned(),
+            ],
+            &mut Cursor::new(""),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        assert!(stderr.is_empty());
+        let out_json = String::from_utf8(stdout).unwrap();
+        assert!(out_json.contains("\"font_name\": \"builtin:zcode\""));
+        assert!(out_json.contains("\"profile_id\": \"zcode\""));
+        assert!(out_json.contains(&format!("\"text\": \"{}\"", z_norm.value)));
+    }
+
+    // CLI `detect --pool z52 --pool menk-pua --corpus` works completely fontless!
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run_with_io(
+        &[
+            "detect".to_owned(),
+            "--pool".to_owned(),
+            "z52".to_owned(),
+            "--pool".to_owned(),
+            "menk-pua".to_owned(),
+            "--corpus".to_owned(),
+            "--json".to_owned(),
+        ],
+        &mut Cursor::new(format!(
+            "{zcode_monggol}\n\u{1894}\u{186A}\u{189D}\u{1868}\n"
+        )),
+        &mut stdout,
+        &mut stderr,
+    )
+    .unwrap();
+    assert!(stderr.is_empty());
+    let report_json = String::from_utf8(stdout).unwrap();
+    assert!(report_json.contains("\"winner_label\": \"z52\""));
 }
