@@ -67,15 +67,16 @@ impl FontProfile {
     /// List all built-in family profile identifiers bundled with this crate.
     /// 列出本库内置的全部家族配置标识符。
     pub const fn builtin_ids() -> &'static [&'static str] {
-        &["utn57", "menk-gb2010"]
+        &["utn57", "menk-gb2010", "delehi-gb2010"]
     }
 
-    /// Look up a built-in family profile by its identifier (`"utn57"`, `"menk-gb2010"`).
-    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"menk-gb2010"`）。
+    /// Look up a built-in family profile by its identifier (`"utn57"`, `"menk-gb2010"`, `"delehi-gb2010"`).
+    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"menk-gb2010"`、`"delehi-gb2010"`）。
     pub fn builtin_by_id(id: &str) -> Option<Self> {
         match id {
             "utn57" => Some(Self::builtin_utn57()),
             "menk-gb2010" => Some(Self::builtin_menk_gb2010()),
+            "delehi-gb2010" => Some(Self::builtin_delehi_gb2010()),
             _ => None,
         }
     }
@@ -98,5 +99,16 @@ impl FontProfile {
     pub fn builtin_menk_gb2010() -> Self {
         Self::from_json_str(include_str!("../profiles/menk-gb2010.profile.json"))
             .expect("built-in profiles/menk-gb2010.profile.json must be valid JSON")
+    }
+
+    /// Load the built-in Delehi GB/T 25914-2010 family profile (`profiles/delehi-gb2010.profile.json`),
+    /// owner-reviewed against `Mongolian White` v1.2.0 (`GSUB` and Apple `AAT/morx`) and cross-verified
+    /// against `Mongolian White` v1.1 and nameless `post v3.0` `Mongolian Art` v1.00.
+    ///
+    /// 加载内置的德力海 GB/T 25914-2010 家族配置（`profiles/delehi-gb2010.profile.json`），
+    /// 基于 `Mongolian White` v1.2.0 人工逐条核验，兼容德力海 2010 旧国标系列（含 OpenType `GSUB`、Apple `AAT/morx` 及无字形名 `post v3.0` 变体）。
+    pub fn builtin_delehi_gb2010() -> Self {
+        Self::from_json_str(include_str!("../profiles/delehi-gb2010.profile.json"))
+            .expect("built-in profiles/delehi-gb2010.profile.json must be valid JSON")
     }
 }
