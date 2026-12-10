@@ -106,7 +106,7 @@ pub enum ZCodeShape {
     /// `A:fina` (`'ᡧ'`, `U+1867`): upward-right sweeping final `A`/`E` tail (`orhits`).
     A_FINA,
     /// `Aa` (`'ᡨ'`, `U+1868`): downward-left sweeping `Aa` tail (`Aa:fina` when cursive after any
-    /// of the 26 open-spine shapes where [`Self::joins_cursive_aa`] is `true`, or Chachlag
+    /// of the 26 open-spine shapes where `!self.splits_before_aa()`, or Chachlag
     /// `Aa:isol` when detached at word start or after any of the 26 `only_fina` / `bow` shapes
     /// where [`Self::splits_before_aa`] is `true`).
     Aa,
@@ -522,17 +522,6 @@ impl ZCodeShape {
         self.is_only_fina() || self.is_bow()
     }
 
-    /// True when [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`) cursively attaches to `self` as `Aa:fina`
-    /// (the 26 open-spine shapes where `!self.splits_before_aa()`). After any of the 26
-    /// [`Self::splits_before_aa`] shapes, `Aa` detaches as Chachlag `Aa:isol`.
-    ///
-    /// 判断 [`ZCodeShape::Aa`]（`'ᡨ'`，`U+1868`）紧随 `self` 之后时是否构成连写 `Aa:fina`
-    /// （共 26 种开放主干字形，即 `!self.splits_before_aa()`；其余 26 种 `only_fina` / `bow`
-    /// 字形后的 `Aa` 均切分为脱离式 `Aa:isol`）。
-    pub const fn joins_cursive_aa(self) -> bool {
-        !self.splits_before_aa()
-    }
-
     /// When `self` is immediately followed by [`ZCodeShape::Tail`] (`U+1866`), return the
     /// combined final [`PositionedWrittenUnit`].
     ///
@@ -873,14 +862,13 @@ pub(crate) fn split_zcode_shape_subchains(
             flush_chain(&mut chains, &mut current);
         }
 
-        if shape == ZCodeShape::Aa {
-            let can_join = matches!(
+        if shape == ZCodeShape::Aa
+            && matches!(
                 current.last(),
-                Some((_, ZCodeChainItem::Shape(prev))) if prev.joins_cursive_aa()
-            );
-            if !can_join {
-                flush_chain(&mut chains, &mut current);
-            }
+                Some((_, ZCodeChainItem::Shape(prev))) if prev.splits_before_aa()
+            )
+        {
+            flush_chain(&mut chains, &mut current);
         }
 
         current.push((cluster, ZCodeChainItem::Shape(shape)));
@@ -910,9 +898,9 @@ const fn slot_position(index: usize, count: usize) -> Position {
 /// 1. [`ZCodeShape::Tail`] (`U+1866`): fuses with a preceding `O` (`Ue:fina`), `I` (`I:fina`), or
 ///    open-stem consonant (`T/D/Ch/J/W/C/Z/Hr/Rh -> *:fina`) and flushes the sub-chain;
 /// 2. [`ZCodeShape::is_only_init`]: flushes any preceding sub-chain before a strictly initial glyph;
-/// 3. [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`): joins onto any of the 26 open-spine shapes
-///    ([`ZCodeShape::joins_cursive_aa`]) as cursive `Aa:fina`, otherwise detaches after any of the
-///    26 `only_fina` / `bow` shapes ([`ZCodeShape::splits_before_aa`]) as Chachlag `Aa:isol`;
+/// 3. [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`): detaches after any of the 26 `only_fina` / `bow`
+///    shapes ([`ZCodeShape::splits_before_aa`]) as Chachlag `Aa:isol`, otherwise joins onto any
+///    of the 26 open-spine shapes (`!splits_before_aa()`) as cursive `Aa:fina`;
 /// 4. [`ZCodeShape::is_only_fina`]: flushes the current sub-chain after a strictly final glyph;
 /// 5. [`ZCodeShape::Nirugu`] (`U+186E`): emits `Nirugu` control while keeping adjacent spans joined.
 pub fn zcode_word_to_utn57(word: &str) -> Result<Vec<PositionedWrittenUnit>, ZCodeShapeError> {

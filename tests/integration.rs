@@ -2148,7 +2148,7 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     };
 
     let cases: &[(&str, &str)] = &[
-        // Cursive Aa:fina after open-spine shapes (`joins_cursive_aa() == true`, 26 shapes)
+        // Cursive Aa:fina after open-spine shapes (`!splits_before_aa()`, 26 shapes)
         ("\u{1865}\u{1868}", "A:init Aa:fina"), // 'ᡥᡨ' isolated `a` (`ᠠ`)
         ("\u{1873}\u{186A}\u{1868}", "B:init A:medi Aa:fina"), // 'ᡳᡪᡨ' `ba` (`ᠪᠠ`)
         ("\u{1876}\u{186A}\u{1868}", "P:init A:medi Aa:fina"), // 'ᡶᡪᡨ' `pa` (`ᠫᠠ`)
@@ -2334,7 +2334,7 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
 
 /// Exhaustively verify the owner-approved 52-character `Aa` (`U+1868` 'ᡨ') partition
 /// (`zcode-aa-chachlag-v1`): 26 `splits_before_aa` (`16 is_only_fina + 10 is_bow`) vs
-/// 26 `joins_cursive_aa` (`open_spine`).
+/// 26 `!splits_before_aa` (`open_spine`).
 #[test]
 fn zcode_52_char_aa_chachlag_vs_cursive_partition() {
     let expected_only_fina: &[char] = &[
@@ -2429,9 +2429,9 @@ fn zcode_52_char_aa_chachlag_vs_cursive_partition() {
             "splits_before_aa({shape:?})"
         );
         assert_eq!(
-            shape.joins_cursive_aa(),
+            !shape.splits_before_aa(),
             is_os,
-            "joins_cursive_aa({shape:?})"
+            "!splits_before_aa({shape:?})"
         );
 
         if shape.is_only_fina() {
@@ -2442,8 +2442,7 @@ fn zcode_52_char_aa_chachlag_vs_cursive_partition() {
         }
         if shape.splits_before_aa() {
             splits_count += 1;
-        }
-        if shape.joins_cursive_aa() {
+        } else {
             cursive_count += 1;
         }
 
@@ -2451,10 +2450,10 @@ fn zcode_52_char_aa_chachlag_vs_cursive_partition() {
         let pair = format!("{ch}\u{1868}");
         let units = zcode_word_to_utn57(&pair).unwrap();
         let last_aa = units.last().copied().unwrap();
-        let expected_aa = if shape.joins_cursive_aa() {
-            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina)
-        } else {
+        let expected_aa = if shape.splits_before_aa() {
             PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
+        } else {
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina)
         };
         assert_eq!(
             last_aa, expected_aa,
