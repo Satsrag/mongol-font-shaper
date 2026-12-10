@@ -46,8 +46,9 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 | `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | Built-in (`FontProfile::builtin_utn57()`) — Noto Sans Mongolian (`.ttf` / nameless `.otf`), UTN #57 reference & `mongfontbuilder` fonts |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | Built-in, owner-reviewed (`FontProfile::builtin_menk_gb2010()`) — Menksoft GB/T 25914-2010 family (verified against `Menk Qagan Tig` v1.02 & `MQG8103` v1.03) |
 | `menk-pua` | Pure Rust (`src/menk_pua.rs`, zero font & zero JSON) | `pua` | 284 CPs (`44` `MenkShape`s) | Built-in fontless shaper (`FontShaper::builtin_menk_pua()` / `menk_word_to_utn57`) — Menksoft PUA `U+E234..=U+E34F` (ported from [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)) |
+| `zcode` (`z52`) | Pure Rust (`src/zcode.rs`, zero font & zero JSON) | `z52` | 73 CPs (`52` `ZCodeShape`s + `21` punct) | Built-in fontless shaper (`FontShaper::builtin_zcode()` / `zcode_word_to_utn57`) — 1-to-1 ZCode/Z52 `U+1865..=U+18AA` + punctuation `U+184F..=U+1863` |
 
-Built-in JSON profiles can be loaded via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>`, while `menk-pua` runs directly via `FontShaper::builtin_menk_pua()`, `FontPool::push_menk_pua`, or CLI `--profile menk-pua` / `--pool menk-pua` **without any `.ttf` file or `*.profile.json`**.
+Built-in JSON profiles can be loaded via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>`, while `menk-pua` and `zcode` (`z52`) run directly via `FontShaper::builtin_menk_pua()` / `FontShaper::builtin_zcode()`, `FontPool::push_menk_pua` / `FontPool::push_zcode`, or CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **without any `.ttf` file or `*.profile.json`**.
 
 ### 4-Slot Positional Model (`forms`) & Structural Controls
 
@@ -135,6 +136,12 @@ mongol-font-shaper shape \
   --format text \
   $'\uE2F1\uE291\uE2BD\uE2D9\uE291\uE2F9\u202F\uE291\uE2B5'
 
+# Built-in fontless ZCode / Z52 (`U+1865..=U+18AA` + `U+184F..=U+1863`) -> UTN #57 (no --font or JSON needed!)
+mongol-font-shaper shape \
+  --profile zcode \
+  --format text \
+  $'\u188C\u186D\u186A\u188A\u1871\u1871\u186D\u1890'
+
 # Shape with any external vendor font (on-the-fly '--profile auto' or saved '*.profile.json')
 mongol-font-shaper shape \
   --font "/path/to/OyunQaganTig.ttf" \
@@ -146,9 +153,10 @@ mongol-font-shaper shape \
 ### 3. Multi-Font Detection & Corpus Voting (`detect`)
 
 ```bash
-# Single sentence / word encoding discrimination (including fontless `menk-pua`)
+# Single sentence / word encoding discrimination (including fontless `menk-pua` & `zcode`)
 mongol-font-shaper detect \
   --pool "menk-pua" \
+  --pool "zcode" \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
   --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
@@ -219,10 +227,11 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     let normalized = shaper.normalize_text("《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57")?;
     println!("Normalized: {}", normalized.value);
 
-    // Multi-font pool detection (including zero-font Menksoft PUA)
+    // Multi-font pool detection (including zero-font Menksoft PUA & ZCode/Z52)
     let mut pool = FontPool::new();
     pool.push("utn57", shaper);
     pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
     let result = pool.detect_text("ᠮᠣᠩᠭᠣᠯ")?;
     assert_eq!(result.status, DetectionStatus::Exact);
 

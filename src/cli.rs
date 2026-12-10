@@ -41,18 +41,18 @@ GLOBAL OPTIONS / 全局选项:
 ";
 
 const HELP_SHAPE: &str = "\
-mongol-font-shaper shape — Shape & normalize text with a font/FontProfile or built-in Menk PUA
-mongol-font-shaper shape — 使用外部字体与家族配置（或内置免字体 menk-pua）执行塑形及 UTN #57 规范化
+mongol-font-shaper shape — Shape & normalize text with a font/FontProfile or built-in Menk PUA / ZCode
+mongol-font-shaper shape — 使用外部字体与家族配置（或内置免字体 menk-pua / zcode）执行塑形及 UTN #57 规范化
 
 USAGE / 用法:
   mongol-font-shaper shape --font <FONT_FILE> [--profile <utn57|menk-gb2010|auto|PROFILE.json>] [OPTIONS] [TEXT]
-  mongol-font-shaper shape --profile menk-pua [OPTIONS] [TEXT]
+  mongol-font-shaper shape --profile <menk-pua|zcode|z52> [OPTIONS] [TEXT]
 
 OPTIONS / 选项:
-  -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (optional when --profile menk-pua) / 字体文件路径（menk-pua 免传）
+  -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (optional when --profile menk-pua|zcode|z52) / 字体文件路径（menk-pua、zcode、z52 免传）
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
-  -p, --profile <SPEC>     Built-in ('utn57', 'menk-gb2010', fontless 'menk-pua'), 'auto', or *.profile.json (default: utn57)
-                           内置（'utn57'、'menk-gb2010'、免字体 'menk-pua'）、实时推断 'auto' 或 *.profile.json（默认 utn57）
+  -p, --profile <SPEC>     Built-in ('utn57', 'menk-gb2010', fontless 'menk-pua'/'zcode'/'z52'), 'auto', or *.profile.json (default: utn57)
+                           内置（'utn57'、'menk-gb2010'、免字体 'menk-pua'/'zcode'/'z52'）、实时推断 'auto' 或 *.profile.json（默认 utn57）
       --format <FMT>       Output format: text | units | positioned | glyphs | json (default: text)
                            输出格式：text（标准文本）| units（字形单元）| positioned（带位置单元）| glyphs | json
   -i, --input <FILE>       Read input text from file (otherwise [TEXT] arg or stdin) / 输入文件路径
@@ -65,11 +65,11 @@ mongol-font-shaper detect — Multi-font encoding discrimination & corpus-level 
 mongol-font-shaper detect — 多字体池错码排除与语料级字体自动鉴定
 
 USAGE / 用法:
-  mongol-font-shaper detect --pool <LABEL=FONT[:PROFILE]|menk-pua> [--pool ...] [OPTIONS] [TEXT]
+  mongol-font-shaper detect --pool <LABEL=FONT[:PROFILE]|menk-pua|zcode|z52> [--pool ...] [OPTIONS] [TEXT]
 
 OPTIONS / 选项:
-      --pool <SPEC>            Register a candidate: LABEL=FONT_PATH[:PROFILE] or fontless 'menk-pua' / 'LABEL=menk-pua'
-                               注册候选：标签=字体路径[:配置]，或免字体内置 'menk-pua' / '标签=menk-pua'
+      --pool <SPEC>            Register a candidate: LABEL=FONT_PATH[:PROFILE] or fontless 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
+                               注册候选：标签=字体路径[:配置]，或免字体内置 'menk-pua' / 'zcode' / 'z52'（可带 '标签=' 前缀）
       --corpus                 Evaluate line-by-line across an entire file/dictionary (corpus voting mode)
                                启用整本词典/多行语料批量投票模式（逐行累计错码率锁定唯一胜出字体）
       --include-latin-mapped   Include 1990s ASCII-mapped fonts (Danzan/HuaGuang) in auto-detection
@@ -161,6 +161,13 @@ fn is_builtin_menk_pua_spec(spec: &str) -> bool {
     matches!(
         spec.trim().to_ascii_lowercase().as_str(),
         "menk-pua" | "menk_pua" | "builtin:menk-pua"
+    )
+}
+
+fn is_builtin_zcode_spec(spec: &str) -> bool {
+    matches!(
+        spec.trim().to_ascii_lowercase().as_str(),
+        "zcode" | "z52" | "builtin:zcode" | "builtin:z52"
     )
 }
 
@@ -274,9 +281,13 @@ fn cmd_shape(
         || font_path.as_deref().is_some_and(is_builtin_menk_pua_spec)
     {
         FontShaper::builtin_menk_pua()
+    } else if is_builtin_zcode_spec(&profile_spec)
+        || font_path.as_deref().is_some_and(is_builtin_zcode_spec)
+    {
+        FontShaper::builtin_zcode()
     } else {
         let font_path = font_path.ok_or_else(|| {
-            "missing required --font <FILE> option (or pass --profile menk-pua) / 缺少必选参数 --font <字体文件>（或使用免字体的 --profile menk-pua）".to_owned()
+            "missing required --font <FILE> option (or pass --profile menk-pua|zcode|z52) / 缺少必选参数 --font <字体文件>（或使用免字体的 --profile menk-pua|zcode|z52）".to_owned()
         })?;
         let font_bytes = std::fs::read(&font_path).map_err(|e| {
             format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
@@ -424,9 +435,13 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
             pool.push_menk_pua("menk-pua");
             continue;
         }
+        if is_builtin_zcode_spec(spec) {
+            pool.push_zcode(spec.trim().to_ascii_lowercase());
+            continue;
+        }
         let (label, rest) = spec.split_once('=').ok_or_else(|| {
             format!(
-                "invalid --pool '{spec}': expected LABEL=FONT_PATH[:PROFILE] or 'menk-pua' / --pool 格式错误，应为 标签=字体路径[:配置] 或 menk-pua"
+                "invalid --pool '{spec}': expected LABEL=FONT_PATH[:PROFILE], 'menk-pua', 'zcode', or 'z52' / --pool 格式错误，应为 标签=字体路径[:配置] 或 menk-pua / zcode / z52"
             )
         })?;
         if is_builtin_menk_pua_spec(rest)
@@ -435,9 +450,18 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
             pool.push_menk_pua(label.to_owned());
             continue;
         }
+        if is_builtin_zcode_spec(rest) || rest.strip_prefix(':').is_some_and(is_builtin_zcode_spec)
+        {
+            pool.push_zcode(label.to_owned());
+            continue;
+        }
         let (font_path, profile_spec) = parse_font_and_profile_pair(rest);
         if is_builtin_menk_pua_spec(profile_spec) {
             pool.push_menk_pua(label.to_owned());
+            continue;
+        }
+        if is_builtin_zcode_spec(profile_spec) {
+            pool.push_zcode(label.to_owned());
             continue;
         }
         let font_bytes = std::fs::read(font_path).map_err(|e| {
