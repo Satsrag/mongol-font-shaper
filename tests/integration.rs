@@ -1073,6 +1073,48 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
             "O:init", "O:init", "O:medi", "O:fina"
         ))
     );
+    // Pin owner-updated rounded-bow (B/U) and leftward-shin (G/I) positional-form rules.
+    for gname in ["U182A", "U182A_INIT", "U182A_MEDI"] {
+        assert_eq!(
+            find_rule(gname).forms.as_ref(),
+            Some(&PositionalForms::new(
+                "B:init", "B:init", "B:medi", "U:fina"
+            )),
+            "unexpected forms for '{gname}'"
+        );
+    }
+    for gname in [
+        "U1823_FINA",
+        "U1826_FINA_IS",
+        "U1838_FIN1",
+        "U1838_MEDI_MVS",
+    ] {
+        assert_eq!(
+            find_rule(gname).forms.as_ref(),
+            Some(&PositionalForms::new(
+                "U:isol", "B:init", "B:medi", "U:fina"
+            )),
+            "unexpected forms for '{gname}'"
+        );
+    }
+    for gname in ["U182C_INIT_SS", "U182D_ISO1", "U182D_MED3"] {
+        assert_eq!(
+            find_rule(gname).forms.as_ref(),
+            Some(&PositionalForms::new(
+                "G:init", "G:init", "G:medi", "I:fina"
+            )),
+            "unexpected forms for '{gname}'"
+        );
+    }
+    for gname in ["U1822_FINA", "U1835_MED1", "U1836_FINA"] {
+        assert_eq!(
+            find_rule(gname).forms.as_ref(),
+            Some(&PositionalForms::new(
+                "I:isol", "G:init", "G:medi", "I:fina"
+            )),
+            "unexpected forms for '{gname}'"
+        );
+    }
 
     // Exact canonical JSON serialization round-trip parity with the checked-in file.
     let raw_on_disk = include_str!("../profiles/menk-gb2010.profile.json");
