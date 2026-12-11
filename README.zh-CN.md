@@ -26,7 +26,7 @@
    基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB`、Apple `AAT/morx` 状态机或纯 `cmap` 映射表。
 2. **三种标准输出形态 (`mongol-norm 0.5.0`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.0`，不耦合内置硬编码字库）：
    - **输出 1 (`FontShaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.0` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
-   - **输出 2 (`FontShaper::shape_units`)**：`Vec<WrittenUnit>` —— 经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠（并完整保留 Z-Keep 如 `"ᠪ\u{200C}ᠠ\u{180C}"` 的显式 `U+200C` 断连），与 `mongol_norm::Shaper::shape` 完全等价的书面单元序列；
+   - **输出 2 (`FontShaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
    - **输出 3 (`FontShaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
 3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
    针对同一厂商数十款字重/美术体共享同一套字形架构的特点，采用人类可读可改的 `*.profile.json`（每条 `units` 规则均具备 `isol`/`init`/`medi`/`fina` 四个非空位置槽位，彻底移除旧版 `Join` / `joining` 标记），支持 **4 级动态字形绑定**：
