@@ -47,7 +47,8 @@
 
 | 配置 ID | 实现方式 | 编码类别 | 规则数 | 说明与适配字体 |
 | :--- | :--- | :--- | :---: | :--- |
-| `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
+| `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian v3.x（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
+| `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 521 | 内置、人工逐条核验（`FontProfile::builtin_noto_1x()`）—— 适配旧版 UTN #57 之前 Noto Sans Mongolian 1.x（已基于 `Noto Sans Mongolian` Version 1.04 uh 核验） |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
 | `delehi-gb2010` | `profiles/delehi-gb2010.profile.json` | `unicode` | 741 | 内置、人工逐条核验（`FontProfile::builtin_delehi_gb2010()`）—— 适配德力海 GB/T 25914-2010 系列字体（已基于 `Mongolian White` v1.1 / v1.2.0 OpenType `GSUB` 与 Apple `AAT/morx` 及无字形名 `post v3.0` `Mongolian Art` v1.00 核验） |
 | `oyun-gb2010` | `profiles/oyun-gb2010.profile.json` | `unicode` | 643 | 内置、人工逐条核验（`FontProfile::builtin_oyun_gb2010()`）—— 适配奥云 GB/T 25914-2010 系列字体（已基于 `Oyun Qagan Tig` v1.020 核验） |
@@ -130,35 +131,41 @@ mongol-font-shaper shape \
   --format units \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
-# 3) 使用内置蒙科立 GB/T 25914-2010 家族配置对本地蒙科立 2010 字体塑形（-p menk-gb2010）
+# 3) 使用内置旧版 Noto Sans Mongolian 1.x 家族配置对本地 Noto 1.x 字体塑形（-p noto-1x）
+mongol-font-shaper shape \
+  -f "/path/to/noto-v1.04.ttf" \
+  -p noto-1x \
+  "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
+
+# 4) 使用内置蒙科立 GB/T 25914-2010 家族配置对本地蒙科立 2010 字体塑形（-p menk-gb2010）
 mongol-font-shaper shape \
   -f "/path/to/MQG8103.ttf" \
   -p menk-gb2010 \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
-# 4) 使用内置德力海 GB/T 25914-2010 家族配置对本地德力海 2010 字体塑形（-p delehi-gb2010）
+# 5) 使用内置德力海 GB/T 25914-2010 家族配置对本地德力海 2010 字体塑形（-p delehi-gb2010）
 mongol-font-shaper shape \
   -f "/path/to/mnglwhiteotf.ttf" \
   -p delehi-gb2010 \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
-# 5) 使用内置奥云 GB/T 25914-2010 家族配置对本地奥云 2010 字体塑形（-p oyun-gb2010）
+# 6) 使用内置奥云 GB/T 25914-2010 家族配置对本地奥云 2010 字体塑形（-p oyun-gb2010）
 mongol-font-shaper shape \
   -f "/path/to/oyun-gb2010-qagan.ttf" \
   -p oyun-gb2010 \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
-# 6) 内置免字体、免 JSON 的蒙科立私用区（U+E234..=U+E34F）直转标准 UTN #57（-p menk-pua，无需传 -f）
+# 7) 内置免字体、免 JSON 的蒙科立私用区（U+E234..=U+E34F）直转标准 UTN #57（-p menk-pua，无需传 -f）
 mongol-font-shaper shape \
   -p menk-pua \
   $'\uE2F1\uE291\uE2BD\uE2D9\uE291\uE2F9\u202F\uE291\uE2B5'
 
-# 7) 内置免字体、免 JSON 的 ZCode / Z52（U+1865..=U+18AA）直转标准 UTN #57（-p zcode / -p z52，无需传 -f）
+# 8) 内置免字体、免 JSON 的 ZCode / Z52（U+1865..=U+18AA）直转标准 UTN #57（-p zcode / -p z52，无需传 -f）
 mongol-font-shaper shape \
   -p zcode \
   $'\u188C\u186D\u186A\u188A\u1871\u1871\u186D\u1890'
 
-# 8) 使用任意外部字体（如奥云 v2.002、蒙科立 2023、德力海 2023、Baiti）实时自动推断并塑形（-p auto）
+# 9) 使用任意外部字体（如奥云 v2.002、蒙科立 2023、德力海 2023、Baiti）实时自动推断并塑形（-p auto）
 mongol-font-shaper shape \
   -f "/path/to/OyunQaganTig.ttf" \
   -p auto \
@@ -222,7 +229,7 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 use mongol_font_shaper::{DetectionStatus, FontPool, FontProfile, FontShaper};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
-    // 加载内置家族配置（`builtin_utn57()`、`builtin_menk_gb2010()`、`builtin_delehi_gb2010()`、`builtin_oyun_gb2010()` 或 `builtin_by_id(...)`）与外部字体文件
+    // 加载内置家族配置（`builtin_utn57()`、`builtin_noto_1x()`、`builtin_menk_gb2010()`、`builtin_delehi_gb2010()`、`builtin_oyun_gb2010()` 或 `builtin_by_id(...)`）与外部字体文件
     let profile = FontProfile::builtin_utn57();
     let shaper = FontShaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
 
