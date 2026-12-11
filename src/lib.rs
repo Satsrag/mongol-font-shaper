@@ -67,16 +67,17 @@ impl FontProfile {
     /// List all built-in family profile identifiers bundled with this crate.
     /// 列出本库内置的全部家族配置标识符。
     pub const fn builtin_ids() -> &'static [&'static str] {
-        &["utn57", "menk-gb2010", "delehi-gb2010"]
+        &["utn57", "menk-gb2010", "delehi-gb2010", "oyun-gb2010"]
     }
 
-    /// Look up a built-in family profile by its identifier (`"utn57"`, `"menk-gb2010"`, `"delehi-gb2010"`).
-    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"menk-gb2010"`、`"delehi-gb2010"`）。
+    /// Look up a built-in family profile by its identifier (`"utn57"`, `"menk-gb2010"`, `"delehi-gb2010"`, `"oyun-gb2010"`).
+    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"menk-gb2010"`、`"delehi-gb2010"`、`"oyun-gb2010"`）。
     pub fn builtin_by_id(id: &str) -> Option<Self> {
         match id {
             "utn57" => Some(Self::builtin_utn57()),
             "menk-gb2010" => Some(Self::builtin_menk_gb2010()),
             "delehi-gb2010" => Some(Self::builtin_delehi_gb2010()),
+            "oyun-gb2010" => Some(Self::builtin_oyun_gb2010()),
             _ => None,
         }
     }
@@ -110,5 +111,15 @@ impl FontProfile {
     pub fn builtin_delehi_gb2010() -> Self {
         Self::from_json_str(include_str!("../profiles/delehi-gb2010.profile.json"))
             .expect("built-in profiles/delehi-gb2010.profile.json must be valid JSON")
+    }
+
+    /// Load the built-in Oyun GB/T 25914-2010 family profile (`profiles/oyun-gb2010.profile.json`),
+    /// owner-reviewed against `Oyun Qagan Tig` v1.020 (`OyunQaganTigShine`) for the Oyun 2010 font family.
+    ///
+    /// 加载内置的奥云 GB/T 25914-2010 家族配置（`profiles/oyun-gb2010.profile.json`），
+    /// 基于 `Oyun Qagan Tig` v1.020 人工逐条核验，适用于奥云 2010 旧国标系列字体。
+    pub fn builtin_oyun_gb2010() -> Self {
+        Self::from_json_str(include_str!("../profiles/oyun-gb2010.profile.json"))
+            .expect("built-in profiles/oyun-gb2010.profile.json must be valid JSON")
     }
 }

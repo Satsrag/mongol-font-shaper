@@ -1488,6 +1488,300 @@ fn delehi_gb2010_synthetic_shaping_and_cli_lookup() {
     }
 }
 
+/// Validate the built-in owner-reviewed Oyun GB/T 25914-2010 profile (`profiles/oyun-gb2010.profile.json`)
+/// offline without proprietary `.ttf` files: registry lookup, exact rule breakdown, 0 pending reviews,
+/// 4-slot + `mongol-norm 0.5.0` invariants, and exact `to_json_pretty()` serialization parity.
+///
+/// 离线校验内置的奥云 GB/T 25914-2010 家族配置（不依赖商业 `.ttf` 字体）：
+/// 检查内置注册查找、规则分类统计、零待复核标记、四槽位与 `mongol-norm 0.5.0` 契约不变量以及 JSON 规范序列化一致性。
+#[test]
+fn builtin_oyun_gb2010_profile_contract_and_invariants() {
+    use std::collections::HashSet;
+
+    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+
+    assert!(FontProfile::builtin_ids().contains(&"oyun-gb2010"));
+    assert_eq!(
+        FontProfile::builtin_by_id("oyun-gb2010"),
+        Some(FontProfile::builtin_oyun_gb2010())
+    );
+
+    let profile = FontProfile::builtin_oyun_gb2010();
+    assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
+    assert_eq!(profile.id, "oyun-gb2010");
+    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
+    assert_eq!(profile.language, "mn");
+    assert!(!profile.description.contains("Draft family profile"));
+    assert_eq!(profile.pending_review_count(), 0);
+    assert_eq!(profile.rules.len(), 643);
+
+    let mut units_count = 0usize;
+    let mut control_count = 0usize;
+    let mut silent_count = 0usize;
+    let mut visible_fvs_count = 0usize;
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for rule in &profile.rules {
+        assert!(!rule.review, "finalized profile must have review=false");
+        for name in &rule.glyph_names {
+            assert!(
+                seen_names.insert(name.clone()),
+                "duplicate glyph_name '{name}' in oyun-gb2010 profile"
+            );
+        }
+
+        match &rule.kind {
+            RuleKind::Units => {
+                units_count += 1;
+                let forms = rule
+                    .forms
+                    .as_ref()
+                    .expect("RuleKind::Units must have 4-slot forms");
+                assert!(forms.is_all_non_empty());
+                for (slot_name, spec) in [
+                    ("isol", &forms.isol),
+                    ("init", &forms.init),
+                    ("medi", &forms.medi),
+                    ("fina", &forms.fina),
+                ] {
+                    let parsed = parse_letter_slot_units(spec, slot_name).unwrap_or_else(|err| {
+                        panic!(
+                            "rule {:?} slot '{slot_name}' ('{spec}') failed validation: {err}",
+                            rule.glyph_names
+                        )
+                    });
+                    assert!(!parsed.is_empty());
+                    assert!(
+                        !parsed.iter().any(|u| matches!(
+                            u.unit,
+                            WrittenUnit::Zwj
+                                | WrittenUnit::Zwnj
+                                | WrittenUnit::Mvs
+                                | WrittenUnit::Nirugu
+                        )),
+                        "letter slot must never contain control/joiner units: {:?}",
+                        rule.glyph_names
+                    );
+                }
+            }
+            RuleKind::Control => {
+                control_count += 1;
+                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
+                    panic!(
+                        "control rule {:?} ('{}') failed validation: {err}",
+                        rule.glyph_names, rule.control
+                    )
+                });
+                assert!(
+                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
+                    "finalized 0.5.0 profile must not use legacy Control(Zwnj), found {ctrl:?} on {:?}",
+                    rule.glyph_names
+                );
+            }
+            RuleKind::Silent => silent_count += 1,
+            RuleKind::VisibleFvs => visible_fvs_count += 1,
+            other => panic!("unexpected rule kind {other:?} in oyun-gb2010 profile"),
+        }
+    }
+
+    assert_eq!(units_count, 618);
+    assert_eq!(control_count, 8);
+    assert_eq!(silent_count, 16);
+    assert_eq!(visible_fvs_count, 1);
+
+    // Pin critical owner-calibrated & 0.5.0-contract rules across simplex, CV ligature,
+    // owner-added orphan variants, Nirugu, MVS/MSC, ZWJ/ZWNJ, and VisibleFvs rules.
+    let find_rule = |gname: &str| {
+        profile
+            .rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == gname))
+            .unwrap_or_else(|| panic!("expected rule for '{gname}'"))
+    };
+
+    assert_eq!(
+        find_rule("a2.fina").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u0.medi").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "O:init", "O:init", "O:medi", "O:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("ht_ba0").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "B:init A:medi Aa:fina",
+            "B:init A:medi Aa:fina",
+            "B:medi A:medi Aa:fina",
+            "B:medi A:medi Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("ht_bo0").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "B:init O:fina",
+            "B:init O:medi",
+            "B:medi O:medi",
+            "B:medi O:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("da0.fina").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "O:init A:fina",
+            "O:init A:fina",
+            "O:medi A:fina",
+            "O:medi A:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("ba1.fina").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "O:init Aa:fina",
+            "O:init Aa:fina",
+            "O:medi Aa:fina",
+            "O:medi Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("ht_ggd").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "Gx:init D:medi",
+            "Gx:init D:medi",
+            "Gx:medi D:medi",
+            "Gx:medi D:medi",
+        ))
+    );
+    assert_eq!(find_rule("NIRUGU").kind, RuleKind::Control);
+    assert_eq!(find_rule("NIRUGU").control, "Nirugu");
+    assert_eq!(find_rule("nirugu0").kind, RuleKind::Control);
+    assert_eq!(find_rule("nirugu0").control, "Nirugu");
+    assert_eq!(find_rule("MVS").kind, RuleKind::Control);
+    assert_eq!(find_rule("MVS").control, "Mvs");
+    assert_eq!(find_rule("MSC").kind, RuleKind::Control);
+    assert_eq!(find_rule("MSC").control, "Mvs");
+    assert_eq!(find_rule("ZWJ").kind, RuleKind::Silent);
+    assert_eq!(find_rule("ZWNJ").kind, RuleKind::Silent);
+    assert_eq!(find_rule("FVS4").kind, RuleKind::VisibleFvs);
+
+    // Exact canonical JSON serialization round-trip parity with the checked-in file.
+    let raw_on_disk = include_str!("../profiles/oyun-gb2010.profile.json");
+    let reserialized = format!("{}\n", profile.to_json_pretty().unwrap());
+    assert_eq!(
+        reserialized, raw_on_disk,
+        "profiles/oyun-gb2010.profile.json must match FontProfile::to_json_pretty() formatting"
+    );
+}
+
+/// Offline synthetic & probe-driven shaping verification for `oyun-gb2010` using only the bundled
+/// OFL-1.1 reference font (`NotoSansMongolian-Regular.ttf`), plus CLI `-p oyun-gb2010` lookup.
+///
+/// 仅使用仓库内置开源字体（`NotoSansMongolian-Regular.ttf`）对 `oyun-gb2010` 执行合成字形映射塑形、
+/// 探针绑定以及 CLI `-p oyun-gb2010` 离线集成校验。
+#[test]
+fn oyun_gb2010_synthetic_shaping_and_cli_lookup() {
+    let bytes = noto_bytes();
+    let oyun = FontProfile::builtin_oyun_gb2010();
+    let ref_shaper = utn57_shaper();
+
+    // 1. Direct probe-based compilation against OFL-1.1 Noto succeeds with >150 probe-bound glyphs.
+    let probe_shaper = FontShaper::from_bytes(bytes.clone(), 0, &oyun).unwrap();
+    assert_eq!(probe_shaper.profile_id(), "oyun-gb2010");
+    assert!(
+        probe_shaper.bound_rule_count() > 150,
+        "expected >150 probe-bound rules on Noto, got {}",
+        probe_shaper.bound_rule_count()
+    );
+
+    // 2. Synthetic Oyun-2010 glyph-name binding test: apply exact forms from `oyun-gb2010`
+    //    (`da0.fina`, `a2.fina`, `u0.medi`) onto Noto glyph names and verify
+    //    end-to-end 4-slot + `mongol-norm 0.5.0` shaping contracts.
+    let oyun_forms = |gname: &str| {
+        oyun.rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == gname))
+            .and_then(|r| r.forms.clone())
+            .unwrap_or_else(|| panic!("missing forms for {gname}"))
+    };
+    let mut synth = FontProfile::builtin_utn57();
+    synth.id = "oyun-gb2010-synthetic".to_owned();
+    for rule in &mut synth.rules {
+        if rule.glyph_names.iter().any(|n| n == "uni1833.Dd.fina") {
+            rule.forms = Some(oyun_forms("da0.fina"));
+        } else if rule.glyph_names.iter().any(|n| n == "uni1820.Aa.isol") {
+            rule.forms = Some(oyun_forms("a2.fina"));
+        } else if rule
+            .glyph_names
+            .iter()
+            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+        {
+            rule.forms = Some(oyun_forms("u0.medi"));
+        }
+    }
+
+    let synth_shaper = FontShaper::from_bytes(bytes, 0, &synth).unwrap();
+    for (word, expected_units_str) in [
+        ("ᠰᠠᠳ", "S+A+O+A"),
+        ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
+        ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
+    ] {
+        let pos = synth_shaper.shape_positioned(word).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "synthetic oyun-gb2010 word '{word}' had defects: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            !pos.value
+                .iter()
+                .any(|u| matches!(u.unit, WrittenUnit::Zwj | WrittenUnit::Zwnj)),
+            "positioned units for '{word}' must never contain explicit Zwj/Zwnj"
+        );
+        assert!(ref_shaper.canonical_positioned_units(&pos.value).is_ok());
+
+        let units_str = synth_shaper.shape_units_str(word).unwrap();
+        assert!(units_str.diagnostics.is_clean());
+        assert_eq!(units_str.value, expected_units_str);
+
+        let norm = synth_shaper.normalize_text(word).unwrap();
+        assert!(norm.diagnostics.is_clean());
+        assert_eq!(
+            ref_shaper.shape(&norm.value).unwrap(),
+            synth_shaper.shape_units(word).unwrap().value
+        );
+    }
+
+    // 3. CLI `--profile oyun-gb2010` and `--profile builtin:oyun-gb2010` resolve cleanly.
+    for spec in ["oyun-gb2010", "builtin:oyun-gb2010"] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_with_io(
+            &[
+                "shape".to_owned(),
+                "-f".to_owned(),
+                NOTO_TTF_PATH.to_owned(),
+                "-p".to_owned(),
+                spec.to_owned(),
+                "--format".to_owned(),
+                "json".to_owned(),
+                "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+            ],
+            &mut Cursor::new(""),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        let out_json = String::from_utf8(stdout).unwrap();
+        assert!(out_json.contains("\"profile_id\": \"oyun-gb2010\""));
+    }
+}
+
 // ============================================================================
 // Synthetic In-Memory TrueType Builder & Menk PUA (`EncodingClass::Pua`) Tests
 // 内存合成 TrueType 测试字体构建器与蒙科立私用区（`EncodingClass::Pua`）全链路测试
