@@ -808,36 +808,34 @@ fn calibration_server_ephemeral_port_get_and_post_save() {
 
 /// Test `mongol-norm 0.5.0` contracts end-to-end:
 /// - No `ExplicitZwj` / `ExplicitZwnj` / `RedundantChachlagMvs` / `ChainPositionMismatch` in `shape_positioned`;
-/// - Direct `utn57_shaper().canonical_positioned_units` parity;
-/// - `ZWNJ` breaks (`"ᠪ\u{200C}ᠠ"`, redundant `"ᠪ\u{200C}ᠢ"`, `"ᠨ\u{200C}ᠠ\u{180C}"`) AND Z-Keep `"ᠪ\u{200C}ᠠ\u{180C}"`;
-/// - Chachlag `"ᠠᠨ\u{180E}ᠠ"` / `"ᠪᠠᠶᠢᠨ\u{180E}ᠠ"` / `"ᠠᠨ\u{180E}\u{200C}ᠠ"` vs non-MVS standalone `"ᠠ\u{180C}"`;
+/// - Direct `utn57_shaper().canonical_positioned_units` / `normalize_positioned_written_units` delegation;
+/// - `ZWNJ` breaks (`"ᠪ\u{200C}ᠠ"`, `"ᠪ\u{200C}ᠢ"`) and detached `Aa:isol` after `ZWNJ` (`"ᠳᠣᠣᠷ\u{200C}ᠠ\u{180C}"`,
+///   `"ᠨ\u{200C}ᠠ\u{180C}"`, `"ᠪ\u{200C}ᠠ\u{180C}"`) or standalone (`"ᠠ\u{180C}"`);
+/// - Chachlag `"ᠠᠨ\u{180E}ᠠ"` / `"ᠪᠠᠶᠢᠨ\u{180E}ᠠ"` omitting redundant preceding `Mvs:control`;
 /// - NNBSP (`U+202F`) suffixes `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ"` and `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ"`;
 /// - Dangling trailing `Mvs` (`"ᠠᠨ\u{180E}"`) flagged as `ChainPositionBreak` while keeping records valid for `0.5.0`.
 ///
-/// 端到端测试 `mongol-norm 0.5.0` 的全部契约（`ExplicitZwj`/`ExplicitZwnj` 拦截、Z-Keep `"ᠪ‌ᠠ᠌"`、
-/// 隔音尾 `Aa:isol` 隐含 `Mvs`、NNBSP 附加成分与悬空 `Mvs` 防护）。
+/// 端到端测试 `mongol-norm 0.5.0` 的全部契约（`ExplicitZwj`/`ExplicitZwnj` 拦截、ZWNJ 断连后如实输出 `Aa:isol`
+/// 并直通 `mongol-norm 0.5.0` 合成 `Mvs`、隔音尾 `Aa:isol` 省略冗余前导 `Mvs`、NNBSP 附加成分与悬空 `Mvs` 防护）。
 #[test]
 fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
     let shaper = FontShaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
     let ref_shaper = utn57_shaper();
 
-    // 1. ZWNJ, Z-Keep, ZWJ, Chachlag, standalone Aa, and NNBSP parity with `utn57_shaper()`.
+    // 1. ZWNJ, ZWJ, Chachlag, and NNBSP parity with `utn57_shaper()`.
     let cases = [
-        "ᠪ\u{200C}ᠠ",         // bowed B + ZWNJ + A -> [B, Zwnj, A, A]
-        "ᠪ\u{200C}ᠠ\u{180C}", // Z-Keep: bowed B + ZWNJ + Aa -> [B, Zwnj, Aa]
-        "ᠨ\u{200C}ᠠ\u{180C}", // non-bowed N + ZWNJ + Aa -> [N, Aa] (redundant ZWNJ dropped)
-        "ᠪ\u{200C}ᠢ",         // redundant ZWNJ -> [B, I]
-        "ᠠ\u{180C}",          // standalone Aa (without MVS!) -> [Aa]
-        "ᠠᠨ\u{180E}ᠠ",        // chachlag an-a -> [A, N, Mvs, Aa]
-        "ᠪᠠᠶᠢᠨ\u{180E}ᠠ",     // chachlag bayin-a
-        "ᠠᠬ\u{180E}ᠠ",        // chachlag aq-a
-        "ᠰᠢᠨ\u{180E}ᠡ",       // chachlag sin-e
-        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ",   // NNBSP + un
-        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ",    // NNBSP + i
-        "\u{200D}ᠤᠨ",         // leading ZWJ suffix
-        "ᠪ\u{200D}",          // trailing ZWJ prefix (consonant)
-        "ᠠ\u{180B}\u{200D}",  // trailing ZWJ lone A:init -> [A, Zwj]
-        "ᠪᠨ",                 // bowed B + N (Noto nirugu.extend silent connector) -> [B, A]
+        "ᠪ\u{200C}ᠠ",        // bowed B + ZWNJ + A -> [B, Zwnj, A, A]
+        "ᠪ\u{200C}ᠢ",        // bowed B + ZWNJ + I -> [B, Zwnj, A, I]
+        "ᠠᠨ\u{180E}ᠠ",       // chachlag an-a -> [A, A, N, Mvs, Aa]
+        "ᠪᠠᠶᠢᠨ\u{180E}ᠠ",    // chachlag bayin-a
+        "ᠠᠬ\u{180E}ᠠ",       // chachlag aq-a
+        "ᠰᠢᠨ\u{180E}ᠡ",      // chachlag sin-e
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ",  // NNBSP + un
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ",   // NNBSP + i
+        "\u{200D}ᠤᠨ",        // leading ZWJ suffix
+        "ᠪ\u{200D}",         // trailing ZWJ prefix (consonant)
+        "ᠠ\u{180B}\u{200D}", // trailing ZWJ lone A:init -> [A, Zwj]
+        "ᠪᠨ",                // bowed B + N (Noto nirugu.extend silent connector) -> [B, A]
     ];
 
     for text in cases {
@@ -886,11 +884,100 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         );
     }
 
-    // Explicitly pin Z-Keep output `[B, Zwnj, Aa]`!
-    assert_eq!(
-        shaper.shape_units("ᠪ\u{200C}ᠠ\u{180C}").unwrap().value,
-        vec![WrittenUnit::B, WrittenUnit::Zwnj, WrittenUnit::Aa]
+    // 1b. Detached `Aa` after `ZWNJ` (e.g. `"ᠳᠣᠣᠷ\u{200C}ᠠ\u{180C}"`) and standalone `"ᠠ\u{180C}"`
+    // emit honest `Aa:isol` and pass directly through `mongol-norm 0.5.0`'s
+    // `canonical_positioned_units` / `normalize_positioned_written_units` (synthesizing `Mvs`).
+    let doora_pos = shaper.shape_positioned("ᠳᠣᠣᠷ\u{200C}ᠠ\u{180C}").unwrap();
+    assert!(
+        doora_pos.diagnostics.is_clean(),
+        "{:?}",
+        doora_pos.diagnostics
     );
+    assert_eq!(
+        doora_pos.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::T, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::O, UnitPosition::Medi),
+            PositionedWrittenUnit::new(WrittenUnit::O, UnitPosition::Medi),
+            PositionedWrittenUnit::new(WrittenUnit::R, UnitPosition::Fina),
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+        ]
+    );
+    let doora_units = shaper.shape_units("ᠳᠣᠣᠷ\u{200C}ᠠ\u{180C}").unwrap();
+    assert!(doora_units.diagnostics.is_clean());
+    assert_eq!(
+        doora_units.value,
+        vec![
+            WrittenUnit::T,
+            WrittenUnit::O,
+            WrittenUnit::O,
+            WrittenUnit::R,
+            WrittenUnit::Mvs,
+            WrittenUnit::Aa,
+        ]
+    );
+    let doora_norm = shaper.normalize_text("ᠳᠣᠣᠷ\u{200C}ᠠ\u{180C}").unwrap();
+    assert!(doora_norm.diagnostics.is_clean());
+    assert_eq!(doora_norm.value, "ᠲᠣᠣᠷ\u{180E}ᠠ");
+    assert_eq!(
+        ref_shaper.shape(&doora_norm.value).unwrap(),
+        doora_units.value
+    );
+
+    let detached_aa_cases: &[(&str, Vec<PositionedWrittenUnit>, Vec<WrittenUnit>, &str)] = &[
+        (
+            "ᠨ\u{200C}ᠠ\u{180C}",
+            vec![
+                PositionedWrittenUnit::new(WrittenUnit::N, UnitPosition::Init),
+                PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+            vec![WrittenUnit::N, WrittenUnit::Mvs, WrittenUnit::Aa],
+            "ᠨ\u{180E}ᠠ",
+        ),
+        (
+            "ᠪ\u{200C}ᠠ\u{180C}",
+            vec![
+                PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init),
+                PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+            vec![WrittenUnit::B, WrittenUnit::Mvs, WrittenUnit::Aa],
+            "ᠪ\u{180E}ᠠ",
+        ),
+        (
+            "ᠠ\u{180C}",
+            vec![PositionedWrittenUnit::new(
+                WrittenUnit::Aa,
+                UnitPosition::Isol,
+            )],
+            vec![WrittenUnit::Mvs, WrittenUnit::Aa],
+            "\u{180E}ᠠ",
+        ),
+    ];
+    for (text, exp_pos, exp_units, exp_norm) in detached_aa_cases {
+        let pos_out = shaper.shape_positioned(text).unwrap();
+        assert!(
+            pos_out.diagnostics.is_clean(),
+            "'{text}': {:?}",
+            pos_out.diagnostics
+        );
+        assert_eq!(pos_out.value, *exp_pos, "positioned mismatch on '{text}'");
+        assert_eq!(
+            ref_shaper
+                .canonical_positioned_units(&pos_out.value)
+                .unwrap(),
+            *exp_units
+        );
+
+        let units_out = shaper.shape_units(text).unwrap();
+        assert!(units_out.diagnostics.is_clean());
+        assert_eq!(units_out.value, *exp_units, "units mismatch on '{text}'");
+
+        let norm_out = shaper.normalize_text(text).unwrap();
+        assert!(norm_out.diagnostics.is_clean());
+        assert_eq!(norm_out.value, *exp_norm, "norm mismatch on '{text}'");
+        assert_eq!(ref_shaper.shape(&norm_out.value).unwrap(), *exp_units);
+    }
+
     // Explicitly pin chachlag `shape_positioned("ᠠᠨ\u{180E}ᠠ")` having NO redundant `Mvs:Control` before `Aa:Isol`!
     let chachlag_pos = shaper.shape_positioned("ᠠᠨ\u{180E}ᠠ").unwrap().value;
     assert_eq!(
@@ -930,7 +1017,16 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
             .shape_units("ᠪ\u{200C}ᠠ\u{180C}")
             .unwrap()
             .value,
-        vec![WrittenUnit::B, WrittenUnit::Zwnj, WrittenUnit::Aa]
+        vec![WrittenUnit::B, WrittenUnit::Mvs, WrittenUnit::Aa]
+    );
+    assert_eq!(
+        legacy_shaper.shape_units("ᠪ\u{200C}ᠠ").unwrap().value,
+        vec![
+            WrittenUnit::B,
+            WrittenUnit::Zwnj,
+            WrittenUnit::A,
+            WrittenUnit::A,
+        ]
     );
 }
 
@@ -1176,7 +1272,7 @@ fn menk_gb2010_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -1476,7 +1572,7 @@ fn delehi_gb2010_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -1770,7 +1866,7 @@ fn oyun_gb2010_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -2075,7 +2171,7 @@ fn noto_1x_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -2388,7 +2484,7 @@ fn baiti_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠢ", "S+A+I"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -2960,8 +3056,8 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
             "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E23E}\u{E2F4}\u{E26C}\u{E2B7}\u{E296}",
             "B+A+Nirugu+R+Nirugu+M+A+N+U",
         ), // ᠪᠡ᠊ᠷ᠊ᠮᠠᠨ᠋ᠣ (PUA Nirugu U+E23E)
-        ("\u{E2C1}\u{200C}\u{E269}", "U+Zwnj+Aa"), // Isolated MenkShape::B (`U:isol`) + Z-Keep ZWNJ + Aa:fina
-        ("\u{E271}\u{E2C3}\u{200C}\u{E269}", "A+B+Zwnj+Aa"), // `ᠠᠪ` (`A:init B:fina`) + Z-Keep ZWNJ + Aa:fina
+        ("\u{E2C1}\u{200C}\u{E269}", "U+Mvs+Aa"), // Isolated MenkShape::B (`U:isol`) + ZWNJ + honest `Aa:isol` -> Mvs
+        ("\u{E271}\u{E2C3}\u{200C}\u{E269}", "A+B+Mvs+Aa"), // `ᠠᠪ` (`A:init B:fina`) + ZWNJ + honest `Aa:isol` -> Mvs
         (
             "\u{E234}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026\u{E237}",
             "\u{E234}M+O+A+G+N+N+O+L\u{E263}2026\u{E237}",
