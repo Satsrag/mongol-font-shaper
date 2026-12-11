@@ -1938,39 +1938,48 @@ fn align_probe_tokens_and_glyphs(
         };
 
         if c_end > c_start {
-            let covered: Vec<&TokenDetail> = token_spans
+            // If this glyph's cluster span `[c_start, c_end)` straddles a `(letter, FVS)` token
+            // (e.g. a font ligated `B + OE` into `[0..2)` while leaving an unconsumed visible FVS
+            // glyph at `[2..3)`), skip observation rather than dropping the straddled letter and
+            // emitting a truncated partial-ligature vote.
+            let straddles_token = token_spans
                 .iter()
-                .filter(|&&(ts, te, _)| ts >= c_start && te <= c_end)
-                .map(|&(_, _, t)| t)
-                .collect();
+                .any(|&(ts, te, _)| (ts < c_start && te > c_start) || (ts < c_end && te > c_end));
+            if !straddles_token {
+                let covered: Vec<&TokenDetail> = token_spans
+                    .iter()
+                    .filter(|&&(ts, te, _)| ts >= c_start && te <= c_end)
+                    .map(|&(_, _, t)| t)
+                    .collect();
 
-            if let Some(obs) = infer_probe_observation(&covered, hud_inventory) {
-                let entry = per_gid.entry(gid).or_default();
-                if !probe_has_fvs {
-                    entry.reached_by_fvs_free_probe = true;
+                if let Some(obs) = infer_probe_observation(&covered, hud_inventory) {
+                    let entry = per_gid.entry(gid).or_default();
+                    if !probe_has_fvs {
+                        entry.reached_by_fvs_free_probe = true;
+                    }
+                    match obs {
+                        ProbeObservation::SlotUnits(slot, units_str) => {
+                            *entry.slot_votes[slot_idx(slot)]
+                                .entry(units_str)
+                                .or_insert(0) += 1;
+                        }
+                        ProbeObservation::Control(ctrl) => {
+                            *entry.control_votes.entry(ctrl).or_insert(0) += 1;
+                        }
+                        ProbeObservation::Silent => {
+                            *entry.non_unit_votes.entry(0).or_insert(0) += 1;
+                        }
+                    }
+                    push_gid_probe(
+                        &mut entry.probes,
+                        ShapingProbe {
+                            text: probe_str.to_owned(),
+                            glyph_index: g_idx,
+                            cluster: Some(c_start),
+                            end_cluster: Some(c_end),
+                        },
+                    );
                 }
-                match obs {
-                    ProbeObservation::SlotUnits(slot, units_str) => {
-                        *entry.slot_votes[slot_idx(slot)]
-                            .entry(units_str)
-                            .or_insert(0) += 1;
-                    }
-                    ProbeObservation::Control(ctrl) => {
-                        *entry.control_votes.entry(ctrl).or_insert(0) += 1;
-                    }
-                    ProbeObservation::Silent => {
-                        *entry.non_unit_votes.entry(0).or_insert(0) += 1;
-                    }
-                }
-                push_gid_probe(
-                    &mut entry.probes,
-                    ShapingProbe {
-                        text: probe_str.to_owned(),
-                        glyph_index: g_idx,
-                        cluster: Some(c_start),
-                        end_cluster: Some(c_end),
-                    },
-                );
             }
         } else if c_end == c_start && matches!(ch, '\u{180E}' | '\u{202F}') {
             // Shared-cluster MVS + chachlag vowel (`[mvs.vert, U1820_MVS]` both at cluster `c_start`):
@@ -2016,6 +2025,13 @@ fn infer_probe_observation(
             '\u{200C}' | '\u{200D}' => return Some(ProbeObservation::Silent),
             _ => {}
         }
+    }
+
+    if covered
+        .iter()
+        .any(|t| is_hudum_unicode_cp(t.cp as u32) && t.written.is_empty())
+    {
+        return None;
     }
 
     let letter_toks: Vec<&&TokenDetail> = covered
@@ -3121,6 +3137,8 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{1821}\u{182D}\u{1837}\u{1821}", // egre (fem G + R cluster)
             "\u{1821}\u{182D}\u{1838}\u{1821}", // egwe (fem G + W cluster)
             "\u{1820}\u{1830}\u{182D}\u{180E}\u{1820}", // asg-a (post-consonantal G + MVS + a)
+            "\u{1830}\u{182D}\u{180E}\u{1820}", // sg-a (init S + G + MVS + a; Baiti G.finavar2)
+            "\u{1833}\u{182D}\u{180E}\u{1820}", // dg-a (init D + G + MVS + a; Baiti G.finavar2)
             "\u{1835}\u{180E}\u{1820}",         // j-a (initial J + MVS + a)
             "\u{1830}\u{1822}\u{1828}\u{180E}\u{1820}", // sin-a (N.fina.mvs + mvs + Aa.isol)
             "\u{182A}\u{1820}\u{1822}\u{1828}\u{180E}\u{1820}", // bain-a
@@ -3264,6 +3282,12 @@ fn build_canonical_probe_words() -> Vec<String> {
             "\u{182E}\u{1820}\u{180B}", // ma+FVS1 (Noto 1.x u182E_1820_1.finV1)
             "\u{182C}\u{180B}\u{1820}\u{180B}", // q(FVS1)a(FVS1) (Noto 1.x u182Cv1_1820_1.finV1)
             "\u{1830}\u{1821}\u{182D}\u{180B}\u{1822}", // seg(FVS1)i (Noto 1.x u182D_1822.finV1)
+            "\u{1820}\u{1829}\u{1828}\u{180B}\u{1820}", // a + NG + N(FVS1) + a (Baiti NG+N ligature)
+            "\u{1820}\u{1829}\u{182C}\u{180B}", // a + NG + Q(FVS1) (Baiti NG+Q fina ligature)
+            "\u{1820}\u{1829}\u{182C}\u{180C}\u{1820}", // a + NG + Q(FVS2) + a (Baiti NG+Q medi ligature)
+            "\u{1820}\u{1829}\u{182D}\u{180C}\u{1820}", // a + NG + G(FVS2) + a (Baiti NG+G ligature)
+            "\u{1820}\u{182D}\u{180C}\u{182A}\u{1820}", // a + G(FVS2) + B + a (Baiti G.medivar2 pre-bowed)
+            "\u{1821}\u{182D}\u{180D}\u{182F}\u{1821}", // e + G(FVS3) + L + e (Baiti fem G+L ligature)
         ]
         .into_iter()
         .map(str::to_owned),
@@ -7768,5 +7792,68 @@ mod tests {
         assert!(!is_pure_hudum_glyph_name("uni1800.birga_00"));
         assert!(!is_pure_hudum_glyph_name("uni1810.zero_00"));
         assert!(!is_pure_hudum_glyph_name("uni3001.vert"));
+    }
+
+    #[test]
+    fn straddled_visible_fvs_ligature_is_skipped_and_baiti_probes_present() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let font = Font::new(bytes, 0).unwrap();
+        let hud_inventory: HashSet<(WrittenUnit, Position)> = utn57_shaper()
+            .positioned_written_units()
+            .unwrap()
+            .into_iter()
+            .collect();
+
+        // Pick an ink-bearing GID from the fixture font to simulate a visible FVS2 glyph.
+        let ink_gid = font
+            .charmap()
+            .iter_unicodes()
+            .find(|&(cp, _)| cp == 0x1820)
+            .and_then(|(_, g)| u16::try_from(g.to_u32()).ok())
+            .expect("U+1820 glyph should exist with ink");
+        assert!(glyph_has_ink(&font, GlyphId::new(u32::from(ink_gid))));
+
+        // Simulate `B + OE + FVS2` where the font ligated `B + OE` into `lig_gid` at cluster 0
+        // and emitted an unconsumed visible FVS2 glyph (`ink_gid`) at cluster 2.
+        let probe_str = "\u{182A}\u{1825}\u{180C}";
+        let tokens = utn57_shaper().shape_detailed_raw(probe_str).unwrap();
+        let lig_gid = 999u16;
+        let glyphs = vec![(lig_gid, 0usize), (ink_gid, 2usize)];
+        let mut per_gid: HashMap<u16, GidInference> = HashMap::new();
+
+        align_probe_tokens_and_glyphs(
+            &font,
+            probe_str,
+            &tokens,
+            &glyphs,
+            &hud_inventory,
+            &mut per_gid,
+        );
+        assert!(
+            !per_gid.contains_key(&lig_gid),
+            "straddled (letter, visible-FVS) span must not emit a truncated B:init vote on ligature"
+        );
+
+        // Verify Baiti reachable-variant probes are present in the canonical probe corpus.
+        let probes = build_canonical_probe_words();
+        for expected in [
+            "\u{1830}\u{182D}\u{180E}\u{1820}", // sg-a (Baiti G.finavar2)
+            "\u{1833}\u{182D}\u{180E}\u{1820}", // dg-a (Baiti G.finavar2)
+            "\u{1820}\u{1829}\u{1828}\u{180B}\u{1820}", // a + NG + N(FVS1) + a
+            "\u{1820}\u{1829}\u{182C}\u{180B}", // a + NG + Q(FVS1)
+            "\u{1820}\u{1829}\u{182C}\u{180C}\u{1820}", // a + NG + Q(FVS2) + a
+            "\u{1820}\u{1829}\u{182D}\u{180C}\u{1820}", // a + NG + G(FVS2) + a
+            "\u{1820}\u{182D}\u{180C}\u{182A}\u{1820}", // a + G(FVS2) + B + a
+            "\u{1821}\u{182D}\u{180D}\u{182F}\u{1821}", // e + G(FVS3) + L + e
+        ] {
+            assert!(
+                probes.iter().any(|p| p == expected),
+                "missing expected Baiti probe: {expected:?}"
+            );
+        }
     }
 }
