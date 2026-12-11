@@ -2129,6 +2129,319 @@ fn noto_1x_synthetic_shaping_and_cli_lookup() {
     }
 }
 
+/// Validate the built-in owner-reviewed Microsoft Mongolian Baiti profile (`profiles/baiti.profile.json`)
+/// against schema, 4-slot, `mongol-norm 0.5.0`, zero-review, portable-anchor (no bare-GID),
+/// and canonical serialization invariants.
+///
+/// 校验内置人工核验版微软 Mongolian Baiti 配置（`profiles/baiti.profile.json`）的架构、四槽位、
+/// `mongol-norm 0.5.0` 契约、零待复核状态、纯可移植锚点（无裸 GID）以及标准 JSON 序列化一致性。
+#[test]
+fn builtin_baiti_profile_contract_and_invariants() {
+    use std::collections::HashSet;
+
+    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+
+    assert!(FontProfile::builtin_ids().contains(&"baiti"));
+    assert_eq!(
+        FontProfile::builtin_by_id("baiti"),
+        Some(FontProfile::builtin_baiti())
+    );
+
+    let profile = FontProfile::builtin_baiti();
+    assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
+    assert_eq!(profile.id, "baiti");
+    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
+    assert_eq!(profile.language, "mn");
+    assert!(!profile.description.contains("Draft family profile"));
+    assert_eq!(profile.pending_review_count(), 0);
+    assert_eq!(profile.rules.len(), 542);
+
+    let mut units_count = 0usize;
+    let mut control_count = 0usize;
+    let mut silent_count = 0usize;
+    let mut visible_fvs_count = 0usize;
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for (idx, rule) in profile.rules.iter().enumerate() {
+        assert!(
+            !rule.review,
+            "finalized baiti profile rule #{idx} must have review=false"
+        );
+        assert!(
+            rule.gid.is_none(),
+            "finalized baiti profile rule #{idx} must not rely on bare gid (breaks cross-version v5.53/v5.01 binding)"
+        );
+        assert!(
+            !rule.glyph_names.is_empty() || !rule.codepoints.is_empty() || !rule.probes.is_empty(),
+            "baiti rule #{idx} must have at least one portable anchor (glyph_names/codepoints/probes)"
+        );
+        for name in &rule.glyph_names {
+            assert!(
+                seen_names.insert(name.clone()),
+                "duplicate glyph_name '{name}' in baiti profile"
+            );
+        }
+
+        match &rule.kind {
+            RuleKind::Units => {
+                units_count += 1;
+                let forms = rule
+                    .forms
+                    .as_ref()
+                    .expect("RuleKind::Units must have 4-slot forms");
+                assert!(forms.is_all_non_empty());
+                for (slot_name, spec) in [
+                    ("isol", &forms.isol),
+                    ("init", &forms.init),
+                    ("medi", &forms.medi),
+                    ("fina", &forms.fina),
+                ] {
+                    let parsed = parse_letter_slot_units(spec, slot_name).unwrap_or_else(|err| {
+                        panic!("baiti rule #{idx} slot '{slot_name}' ('{spec}') failed: {err}")
+                    });
+                    assert!(!parsed.is_empty());
+                    assert!(
+                        !parsed.iter().any(|u| matches!(
+                            u.unit,
+                            WrittenUnit::Zwj
+                                | WrittenUnit::Zwnj
+                                | WrittenUnit::Mvs
+                                | WrittenUnit::Nirugu
+                        )),
+                        "baiti rule #{idx} letter slot must never contain control/joiner units"
+                    );
+                }
+            }
+            RuleKind::Control => {
+                control_count += 1;
+                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
+                    panic!(
+                        "baiti control rule #{idx} ('{}') failed validation: {err}",
+                        rule.control
+                    )
+                });
+                assert!(
+                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
+                    "finalized 0.5.0 baiti profile must not use legacy Control(Zwnj), found {ctrl:?} on rule #{idx}"
+                );
+            }
+            RuleKind::Silent => silent_count += 1,
+            RuleKind::VisibleFvs => visible_fvs_count += 1,
+            other => panic!("unexpected rule kind {other:?} in baiti profile"),
+        }
+    }
+
+    assert_eq!(units_count, 533);
+    assert_eq!(control_count, 3);
+    assert_eq!(silent_count, 2);
+    assert_eq!(visible_fvs_count, 4);
+
+    // Pin critical owner-reviewed rules & cross-version portable anchors.
+    let find_by_cp = |cp: &str| {
+        profile
+            .rules
+            .iter()
+            .find(|r| r.codepoints.iter().any(|c| c == cp))
+            .unwrap_or_else(|| panic!("missing baiti rule for codepoint {cp}"))
+    };
+    let find_by_gname = |gname: &str| {
+        profile
+            .rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == gname))
+            .unwrap_or_else(|| panic!("missing baiti rule for glyph_name {gname}"))
+    };
+    let find_by_probe = |text: &str| {
+        profile
+            .rules
+            .iter()
+            .find(|r| r.probes.iter().any(|p| p.text == text))
+            .unwrap_or_else(|| panic!("missing baiti rule for probe {text:?}"))
+    };
+
+    assert_eq!(
+        find_by_cp("U+1824").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:init O:fina",
+            "A:init O:medi",
+            "A:init O:medi",
+            "A:init O:fina",
+        ))
+    );
+    assert_eq!(
+        find_by_cp("U+1826").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:init O:medi I:medi",
+            "A:init O:medi I:medi",
+            "A:init O:medi I:medi",
+            "A:init O:medi I:medi",
+        ))
+    );
+    assert_eq!(
+        find_by_cp("U+1833").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "D:init", "D:init", "D:medi", "D:medi",
+        ))
+    );
+    assert_eq!(
+        find_by_probe("ᠠᠩᠬ\u{180D}ᠠ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi G:medi H:fina",
+            "A:medi G:medi H:fina",
+            "A:medi G:medi H:fina",
+            "A:medi G:medi H:fina",
+        ))
+    );
+    assert_eq!(
+        find_by_probe("ᠠᠩᠬ\u{180B}ᠠ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi G:medi N:medi N:medi",
+            "A:medi G:medi N:medi N:medi",
+            "A:medi G:medi N:medi N:medi",
+            "A:medi G:medi N:medi N:medi",
+        ))
+    );
+    assert_eq!(
+        find_by_probe("ᠠᠩᠭᠯ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi G:medi A:medi A:medi",
+            "A:medi G:medi A:medi A:medi",
+            "A:medi G:medi A:medi A:medi",
+            "A:medi G:medi A:medi A:medi",
+        ))
+    );
+    assert_eq!(
+        find_by_gname("uni1828.finavar3").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:fina", "A:fina", "A:fina", "A:fina",
+        ))
+    );
+    assert_eq!(
+        find_by_gname("uni1822.var1").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "I:isol", "G:init", "G:medi", "I:fina",
+        ))
+    );
+    assert_eq!(find_by_cp("U+25CC").kind, RuleKind::VisibleFvs);
+    assert_eq!(find_by_probe("ᠪ\u{200C}ᠠ").kind, RuleKind::Silent);
+    assert_eq!(find_by_probe("ᠪ\u{200D}").kind, RuleKind::Silent);
+    assert_eq!(find_by_probe("᠊").kind, RuleKind::Control);
+    assert_eq!(find_by_probe("᠊").control, "Nirugu");
+    assert_eq!(find_by_probe("ᠠᠨ\u{180E}ᠠ").kind, RuleKind::Control);
+    assert_eq!(find_by_probe("ᠠᠨ\u{180E}ᠠ").control, "Mvs");
+
+    // Exact canonical JSON serialization round-trip parity with the checked-in file.
+    let raw_on_disk = include_str!("../profiles/baiti.profile.json");
+    let reserialized = format!("{}\n", profile.to_json_pretty().unwrap());
+    assert_eq!(
+        reserialized, raw_on_disk,
+        "profiles/baiti.profile.json must match FontProfile::to_json_pretty() formatting"
+    );
+}
+
+/// Offline synthetic & probe-driven shaping verification for `baiti` using only the bundled
+/// OFL-1.1 reference font (`NotoSansMongolian-Regular.ttf`), plus CLI `-p baiti` lookup.
+///
+/// 仅使用仓库内置开源字体（`NotoSansMongolian-Regular.ttf`）对 `baiti` 执行合成字形映射塑形、
+/// 探针绑定以及 CLI `-p baiti` 离线集成校验。
+#[test]
+fn baiti_synthetic_shaping_and_cli_lookup() {
+    let bytes = noto_bytes();
+    let baiti = FontProfile::builtin_baiti();
+    let ref_shaper = utn57_shaper();
+
+    // 1. Direct probe-based compilation against OFL-1.1 Noto succeeds with >150 probe-bound glyphs.
+    let probe_shaper = FontShaper::from_bytes(bytes.clone(), 0, &baiti).unwrap();
+    assert_eq!(probe_shaper.profile_id(), "baiti");
+    assert!(
+        probe_shaper.bound_rule_count() > 150,
+        "expected >150 probe-bound rules on Noto, got {}",
+        probe_shaper.bound_rule_count()
+    );
+
+    // 2. Synthetic Baiti forms test: apply exact owner-reviewed forms from `baiti`
+    //    onto Noto v3 glyph names and verify end-to-end 4-slot + `mongol-norm 0.5.0` contracts.
+    let baiti_forms_by_probe = |text: &str| {
+        baiti
+            .rules
+            .iter()
+            .find(|r| r.probes.iter().any(|p| p.text == text))
+            .and_then(|r| r.forms.clone())
+            .unwrap_or_else(|| panic!("missing baiti forms for probe {text:?}"))
+    };
+    let mut synth = FontProfile::builtin_utn57();
+    synth.id = "baiti-synthetic".to_owned();
+    for rule in &mut synth.rules {
+        if rule.glyph_names.iter().any(|n| n == "uni1822.I.fina") {
+            rule.forms = Some(baiti_forms_by_probe("ᠰᠠᠢ"));
+        } else if rule
+            .glyph_names
+            .iter()
+            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+        {
+            rule.forms = Some(baiti_forms_by_probe("ᠰᠠᠣᠠᠯ"));
+        }
+    }
+
+    let synth_shaper = FontShaper::from_bytes(bytes, 0, &synth).unwrap();
+    for (word, expected_units_str) in [
+        ("ᠰᠠᠢ", "S+A+I"),
+        ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
+        ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
+    ] {
+        let pos = synth_shaper.shape_positioned(word).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "synthetic baiti word '{word}' had defects: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            !pos.value
+                .iter()
+                .any(|u| matches!(u.unit, WrittenUnit::Zwj | WrittenUnit::Zwnj)),
+            "positioned units for '{word}' must never contain explicit Zwj/Zwnj"
+        );
+        assert!(ref_shaper.canonical_positioned_units(&pos.value).is_ok());
+
+        let units_str = synth_shaper.shape_units_str(word).unwrap();
+        assert!(units_str.diagnostics.is_clean());
+        assert_eq!(units_str.value, expected_units_str);
+
+        let norm = synth_shaper.normalize_text(word).unwrap();
+        assert!(norm.diagnostics.is_clean());
+        assert_eq!(
+            ref_shaper.shape(&norm.value).unwrap(),
+            synth_shaper.shape_units(word).unwrap().value
+        );
+    }
+
+    // 3. CLI `--profile baiti` and `--profile builtin:baiti` resolve cleanly.
+    for spec in ["baiti", "builtin:baiti"] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_with_io(
+            &[
+                "shape".to_owned(),
+                "-f".to_owned(),
+                NOTO_TTF_PATH.to_owned(),
+                "-p".to_owned(),
+                spec.to_owned(),
+                "--format".to_owned(),
+                "json".to_owned(),
+                "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+            ],
+            &mut Cursor::new(""),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        let out_json = String::from_utf8(stdout).unwrap();
+        assert!(out_json.contains("\"profile_id\": \"baiti\""));
+    }
+}
+
 // ============================================================================
 // Synthetic In-Memory TrueType Builder & Menk PUA (`EncodingClass::Pua`) Tests
 // 内存合成 TrueType 测试字体构建器与蒙科立私用区（`EncodingClass::Pua`）全链路测试
