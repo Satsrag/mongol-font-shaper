@@ -67,14 +67,21 @@ impl FontProfile {
     /// List all built-in family profile identifiers bundled with this crate.
     /// 列出本库内置的全部家族配置标识符。
     pub const fn builtin_ids() -> &'static [&'static str] {
-        &["utn57", "menk-gb2010", "delehi-gb2010", "oyun-gb2010"]
+        &[
+            "utn57",
+            "noto-1x",
+            "menk-gb2010",
+            "delehi-gb2010",
+            "oyun-gb2010",
+        ]
     }
 
-    /// Look up a built-in family profile by its identifier (`"utn57"`, `"menk-gb2010"`, `"delehi-gb2010"`, `"oyun-gb2010"`).
-    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"menk-gb2010"`、`"delehi-gb2010"`、`"oyun-gb2010"`）。
+    /// Look up a built-in family profile by its identifier (`"utn57"`, `"noto-1x"`, `"menk-gb2010"`, `"delehi-gb2010"`, `"oyun-gb2010"`).
+    /// 按标识符查找内置家族配置（支持 `"utn57"`、`"noto-1x"`、`"menk-gb2010"`、`"delehi-gb2010"`、`"oyun-gb2010"`）。
     pub fn builtin_by_id(id: &str) -> Option<Self> {
         match id {
             "utn57" => Some(Self::builtin_utn57()),
+            "noto-1x" => Some(Self::builtin_noto_1x()),
             "menk-gb2010" => Some(Self::builtin_menk_gb2010()),
             "delehi-gb2010" => Some(Self::builtin_delehi_gb2010()),
             "oyun-gb2010" => Some(Self::builtin_oyun_gb2010()),
@@ -90,6 +97,16 @@ impl FontProfile {
     pub fn builtin_utn57() -> Self {
         Self::from_json_str(include_str!("../profiles/utn57.profile.json"))
             .expect("built-in profiles/utn57.profile.json must be valid JSON")
+    }
+
+    /// Load the built-in Noto Sans Mongolian 1.x legacy pre-UTN #57 profile (`profiles/noto-1x.profile.json`),
+    /// owner-reviewed against `Noto Sans Mongolian` Version 1.04 uh.
+    ///
+    /// 加载内置的 Noto Sans Mongolian 1.x 旧版（UTN #57 之前）字形映射配置（`profiles/noto-1x.profile.json`），
+    /// 基于 `Noto Sans Mongolian` Version 1.04 uh 人工逐条核验。
+    pub fn builtin_noto_1x() -> Self {
+        Self::from_json_str(include_str!("../profiles/noto-1x.profile.json"))
+            .expect("built-in profiles/noto-1x.profile.json must be valid JSON")
     }
 
     /// Load the built-in Menksoft GB/T 25914-2010 family profile (`profiles/menk-gb2010.profile.json`),

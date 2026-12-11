@@ -1824,6 +1824,311 @@ fn oyun_gb2010_synthetic_shaping_and_cli_lookup() {
     }
 }
 
+/// Validate the built-in owner-reviewed Noto Sans Mongolian 1.x profile (`profiles/noto-1x.profile.json`)
+/// against schema, 4-slot, `mongol-norm 0.5.0`, zero-review, and canonical serialization invariants.
+///
+/// 校验内置人工核验版旧版 Noto Sans Mongolian 1.x 配置（`profiles/noto-1x.profile.json`）的架构、四槽位、
+/// `mongol-norm 0.5.0` 契约、零待复核状态以及标准 JSON 序列化一致性。
+#[test]
+fn builtin_noto_1x_profile_contract_and_invariants() {
+    use std::collections::HashSet;
+
+    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+
+    assert!(FontProfile::builtin_ids().contains(&"noto-1x"));
+    assert_eq!(
+        FontProfile::builtin_by_id("noto-1x"),
+        Some(FontProfile::builtin_noto_1x())
+    );
+
+    let profile = FontProfile::builtin_noto_1x();
+    assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
+    assert_eq!(profile.id, "noto-1x");
+    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
+    assert_eq!(profile.language, "mn");
+    assert!(!profile.description.contains("Draft family profile"));
+    assert_eq!(profile.pending_review_count(), 0);
+    assert_eq!(profile.rules.len(), 521);
+
+    let mut units_count = 0usize;
+    let mut control_count = 0usize;
+    let mut silent_count = 0usize;
+    let mut visible_fvs_count = 0usize;
+    let mut passthrough_count = 0usize;
+    let mut seen_names: HashSet<String> = HashSet::new();
+
+    for rule in &profile.rules {
+        assert!(!rule.review, "finalized profile must have review=false");
+        for name in &rule.glyph_names {
+            assert!(
+                seen_names.insert(name.clone()),
+                "duplicate glyph_name '{name}' in noto-1x profile"
+            );
+        }
+
+        match &rule.kind {
+            RuleKind::Units => {
+                units_count += 1;
+                let forms = rule
+                    .forms
+                    .as_ref()
+                    .expect("RuleKind::Units must have 4-slot forms");
+                assert!(forms.is_all_non_empty());
+                for (slot_name, spec) in [
+                    ("isol", &forms.isol),
+                    ("init", &forms.init),
+                    ("medi", &forms.medi),
+                    ("fina", &forms.fina),
+                ] {
+                    let parsed = parse_letter_slot_units(spec, slot_name).unwrap_or_else(|err| {
+                        panic!(
+                            "rule {:?} slot '{slot_name}' ('{spec}') failed validation: {err}",
+                            rule.glyph_names
+                        )
+                    });
+                    assert!(!parsed.is_empty());
+                    assert!(
+                        !parsed.iter().any(|u| matches!(
+                            u.unit,
+                            WrittenUnit::Zwj
+                                | WrittenUnit::Zwnj
+                                | WrittenUnit::Mvs
+                                | WrittenUnit::Nirugu
+                        )),
+                        "letter slot must never contain control/joiner units: {:?}",
+                        rule.glyph_names
+                    );
+                }
+            }
+            RuleKind::Control => {
+                control_count += 1;
+                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
+                    panic!(
+                        "control rule {:?} ('{}') failed validation: {err}",
+                        rule.glyph_names, rule.control
+                    )
+                });
+                assert!(
+                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
+                    "finalized 0.5.0 profile must not use legacy Control(Zwnj), found {ctrl:?} on {:?}",
+                    rule.glyph_names
+                );
+            }
+            RuleKind::Silent => silent_count += 1,
+            RuleKind::VisibleFvs => visible_fvs_count += 1,
+            RuleKind::Passthrough => passthrough_count += 1,
+            other => panic!("unexpected rule kind {other:?} in noto-1x profile"),
+        }
+    }
+
+    assert_eq!(units_count, 506);
+    assert_eq!(control_count, 3);
+    assert_eq!(silent_count, 4);
+    assert_eq!(visible_fvs_count, 4);
+    assert_eq!(passthrough_count, 4);
+
+    // Pin critical owner-calibrated & 0.5.0-contract rules across simplex, CV ligature,
+    // Nirugu, MVS/NNBSP, ZWJ/ZWNJ, VisibleFvs, and Birga passthrough rules.
+    let find_rule = |gname: &str| {
+        profile
+            .rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == gname))
+            .unwrap_or_else(|| panic!("expected rule for '{gname}'"))
+    };
+
+    assert_eq!(
+        find_rule("u1820.finV1").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u1823.med").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "O:init", "O:init", "O:medi", "O:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u182A_1820").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "B:init A:medi Aa:fina",
+            "B:init A:medi Aa:fina",
+            "B:medi A:medi Aa:fina",
+            "B:medi A:medi Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u182D_1821").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "G:init A:medi Aa:fina",
+            "G:init A:medi Aa:fina",
+            "G:medi A:medi Aa:fina",
+            "G:medi A:medi Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u1833.fin").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "O:init A:fina",
+            "O:init A:fina",
+            "O:medi A:fina",
+            "O:medi A:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u1829.fin").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi I:medi Aa:fina",
+            "A:medi I:medi Aa:fina",
+            "A:medi I:medi Aa:fina",
+            "A:medi I:medi Aa:fina",
+        ))
+    );
+    assert_eq!(
+        find_rule("u182C.med").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi A:medi",
+            "A:medi A:medi",
+            "A:medi A:medi",
+            "A:medi A:medi",
+        ))
+    );
+    assert_eq!(
+        find_rule("u1842").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "O:init O:fina",
+            "O:init O:medi",
+            "O:medi O:medi",
+            "O:medi O:fina",
+        ))
+    );
+    assert_eq!(find_rule("u180A").kind, RuleKind::Control);
+    assert_eq!(find_rule("u180A").control, "Nirugu");
+    assert_eq!(find_rule("MVS").kind, RuleKind::Control);
+    assert_eq!(find_rule("MVS").control, "Mvs");
+    assert_eq!(find_rule("NNBSP").kind, RuleKind::Control);
+    assert_eq!(find_rule("NNBSP").control, "Mvs");
+    assert_eq!(find_rule("ZWJ").kind, RuleKind::Silent);
+    assert_eq!(find_rule("ZWNJ").kind, RuleKind::Silent);
+    assert_eq!(find_rule("FVS1").kind, RuleKind::VisibleFvs);
+    assert_eq!(find_rule("u1800.V1").kind, RuleKind::Passthrough);
+
+    // Exact canonical JSON serialization round-trip parity with the checked-in file.
+    let raw_on_disk = include_str!("../profiles/noto-1x.profile.json");
+    let reserialized = format!("{}\n", profile.to_json_pretty().unwrap());
+    assert_eq!(
+        reserialized, raw_on_disk,
+        "profiles/noto-1x.profile.json must match FontProfile::to_json_pretty() formatting"
+    );
+}
+
+/// Offline synthetic & probe-driven shaping verification for `noto-1x` using only the bundled
+/// OFL-1.1 reference font (`NotoSansMongolian-Regular.ttf`), plus CLI `-p noto-1x` lookup.
+///
+/// 仅使用仓库内置开源字体（`NotoSansMongolian-Regular.ttf`）对 `noto-1x` 执行合成字形映射塑形、
+/// 探针绑定以及 CLI `-p noto-1x` 离线集成校验。
+#[test]
+fn noto_1x_synthetic_shaping_and_cli_lookup() {
+    let bytes = noto_bytes();
+    let noto_1x = FontProfile::builtin_noto_1x();
+    let ref_shaper = utn57_shaper();
+
+    // 1. Direct probe-based compilation against OFL-1.1 Noto succeeds with >150 probe-bound glyphs.
+    let probe_shaper = FontShaper::from_bytes(bytes.clone(), 0, &noto_1x).unwrap();
+    assert_eq!(probe_shaper.profile_id(), "noto-1x");
+    assert!(
+        probe_shaper.bound_rule_count() > 150,
+        "expected >150 probe-bound rules on Noto, got {}",
+        probe_shaper.bound_rule_count()
+    );
+
+    // 2. Synthetic Noto-1x glyph-name binding test: apply exact forms from `noto-1x`
+    //    (`u1833.fin`, `u1820.finV1`, `u1823.med`) onto Noto v3 glyph names and verify
+    //    end-to-end 4-slot + `mongol-norm 0.5.0` shaping contracts.
+    let noto_1x_forms = |gname: &str| {
+        noto_1x
+            .rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == gname))
+            .and_then(|r| r.forms.clone())
+            .unwrap_or_else(|| panic!("missing forms for {gname}"))
+    };
+    let mut synth = FontProfile::builtin_utn57();
+    synth.id = "noto-1x-synthetic".to_owned();
+    for rule in &mut synth.rules {
+        if rule.glyph_names.iter().any(|n| n == "uni1833.Dd.fina") {
+            rule.forms = Some(noto_1x_forms("u1833.fin"));
+        } else if rule.glyph_names.iter().any(|n| n == "uni1820.Aa.isol") {
+            rule.forms = Some(noto_1x_forms("u1820.finV1"));
+        } else if rule
+            .glyph_names
+            .iter()
+            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+        {
+            rule.forms = Some(noto_1x_forms("u1823.med"));
+        }
+    }
+
+    let synth_shaper = FontShaper::from_bytes(bytes, 0, &synth).unwrap();
+    for (word, expected_units_str) in [
+        ("ᠰᠠᠳ", "S+A+O+A"),
+        ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
+        ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Zwnj+Aa"),
+        ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
+    ] {
+        let pos = synth_shaper.shape_positioned(word).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "synthetic noto-1x word '{word}' had defects: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            !pos.value
+                .iter()
+                .any(|u| matches!(u.unit, WrittenUnit::Zwj | WrittenUnit::Zwnj)),
+            "positioned units for '{word}' must never contain explicit Zwj/Zwnj"
+        );
+        assert!(ref_shaper.canonical_positioned_units(&pos.value).is_ok());
+
+        let units_str = synth_shaper.shape_units_str(word).unwrap();
+        assert!(units_str.diagnostics.is_clean());
+        assert_eq!(units_str.value, expected_units_str);
+
+        let norm = synth_shaper.normalize_text(word).unwrap();
+        assert!(norm.diagnostics.is_clean());
+        assert_eq!(
+            ref_shaper.shape(&norm.value).unwrap(),
+            synth_shaper.shape_units(word).unwrap().value
+        );
+    }
+
+    // 3. CLI `--profile noto-1x` and `--profile builtin:noto-1x` resolve cleanly.
+    for spec in ["noto-1x", "builtin:noto-1x"] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_with_io(
+            &[
+                "shape".to_owned(),
+                "-f".to_owned(),
+                NOTO_TTF_PATH.to_owned(),
+                "-p".to_owned(),
+                spec.to_owned(),
+                "--format".to_owned(),
+                "json".to_owned(),
+                "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+            ],
+            &mut Cursor::new(""),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        let out_json = String::from_utf8(stdout).unwrap();
+        assert!(out_json.contains("\"profile_id\": \"noto-1x\""));
+    }
+}
+
 // ============================================================================
 // Synthetic In-Memory TrueType Builder & Menk PUA (`EncodingClass::Pua`) Tests
 // 内存合成 TrueType 测试字体构建器与蒙科立私用区（`EncodingClass::Pua`）全链路测试
