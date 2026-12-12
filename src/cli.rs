@@ -400,6 +400,13 @@ fn write_inference(stdout: &mut dyn Write, report: &InputInference) -> io::Resul
         report.conflicting_evidence,
         report.supported_labels
     )?;
+    if !report.supported_labels.is_empty() {
+        writeln!(
+            stdout,
+            "Possible input conventions / 候选方案数 {}  (source unconfirmed / 不能确认实际来源)",
+            report.supported_labels.len()
+        )?;
+    }
     for rank in &report.rankings {
         writeln!(
             stdout,
@@ -416,12 +423,40 @@ fn write_inference(stdout: &mut dyn Write, report: &InputInference) -> io::Resul
             word.supports,
             word.coverage_gap
         )?;
+        if report.lexicon_size != 0 {
+            let keys: std::collections::BTreeSet<_> = word
+                .outcomes
+                .iter()
+                .filter(|o| o.attested)
+                .map(|o| o.key.as_str())
+                .collect();
+            writeln!(
+                stdout,
+                "  Dictionary matches / 命中字形键 {}  {:?}",
+                keys.len(),
+                keys
+            )?;
+        }
         for outcome in &word.outcomes {
             writeln!(
                 stdout,
                 "  {}  {}  attested={}  {:?}",
                 outcome.key, outcome.normalized_text, outcome.attested, outcome.labels
             )?;
+            if !outcome.context_labels.is_empty() {
+                writeln!(
+                    stdout,
+                    "    If one convention / 若整段同一方案，其他词支持 {}  {:?}",
+                    outcome.key, outcome.context_labels
+                )?;
+            }
+            for (label, diag) in &outcome.joining_warnings {
+                writeln!(
+                    stdout,
+                    "    {}  joining warning / 同形连写告警 {:?}",
+                    label, diag.issues
+                )?;
+            }
         }
         for (label, diag) in &word.rejected {
             writeln!(

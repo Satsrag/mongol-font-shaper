@@ -54,6 +54,71 @@ fn intersect_independent_words_without_rewriting_the_ambiguous_one() {
     assert_eq!(report.words[2].supports, ["ref", "single"]);
     assert_eq!(report.supported_labels, ["single"]);
     assert_eq!(report.rankings[0].support, 2);
+    let first = &report.words[0];
+    assert!(first.supports.is_empty());
+    assert_eq!(first.outcomes[0].key, "SAIIAAAA");
+    assert!(first.outcomes[0].context_labels.is_empty());
+    assert_eq!(first.outcomes[1].key, "SAYIAAAA");
+    assert_eq!(first.outcomes[1].context_labels, ["single"]);
+}
+
+#[test]
+fn only_a_matching_clean_reading_can_keep_a_joining_warning_in_contention() {
+    // Same glyph, same canonical key and text. A position slot alone differs.
+    let mut profile = FontProfile::builtin_utn57();
+    let rule = profile
+        .rules
+        .iter_mut()
+        .find(|r| r.glyph_names.iter().any(|n| n == "GAa.fina"))
+        .unwrap();
+    rule.forms = Some(PositionalForms::uniform("G:init Aa:fina"));
+    let mut candidates = FontPool::new();
+    candidates.push(
+        "position",
+        FontShaper::from_path(NOTO, 0, &profile).unwrap(),
+    );
+    let word = "ᠡᠬᠡ";
+    let lexicon = ShapeLexicon::new();
+    let alone = candidates.infer_input(word, &lexicon).unwrap();
+    assert!(alone.words[0].outcomes.is_empty());
+    assert_eq!(alone.words[0].rejected["position"].chain_break_count, 1);
+
+    candidates.push(
+        "ref",
+        FontShaper::from_path(NOTO, 0, &FontProfile::builtin_utn57()).unwrap(),
+    );
+    let report = candidates.infer_input(word, &lexicon).unwrap();
+    assert_eq!(report.status, InferenceStatus::NoEvidence);
+    assert_eq!(report.informative_words, 0);
+    assert!(report.words[0].supports.is_empty());
+    let group = &report.words[0].outcomes[0];
+    assert_eq!(group.labels, ["position", "ref"]);
+    assert_eq!(group.joining_warnings["position"].chain_break_count, 1);
+}
+
+#[test]
+fn changing_context_changes_only_the_supported_reading_of_the_first_word() {
+    let a = pool(&["alt", "ref"]);
+    let b = pool(&["ref", "alt"]);
+    for (word, candidate, key) in [(II, "alt", "SAIIAAAA"), (I, "ref", "SAYIAAAA")] {
+        let text = format!("{YI} {word}");
+        let report = a.infer_input(&text, &paired_shapes()).unwrap();
+        assert_eq!(report, b.infer_input(&text, &paired_shapes()).unwrap());
+        assert_eq!(report.supported_labels, [candidate]);
+        assert_eq!(report.informative_words, 1);
+        let first = &report.words[0];
+        assert_eq!(first.input, YI);
+        assert!(first.supports.is_empty());
+        assert_eq!(first.outcomes.len(), 2);
+        for outcome in &first.outcomes {
+            assert!(outcome.attested);
+            if outcome.key == key {
+                assert_eq!(outcome.context_labels, [candidate]);
+            } else {
+                assert!(outcome.context_labels.is_empty());
+            }
+        }
+    }
 }
 
 #[test]

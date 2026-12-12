@@ -51,14 +51,21 @@ pub enum InferenceStatus {
     Informative,
 }
 
-/// Clean candidates grouped by both canonical units and UTN #57 text.
-/// 按书写单元和规范化文本分组的零错码候选。
+/// A reading produced by at least one clean candidate.
+/// 按字形键和规范化文本分组，每组至少有一个零错码候选。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ShapeOutcome {
     pub key: String,
     pub normalized_text: String,
     pub attested: bool,
+    /// All compatible labels, including those with a position warning below.
     pub labels: Vec<String>,
+    /// Same key and text as a clean candidate, with only a joining-position discrepancy.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub joining_warnings: BTreeMap<String, Diagnostics>,
+    /// For an undecided word, labels still supported by the other words in this input.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub context_labels: Vec<String>,
 }
 
 /// A distinct raw word and all its zero-based UTF-8 byte offsets in the original text.
@@ -147,7 +154,7 @@ impl WordEvidence {
         let (units, normalized_text) = result.value;
         let diag = result.diagnostics;
         let no_letters = units.iter().all(|unit| unit.is_structural());
-        if !diag.is_clean() || no_letters {
+        if diag.total_defects() != diag.chain_break_count || no_letters {
             // An unbound glyph can itself break a chain. Never infer the author's
             // convention from a missing profile rule or failed canonicalization.
             self.coverage_gap |= diag.unmapped_glyph_count > 0
@@ -157,28 +164,48 @@ impl WordEvidence {
             return Ok(());
         }
         let key = shape_key(&units);
-        if let Some(group) = self
+        let group = if let Some(group) = self
             .outcomes
             .iter_mut()
             .find(|o| o.key == key && o.normalized_text == normalized_text)
         {
-            group.labels.push(entry.label.clone());
+            group
         } else {
             self.outcomes.push(ShapeOutcome {
                 attested: lexicon.contains(&key),
                 key,
                 normalized_text,
-                labels: vec![entry.label.clone()],
+                labels: Vec::new(),
+                joining_warnings: BTreeMap::new(),
+                context_labels: Vec::new(),
             });
+            self.outcomes.last_mut().unwrap()
+        };
+        group.labels.push(entry.label.clone());
+        if diag.chain_break_count > 0 {
+            group.joining_warnings.insert(entry.label.clone(), diag);
         }
         Ok(())
+    }
+
+    // A profile's position slots can disagree even when both outputs match.
+    // Keep the warning, but never allow a group of only broken chains to vote.
+    fn retain_clean_readings(&mut self) {
+        self.outcomes.retain_mut(|group| {
+            if group.joining_warnings.len() == group.labels.len() {
+                self.rejected.append(&mut group.joining_warnings);
+                return false;
+            }
+            true
+        });
     }
 }
 
 impl FontPool {
     /// Compare *Unicode* profiles on each distinct original word. Use unique pool labels.
     /// With an empty lexicon, only a difference in successful decoding can discriminate.
-    /// A word supports all attested clean readings, or all clean readings if none is attested.
+    /// A word supports all attested readings, or all readings if none is attested.
+    /// An isolated position warning cannot distinguish otherwise identical readings.
     /// Unanimous words, coverage gaps and words without clean readings abstain.
     ///
     /// 对每个不同原词比较 Unicode 方案。词表为空时只依靠塑形诊断。
@@ -211,6 +238,7 @@ impl FontPool {
             for entry in &entries {
                 word.evaluate(entry, lexicon)?;
             }
+            word.retain_clean_readings();
             if word.coverage_gap {
                 continue;
             }
@@ -241,6 +269,19 @@ impl FontPool {
             .collect();
         let conflicting_evidence = informative_words > 0 && supported_labels.is_empty();
         let status = if !supported_labels.is_empty() {
+            // Only annotate abstaining words after scoring. Context never feeds back into votes.
+            for word in &mut words {
+                if word.supports.is_empty() && word.outcomes.len() > 1 && !word.coverage_gap {
+                    for outcome in &mut word.outcomes {
+                        outcome.context_labels = outcome
+                            .labels
+                            .iter()
+                            .filter(|label| supported_labels.contains(label))
+                            .cloned()
+                            .collect();
+                    }
+                }
+            }
             InferenceStatus::Informative
         } else if conflicting_evidence || words.iter().any(|w| w.outcomes.len() > 1) {
             InferenceStatus::Ambiguous
