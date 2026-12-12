@@ -411,23 +411,30 @@ impl FontShaper {
     /// 输出契约完全对齐：统一同形异码并消除冗余控制符）。
     pub fn shape_units(&self, text: &str) -> Result<ShapedOutput<Vec<WrittenUnit>>, Error> {
         let mut plan = self.analyze_text(text, true)?;
+        Ok(ShapedOutput {
+            value: Self::collect_units(&mut plan),
+            diagnostics: plan.diagnostics,
+        })
+    }
+
+    fn collect_units(plan: &mut TextAnalysis) -> Vec<WrittenUnit> {
         let shaper = utn57_shaper();
         let mut out_units = Vec::new();
-        for seg in plan.segments {
+        for seg in &plan.segments {
             if let Segment::MongolianRun {
                 start_cluster,
                 units,
                 ..
             } = seg
             {
-                match shaper.canonical_positioned_units(&units) {
+                match shaper.canonical_positioned_units(units) {
                     Ok(canonical) => {
                         out_units.extend(canonical);
                     }
                     Err(err) => {
                         plan.diagnostics.push(
                             DiagnosticIssue::NormalizationFallback {
-                                cluster: start_cluster,
+                                cluster: *start_cluster,
                                 detail: err.to_string(),
                             },
                             true,
@@ -438,10 +445,7 @@ impl FontShaper {
                 }
             }
         }
-        Ok(ShapedOutput {
-            value: out_units,
-            diagnostics: plan.diagnostics,
-        })
+        out_units
     }
 
     /// Convenience helper formatting [`FontShaper::shape_units`] with `+` (`"S+I+N+Mvs+Aa"`),
@@ -498,23 +502,44 @@ impl FontShaper {
     /// 输出格式 3：将完整文本（单词、词典词头、双语例句）转换为标准 UTN #57 蒙古文 Unicode 文本，
     /// 自动原样保留空格、标点、数字以及汉/西里尔/拉丁等非蒙文片段。
     pub fn normalize_text(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
-        self.normalize_text_internal(text, true)
+        Ok(Self::normalize_plan(
+            self.analyze_text(text, true)?,
+            text.len(),
+            true,
+        ))
     }
 
     /// Fast defect-only evaluation used during corpus-wide batch font detection (`keep_detail = false`).
     /// 语料级批量字体探测专用的快速评估接口（不分配详细异常字符串，仅统计各项错码计数与归一化文本）。
     pub(crate) fn evaluate_fast(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
-        self.normalize_text_internal(text, false)
+        Ok(Self::normalize_plan(
+            self.analyze_text(text, false)?,
+            text.len(),
+            false,
+        ))
     }
 
-    fn normalize_text_internal(
+    // Inference needs both representations from the same shaping pass on the original word.
+    pub(crate) fn evaluate_word(
         &self,
         text: &str,
+    ) -> Result<ShapedOutput<(Vec<WrittenUnit>, String)>, Error> {
+        let mut plan = self.analyze_text(text, true)?;
+        let units = Self::collect_units(&mut plan);
+        let out = Self::normalize_plan(plan, text.len(), true);
+        Ok(ShapedOutput {
+            value: (units, out.value),
+            diagnostics: out.diagnostics,
+        })
+    }
+
+    fn normalize_plan(
+        mut plan: TextAnalysis,
+        capacity: usize,
         keep_detail: bool,
-    ) -> Result<ShapedOutput<String>, Error> {
-        let mut plan = self.analyze_text(text, keep_detail)?;
+    ) -> ShapedOutput<String> {
         let shaper = utn57_shaper();
-        let mut out = String::with_capacity(text.len());
+        let mut out = String::with_capacity(capacity);
         for seg in plan.segments {
             match seg {
                 Segment::Passthrough(s) => out.push_str(&s),
@@ -541,10 +566,10 @@ impl FontShaper {
                 },
             }
         }
-        Ok(ShapedOutput {
+        ShapedOutput {
             value: out,
             diagnostics: plan.diagnostics,
-        })
+        }
     }
 
     fn run_harfrust(fb: &FontBackedShaper, chars: &[char]) -> Result<Vec<(u16, u32)>, Error> {

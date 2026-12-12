@@ -37,7 +37,8 @@
 4. **多字体池错码筛查与整本词典语料投票 (`FontPool`)**  
    内置四维错码探针：缺字豆腐块（`NotDef`）、未消化的显式变体选择符虚线框（`VisibleFvs`）、词首/词中/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射笔墨字形（`UnmappedGlyph`）：
    - 单条文本判别（`FontPool::detect_text`）：自动区分 **`Exact`（零分歧共识或唯一无错码胜出）** 与 **`Ambiguous`（多字体均合法但字形分歧提醒）**；
-   - 语料级批量投票（`FontPool::detect_corpus` / `--corpus`）：汇总整本词典或整篇文档的错码罚分，一锤定音锁定真实录入字体（例如区分微软 Baiti、蒙科立 GB2010 与蒙科立/奥云 GB2023）。
+   - `FontPool::detect_corpus` / `--corpus` 汇总整批语料的错码罚分。并列时 `winner_label` 沿用注册顺序。
+   - `FontPool::infer_input` / `--infer` 从单词或段落推断可能的 Unicode 输入方案，保留合法歧义和并列候选。
 5. **全字形审计预生成与本地交互式竖排标定台 (`init-map`)**  
    基于 `Shaper::shape_detailed_raw` 标准探针词库与全字体 `0..num_glyphs` 四分类对账（`audit_font_gids`），按 GID 严格升序一键生成家族 `*.profile.json` 与离线竖排 SVG 标定网页（2×2 四槽位编辑器、`localStorage` 实时自动保存、`⌘S` / `Ctrl+S` 拦截保存），并内置零外部依赖的 `127.0.0.1` 本地直写服务器（`--serve` / `--port`）。
 
@@ -192,7 +193,7 @@ mongol-font-shaper detect \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
   "ᠭᠡᠷ ᠲᠦ᠍"
 
-# 整本词典/多行语料投票模式（--corpus），锁定整批语料所属的唯一正确字体
+# 整本词典或多行语料按错码统计排序
 mongol-font-shaper detect \
   --corpus \
   --pool "utn57=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
@@ -201,6 +202,28 @@ mongol-font-shaper detect \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
   -i "/path/to/corpus.txt"
 ```
+
+#### 判别单词或段落的输入方案
+
+请直接使用原始 Unicode 文本。给每个本地 Unicode 字体指定不同的标签。以下命令使用仓库里只有两个字形键的测试词表。
+
+```bash
+cargo run -- detect --infer --json \
+  --pool "menk=fonts/menk-gb2010-qagan.ttf:menk-gb2010" \
+  --pool "noto1=fonts/noto-v1.04.ttf:noto-1x" \
+  --pool "noto3=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
+  --lexicon tests/fixtures/paired-shapes.txt "ᠰᠠᠶᠢᠬᠠᠨ ᠰᠠᠢᠢᠬᠠᠨ"
+```
+
+`--lexicon` 每行一个字形键，按大小写直接拼接标准 `WrittenUnit::as_str()` 名称。测试词表仅含 `SAIIAAAA` 和 `SAYIAAAA`。第一个词的两种读法均保留，第二个词支持 Menk 和 Noto 1.x 并列。实际使用时可用 `--menk-words /path/to/word.txt` 替换 `--lexicon …`，由内置塑形器在本机读取每行一个词的蒙科立 PUA 词典，跳过混排、空行和错码。词表只看是否收录，重复行不代表使用频率。省略两个词表选项时只用塑形诊断。
+
+Rust 调用为 `pool.infer_input(text, &lexicon)?`。可以用 `menk_pua_lexicon(&std::fs::read_to_string(path)?)?` 构建词表、自备字形键集合，或传入空的 `ShapeLexicon::new()`。字体池和词表都可以复用。
+
+- 每个不同的原词在各 Unicode 候选下只塑形一次。标点和其他文字划分边界，保留变体选择符、MVS、NNBSP、Nirugu 和连断控制符。`byte_offsets` 记录所有出现位置的 UTF-8 字节偏移。`outcomes` 按字形键和规范化文本分组，保留未收录的合法读法及每组的全部候选。
+- 每组至少有一个零错码结果。仅有连写位置告警的候选，若字形键和规范化文本都与零错码结果相同，仍保留在该组并标注 `joining_warnings`。缺字或可见变体符仍会排除对应候选。
+- 每词支持词表命中的所有组，全部未命中时支持所有保留组。若存在映射或规范化缺口（`coverage_gap`）、全部失败或全体同等，则该词不计票。往返转换成功、同形字体数量和注册顺序都不加分。
+- `rankings` 按支持词数排序。`informative` 时 `supported_labels` 列出得到所有有效线索支持的方案，可能并列。`ambiguous` 表示多个结果无法取舍，或各词证据冲突（`conflicting_evidence`），可能涉及方案混用、词表缺项或字体配置问题。`no_evidence` 表示结果一致、无法解读或没有蒙文。后两种状态均不推荐方案。结果取决于候选和词表，无法据此确认作者实际使用的字体。
+- 一个字形键命中词典时，仍可能有多套方案并列。即使只剩一个候选，也无法确认录入来源。对单独无法取舍的词，`context_labels` 标出**假设整段使用同一方案**时其他词支持的候选，不改写原文，也不重复计票。
 
 ### 4. 字体结构体检、全字形审计与可视化标定台 (`inspect` & `init-map`)
 

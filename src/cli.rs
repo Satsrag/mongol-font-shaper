@@ -11,7 +11,7 @@ use crate::init_map::{
     audit_font_gids, generate_draft_profile, generate_draft_profile_with_encoding, inspect_font,
     render_calibration_html, CalibrationServer,
 };
-use crate::pool::FontPool;
+use crate::pool::{menk_pua_lexicon, FontPool, InputInference, ShapeLexicon};
 use crate::profile::{CompiledGlyph, EncodingClass, FontProfile};
 use crate::shaper::FontShaper;
 
@@ -71,7 +71,11 @@ OPTIONS / 选项:
       --pool <SPEC>            Register a candidate: LABEL=FONT_PATH[:PROFILE] or fontless 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
                                注册候选：标签=字体路径[:配置]，或免字体内置 'menk-pua' / 'zcode' / 'z52'（可带 '标签=' 前缀）
       --corpus                 Evaluate line-by-line across an entire file/dictionary (corpus voting mode)
-                               启用整本词典/多行语料批量投票模式（逐行累计错码率锁定唯一胜出字体）
+                               逐行累计错码并排序，可能并列
+      --infer                  Infer Unicode input conventions from a word or paragraph, retaining ties
+                               按不同原词判别 Unicode 输入方案，保留并列候选
+      --lexicon <FILE>         With --infer, one canonical shape key per line / 每行一个标准字形键
+      --menk-words <FILE>      With --infer, one Menk PUA word per line instead / 每行一个蒙科立 PUA 词
       --include-latin-mapped   Include 1990s ASCII-mapped fonts (Danzan/HuaGuang) in auto-detection
                                允许占用英文 ASCII 码位的 90 年代老字体参与盲测（默认关闭以防误判英文）
       --json                   Emit machine-readable JSON report / 输出结构化 JSON 报告
@@ -386,9 +390,90 @@ fn emit_diag_warnings(diag: &Diagnostics, stderr: &mut dyn Write) {
     }
 }
 
+fn write_inference(stdout: &mut dyn Write, report: &InputInference) -> io::Result<()> {
+    writeln!(
+        stdout,
+        "{:?}  informative_words={}  lexicon_size={}  conflicting_evidence={}  supported={:?}",
+        report.status,
+        report.informative_words,
+        report.lexicon_size,
+        report.conflicting_evidence,
+        report.supported_labels
+    )?;
+    if !report.supported_labels.is_empty() {
+        writeln!(
+            stdout,
+            "Possible input conventions / 候选方案数 {}  (source unconfirmed / 不能确认实际来源)",
+            report.supported_labels.len()
+        )?;
+    }
+    for rank in &report.rankings {
+        writeln!(
+            stdout,
+            "  {} [{}] support={}",
+            rank.label, rank.profile_id, rank.support
+        )?;
+    }
+    for word in &report.words {
+        writeln!(
+            stdout,
+            "{} ×{}  supports={:?}  coverage_gap={}",
+            word.input,
+            word.byte_offsets.len(),
+            word.supports,
+            word.coverage_gap
+        )?;
+        if report.lexicon_size != 0 {
+            let keys: std::collections::BTreeSet<_> = word
+                .outcomes
+                .iter()
+                .filter(|o| o.attested)
+                .map(|o| o.key.as_str())
+                .collect();
+            writeln!(
+                stdout,
+                "  Dictionary matches / 命中字形键 {}  {:?}",
+                keys.len(),
+                keys
+            )?;
+        }
+        for outcome in &word.outcomes {
+            writeln!(
+                stdout,
+                "  {}  {}  attested={}  {:?}",
+                outcome.key, outcome.normalized_text, outcome.attested, outcome.labels
+            )?;
+            if !outcome.context_labels.is_empty() {
+                writeln!(
+                    stdout,
+                    "    If one convention / 若整段同一方案，其他词支持 {}  {:?}",
+                    outcome.key, outcome.context_labels
+                )?;
+            }
+            for (label, diag) in &outcome.joining_warnings {
+                writeln!(
+                    stdout,
+                    "    {}  joining warning / 同形连写告警 {:?}",
+                    label, diag.issues
+                )?;
+            }
+        }
+        for (label, diag) in &word.rejected {
+            writeln!(
+                stdout,
+                "  {}  units={}  defects={:?}",
+                label, diag.shaped_unit_count, diag.issues
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> Result<(), String> {
     let mut pool_specs: Vec<String> = Vec::new();
     let mut corpus_mode = false;
+    let mut infer = false;
+    let mut lexicon_path = None;
     let mut include_latin_mapped = false;
     let mut json_mode = false;
     let mut input_file: Option<String> = None;
@@ -406,6 +491,14 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
                 pool_specs.push(next_arg(args, i, "--pool")?);
             }
             "--corpus" => corpus_mode = true,
+            "--infer" => infer = true,
+            flag @ ("--lexicon" | "--menk-words") => {
+                if lexicon_path.is_some() {
+                    return Err("provide only one lexicon / 只能指定一份词表".into());
+                }
+                i += 1;
+                lexicon_path = Some((flag, next_arg(args, i, flag)?));
+            }
             "--include-latin-mapped" => include_latin_mapped = true,
             "--json" => json_mode = true,
             "-i" | "--input" => {
@@ -420,6 +513,9 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
         i += 1;
     }
 
+    if (infer && corpus_mode) || (!infer && lexicon_path.is_some()) {
+        return Err("use --infer with an optional lexicon, separately from --corpus / 词表须与 --infer 同用，不能与 --corpus 混用".into());
+    }
     if pool_specs.is_empty() {
         return Err(
             "at least one --pool <LABEL=FONT[:PROFILE]> is required / 至少需要通过 --pool 指定一个候选字体"
@@ -474,7 +570,38 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
 
     let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
 
-    if corpus_mode {
+    if infer {
+        let mut lexicon = ShapeLexicon::new();
+        if let Some((flag, path)) = lexicon_path {
+            let data = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
+            lexicon = if flag == "--menk-words" {
+                menk_pua_lexicon(&data).map_err(|e| e.to_string())?
+            } else {
+                data.lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            if lexicon.is_empty() {
+                return Err(format!("no usable entries in '{path}' / 词表无有效词条"));
+            }
+        }
+        let report = pool
+            .infer_input(&input, &lexicon)
+            .map_err(|e| e.to_string())?;
+        if report.rankings.is_empty() {
+            return Err(
+                "--infer requires a Unicode profile / --infer 需要 Unicode 候选方案".into(),
+            );
+        }
+        if json_mode {
+            let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+            writeln!(stdout, "{s}").map_err(|e| e.to_string())?;
+        } else {
+            write_inference(stdout, &report).map_err(|e| e.to_string())?;
+        }
+    } else if corpus_mode {
         let report = pool
             .detect_corpus(input.lines())
             .map_err(|e| e.to_string())?;
@@ -526,7 +653,7 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
             if res.distinct_clean_outputs.len() > 1 {
                 writeln!(
                     stdout,
-                    "Note / 提示: Multiple clean fonts produced different spellings ({}) — run --corpus on the whole document to lock the font! / 多款零错码字体产出不同拼写，建议对整篇文档加 --corpus 锁定唯一字体！",
+                    "Note / 提示: Multiple clean fonts produced different spellings ({}). Try --infer on the surrounding Unicode text. / 多款零错码字体产出不同拼写，可用 --infer 比较段落中的其他词。",
                     res.distinct_clean_outputs.join(" | ")
                 )
                 .map_err(|e| e.to_string())?;

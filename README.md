@@ -25,7 +25,7 @@ The **same Unicode codepoint sequence** often renders completely different visua
    - `Vec<PositionedWrittenUnit>` (`FontShaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.0`;
    - `Vec<WrittenUnit>` (`FontShaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
    - `String` (`FontShaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
-3. **Multi-Font Defect Detection & Corpus Voting (`FontPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), unconsumed dotted-circle variation selectors (`VisibleFvs`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `FontPool::detect_corpus`.
+3. **Multi-font detection (`FontPool`)** compares normalized outputs with `detect_text`, ranks corpus diagnostics with `detect_corpus`, and infers plausible Unicode input conventions for a word or paragraph with `infer_input`.
 4. **Profile Pre-Generator & Visual Calibration Studio (`init-map`)**: Pre-generates per-GID ascending `*.profile.json` files from any font—including nameless `post v3.0` `.otf`/`.ttf` black-box fonts via `Shaper::shape_detailed_raw` alignment and cluster-anchored `ShapingProbe`s—with full-font `0..num_glyphs` GID auditing (`audit_font_gids`), an interactive vertical-Mongolian SVG calibration studio (`localStorage` auto-save + `Cmd+S` / `Ctrl+S`), and a zero-dependency `127.0.0.1` local disk-save server (`--serve` / `--port`).
 
 ---
@@ -207,7 +207,29 @@ mongol-font-shaper detect \
 > **How Multi-Font Detection Works**:
 > - **Consensus (`Exact`)**: ~75% of common words render identically across Unicode Mongolian fonts, yielding an instant canonical output without worrying which font was used.
 > - **Defect Elimination (`Exact`)**: PUA / Z52 codepoints, GB2023-specific `FVS` combinations (`VisibleFvs`), or Baiti word-end medial breaks (`ChainPositionBreak`) immediately eliminate incompatible fonts.
-> - **Ambiguity Notice (`Ambiguous`)**: If an isolated word is clean (`0` defects) under two standards that intentionally assign different shapes (e.g. GB2023 vs GB2010 `-yin` / `-un`), `detect` reports `Ambiguous` and advises running `--corpus` on the surrounding document.
+> - **Ambiguity (`Ambiguous`)** means there are multiple clean outputs. `detect_text.best_text` is a recommendation. `detect_corpus.winner_label` uses registration order on a tie. Neither identifies the physical font.
+
+#### Infer the input convention of a word or paragraph
+
+Use the original Unicode text and unique labels for your local Unicode fonts. This example uses a two-key test fixture from the checkout.
+
+```bash
+cargo run -- detect --infer --json \
+  --pool "menk=fonts/menk-gb2010-qagan.ttf:menk-gb2010" \
+  --pool "noto1=fonts/noto-v1.04.ttf:noto-1x" \
+  --pool "noto3=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
+  --lexicon tests/fixtures/paired-shapes.txt "ᠰᠠᠶᠢᠬᠠᠨ ᠰᠠᠢᠢᠬᠠᠨ"
+```
+
+`--lexicon` reads one case-sensitive shape key per line, formed by joining canonical `WrittenUnit::as_str()` names without separators. The fixture contains only `SAIIAAAA` and `SAYIAAAA`. Both readings of the first word remain possible. Only the second word favors Menk and Noto 1.x in this pool. For real data, use `--menk-words /path/to/word.txt` in place of `--lexicon …` to shape one Menk PUA word per line locally. Mixed, defective and empty lines are skipped. Duplicates carry no frequency information. Omit both options to use diagnostics alone.
+
+In Rust, reuse the same `FontPool` and `ShapeLexicon` across calls to `pool.infer_input(text, &lexicon)?`. Build the set with `menk_pua_lexicon(&std::fs::read_to_string(path)?)?`, supply your own keys, or use `ShapeLexicon::new()`.
+
+- Each distinct raw word is shaped once per Unicode candidate. Punctuation and other scripts separate words. FVS, MVS, NNBSP, Nirugu and joiners stay in context. `byte_offsets` locates every occurrence in the original UTF-8. `outcomes` groups clean results by key and normalized text, retaining unlisted readings and every matching label.
+- Each group needs one clean result. A candidate with only joining-position errors stays in the group under `joining_warnings` if its key **and** normalized text match that result. Missing glyphs or visible FVS still exclude a candidate.
+- A word supports all groups with dictionary hits, falling back to all groups if none match. A mapping or normalization gap (`coverage_gap`), no clean readings, or unanimous support yields no vote. Neither round-tripping nor the number of fonts sharing a reading affects support.
+- `rankings` counts supporting words per candidate. `informative` lists **all** candidates supported by every discriminating word in `supported_labels`. `ambiguous` retains multiple readings without a preference or flags disjoint evidence (`conflicting_evidence`). Check for mixed conventions, an incomplete dictionary or font/profile issues. `no_evidence` covers consensus, undecodable words and neutral text. Only `informative` returns supported labels. These are relative to the supplied fonts and dictionary.
+- A single attested key can fit multiple conventions. Even a single supported candidate cannot establish the source. For an undecided word, `context_labels` shows which candidates fit its reading **if the paragraph uses one convention**. This annotation never changes the input or casts another vote.
 
 ### 4. Pre-Generate Editable Profile & Visual Calibration Studio (`init-map` & `inspect`)
 

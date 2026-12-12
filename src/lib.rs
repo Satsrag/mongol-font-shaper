@@ -27,6 +27,8 @@
 //!   Evaluates single inputs ([`FontPool::detect_text`]) or entire dictionaries/corpora ([`FontPool::detect_corpus`])
 //!   across candidate font families (`UTN #57`, `Menk GB2023`, `Menk GB2010`, `Oyun GB2023`, `Delehi`, `Baiti`, `Menk-PUA`, `ZvvnMod`, `Z52`)
 //!   using `.notdef`, visible unconsumed FVS, and positional joining-break (`ChainPositionBreak`) diagnostics.
+//!   [`FontPool::infer_input`] compares Unicode conventions on words or paragraphs, retaining ties
+//!   and optionally consulting an independent [`ShapeLexicon`].
 //!
 //! - **Profile Pre-Generation & Visual Calibration / 家族映射表预生成与本地可视化标定 ([`init_map`])**:
 //!   [`init_map::generate_draft_profile`] inspects font tables and runs a canonical probe vocabulary so one family profile
@@ -50,8 +52,9 @@ pub use init_map::{
 pub use menk_pua::{menk_word_to_utn57, KLetter, MenkShape, MenkShapeError};
 pub use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 pub use pool::{
-    CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, FontPool,
-    SingleDetectionResult,
+    menk_pua_lexicon, CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport,
+    DetectionStatus, FontPool, InferenceStatus, InputInference, InputRank, ShapeLexicon,
+    ShapeOutcome, SingleDetectionResult, WordEvidence,
 };
 pub use profile::{
     EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind,

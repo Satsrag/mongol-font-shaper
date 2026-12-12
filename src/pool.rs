@@ -8,6 +8,12 @@ use crate::error::{Diagnostics, Error};
 use crate::profile::EncodingClass;
 use crate::shaper::FontShaper;
 
+mod inference;
+pub use inference::{
+    menk_pua_lexicon, InferenceStatus, InputInference, InputRank, ShapeLexicon, ShapeOutcome,
+    WordEvidence,
+};
+
 /// Resolution status when evaluating a single input string against a [`FontPool`].
 /// 使用 [`FontPool`] 对单条输入文本进行多字体判别时的决议状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,12 +25,11 @@ pub enum DetectionStatus {
     /// 所有零错码候选字体产出了完全一致的标准 UTN #57 结果（涵盖约 75% 常规词及所有唯一匹配某家族的词条）。
     Exact,
 
-    /// Two or more clean (zero-defect) candidate fonts produced different valid UTN #57 spellings
-    /// (for example `1830 1820 1836 1822 1828` is valid `sayin` in Menk/Oyun and valid `sain` in Baiti).
-    /// Use corpus-level [`FontPool::detect_corpus`] to lock the whole document's font first!
+    /// Two or more clean (zero-defect) candidate fonts produced different valid UTN #57 spellings.
+    /// [`FontPool::infer_input`] can use other words in the paragraph and an independent lexicon.
     ///
-    /// 有两款及以上零错码字体各自产出了合法但不同的字形结果（如孤立单词在 Baiti 与 Menk 中均合法但含义不同）。
-    /// 建议先对该词所在整篇文档或整本词典运行 [`FontPool::detect_corpus`] 锁定字体！
+    /// 有两款及以上零错码字体各自产出了合法但不同的字形结果。
+    /// 可用 [`FontPool::infer_input`] 结合段落中的其他词和独立词表判别。
     Ambiguous,
 
     /// Every candidate font exhibited at least one defect; the lowest-penalty candidate was chosen as best effort.
@@ -100,7 +105,8 @@ pub struct CorpusCandidateRank {
 pub struct CorpusDetectionReport {
     /// Total non-empty lines inspected / 参与检测的非空总行数。
     pub total_lines: usize,
-    /// Label of the winning font/profile (if the pool is non-empty) / 胜出的最佳匹配字体标签。
+    /// First decoding candidate in rank order. Ties retain registration order.
+    /// 排名首位的有效候选。并列时沿用注册顺序。
     pub winner_label: Option<String>,
     /// Ranked list of all candidates from best match to worst match / 按匹配度从高到低排列的候选字体榜单。
     pub rankings: Vec<CorpusCandidateRank>,
@@ -268,7 +274,7 @@ impl FontPool {
     /// (such as dictionary `170` or `174`) by aggregating defect penalties across all entries.
     ///
     /// 对整本词典或多行语料（例如内蒙人民出版社词典中的 `170` / `174` 分册）进行批量投票鉴定，
-    /// 汇总所有词条在每款候选字体下的干净率与错码率，一锤定音锁定整本书的真实录入字体。
+    /// 汇总所有词条在每款候选字体下的干净率与错码率，分数相同的候选可能并列。
     pub fn detect_corpus<'a, I>(&self, lines: I) -> Result<CorpusDetectionReport, Error>
     where
         I: IntoIterator<Item = &'a str>,
