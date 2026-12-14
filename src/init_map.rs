@@ -12,8 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use harfrust::{
-    shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Language, Script, ShapeOptions,
-    ShaperFont,
+    shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Script, ShapeOptions, ShaperFont,
 };
 use mongol_norm::{Position, PositionedWrittenUnit, TokenDetail, UnitPosition, WrittenUnit};
 use read_fonts::collections::IntSet;
@@ -312,7 +311,6 @@ pub fn generate_draft_profile_with_encoding(
         id: profile_id,
         description,
         encoding_class: effective_encoding_class,
-        language: "mn".to_owned(),
         rules,
         overrides: Vec::new(),
     })
@@ -1098,13 +1096,12 @@ fn generate_unicode_rules(
 
     // Pass 2: Run canonical shaping probes to attach portable `ShapingProbe`s AND infer vendor/nameless glyphs!
     // 第二轮：运行内置标准蒙古文探针词库，为已有规则挂载便携 `probes`（通吃无名字形 `.otf`），并为蒙科立/奥云/德力海/Baiti 按槽位推断映射！
-    let language = Language::new("mn");
     let shaper_font = ShaperFont::new(font);
 
     // 2a. Explicit invalid FVS probes (`B + FVS1..4`) to discover visible error FVS glyphs.
     for fvs_cp in ['\u{180B}', '\u{180C}', '\u{180D}', '\u{180F}'] {
         let probe_str = format!("\u{182A}{fvs_cp}");
-        if let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) {
+        if let Some(glyphs) = shape_probe_raw(&shaper_font, &probe_str) {
             for (g_idx, &(gid, cluster)) in glyphs.iter().enumerate() {
                 if cluster == 1 && gid != 0 {
                     let rank = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
@@ -1131,7 +1128,7 @@ fn generate_unicode_rules(
     // 2a-bis. Legacy Birga (`U+1800`) + `FVS1..3` / `ZWJ` ligature probes (present in pre-UTN #57 `Noto 1.x` Lookup 0).
     for mod_cp in ['\u{180B}', '\u{180C}', '\u{180D}', '\u{200D}'] {
         let probe_str = format!("\u{1800}{mod_cp}");
-        if let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) {
+        if let Some(glyphs) = shape_probe_raw(&shaper_font, &probe_str) {
             if glyphs.len() == 1 && glyphs[0].0 != 0 {
                 let entry = per_gid.entry(glyphs[0].0).or_default();
                 push_gid_probe(
@@ -1153,7 +1150,7 @@ fn generate_unicode_rules(
         let Ok(tokens) = utn57_shaper().shape_detailed_raw(&probe_str) else {
             continue;
         };
-        let Some(glyphs) = shape_probe_raw(&shaper_font, language.as_ref(), &probe_str) else {
+        let Some(glyphs) = shape_probe_raw(&shaper_font, &probe_str) else {
             continue;
         };
         if glyphs.iter().any(|&(gid, _)| gid == 0) {
@@ -1810,11 +1807,7 @@ fn push_gid_probe(probes: &mut Vec<ShapingProbe>, candidate: ShapingProbe) {
     }
 }
 
-fn shape_probe_raw(
-    shaper_font: &ShaperFont<'_, '_>,
-    language: Option<&Language>,
-    text: &str,
-) -> Option<Vec<(u16, usize)>> {
+fn shape_probe_raw(shaper_font: &ShaperFont<'_, '_>, text: &str) -> Option<Vec<(u16, usize)>> {
     let mut buffer = Buffer::new();
     buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
     buffer.set_flags(
@@ -1827,7 +1820,7 @@ fn shape_probe_raw(
     }
     buffer.set_direction(Direction::LeftToRight);
     buffer.set_script(Some(Script::MONGOLIAN));
-    buffer.set_language(language.cloned());
+    buffer.set_language(Some(crate::shaper::mng_language().clone()));
     shape(shaper_font, &mut buffer, ShapeOptions::new()).ok()?;
     let mut out = Vec::with_capacity(buffer.len());
     for info in buffer.glyph_infos() {
@@ -3376,7 +3369,6 @@ pub fn audit_font_gids(
         note: String,
     }
 
-    let language = Language::new(&profile.language);
     let shaper_font = ShaperFont::new(&font);
     let mut bound_by_gid: HashMap<u16, BoundRuleInfo> = HashMap::new();
 
@@ -3433,9 +3425,7 @@ pub fn audit_font_gids(
         if matched_gids.is_empty() && profile.encoding_class != EncodingClass::Pua {
             from_probe = true;
             for p in &spec.probes {
-                if let Some(gid) =
-                    crate::profile::run_single_probe(&font, &shaper_font, language.as_ref(), p)
-                {
+                if let Some(gid) = crate::profile::run_single_probe(&font, &shaper_font, p) {
                     if (gid as usize) < num_glyphs && gid != 0 {
                         matched_gids.push(gid);
                     }
@@ -3482,8 +3472,7 @@ pub fn audit_font_gids(
                 spec.probes
                     .iter()
                     .filter(|p| {
-                        crate::profile::run_single_probe(&font, &shaper_font, language.as_ref(), p)
-                            == Some(gid)
+                        crate::profile::run_single_probe(&font, &shaper_font, p) == Some(gid)
                     })
                     .cloned()
                     .collect()
@@ -3903,7 +3892,6 @@ fn render_calibration_html_with_options(
         id: &'a str,
         description: &'a str,
         encoding_class: EncodingClass,
-        language: &'a str,
         overrides: &'a [crate::profile::FontOverrideSpec],
         font_fingerprint: String,
     }
@@ -3976,7 +3964,6 @@ fn render_calibration_html_with_options(
         id: &profile.id,
         description: &profile.description,
         encoding_class: profile.encoding_class,
-        language: &profile.language,
         overrides: &profile.overrides,
         font_fingerprint: font_bytes_fingerprint(font_bytes, face_index),
     };
@@ -6189,7 +6176,6 @@ function buildExportProfileResult() {{
     id: PROFILE_META.id || 'draft',
     description: PROFILE_META.description || '',
     encoding_class: PROFILE_META.encoding_class || 'unicode',
-    language: PROFILE_META.language || 'mn',
     rules: exportedRules
   }};
   if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{

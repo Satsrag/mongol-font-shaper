@@ -34,6 +34,13 @@ pub fn utn57_shaper() -> &'static Shaper {
     SHAPER.get_or_init(|| Shaper::new(Locale::Mng))
 }
 
+/// Shared fixed BCP-47 Mongolian language tag (`"mn"` -> OpenType `MNG `) for `harfrust`.
+/// 进程级共享的传统蒙古文 BCP-47 语言标签（`"mn"`，对应 OpenType `MNG `）。
+pub(crate) fn mng_language() -> &'static Language {
+    static LANG: OnceLock<Language> = OnceLock::new();
+    LANG.get_or_init(|| Language::new("mn").expect("valid BCP-47 tag"))
+}
+
 /// Container pairing a shaped output value with its shaping [`Diagnostics`].
 /// 塑形输出结果及其伴随的 [`Diagnostics`] 诊断报告。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +69,6 @@ pub struct ShapedGlyphRecord {
 
 struct FontBackedShaper {
     font: Font,
-    language: Option<Language>,
     plan: ShapePlan,
     table: Vec<CompiledGlyph>,
 }
@@ -168,21 +174,15 @@ impl FontShaper {
     pub fn from_font(font: Font, profile: &FontProfile) -> Result<Self, Error> {
         let font_name = extract_font_identity_name(&font);
         let (table, bound_rule_count) = compile_profile_for_font(&font, profile)?;
-        let language = Language::new(&profile.language);
         let plan = ShapePlan::new(
             &font,
             Direction::LeftToRight,
             Some(Script::MONGOLIAN),
-            language.as_ref(),
+            Some(mng_language()),
             &[],
         );
         Ok(Self {
-            backend: ShaperBackend::Font(Box::new(FontBackedShaper {
-                font,
-                language,
-                plan,
-                table,
-            })),
+            backend: ShaperBackend::Font(Box::new(FontBackedShaper { font, plan, table })),
             font_name,
             profile_id: profile.id.clone(),
             encoding_class: profile.encoding_class,
@@ -560,7 +560,6 @@ impl FontShaper {
         }
         buffer.set_direction(Direction::LeftToRight);
         buffer.set_script(Some(Script::MONGOLIAN));
-        buffer.set_language(fb.language.clone());
 
         let shaper_font = ShaperFont::new(&fb.font);
         shape(

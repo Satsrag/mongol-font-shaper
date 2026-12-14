@@ -3,7 +3,6 @@
   "id": "menk-gb2010",
   "description": "Menksoft GB/T 25914-2010 family profile (owner-reviewed against Menk Qagan Tig v1.02 & MQG8103 v1.03, Unicode, 334 rules) / 蒙科立 GB/T 25914-2010 家族字形映射配置（基于 Menk Qagan Tig v1.02 与 MQG8103 v1.03 人工逐条核验，Unicode，共 334 条规则）",
   "encoding_class": "unicode",
-  "language": "mn",
   "rules": [
     {
       "kind": "silent",

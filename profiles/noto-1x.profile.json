@@ -3,7 +3,6 @@
   "id": "noto-1x",
   "description": "Noto Sans Mongolian 1.x legacy pre-UTN #57 profile (owner-reviewed against Noto Sans Mongolian Version 1.04 uh, Unicode, 521 rules) / Noto Sans Mongolian 1.x 旧版（UTN #57 之前）字形映射配置（基于 Noto Sans Mongolian Version 1.04 uh 人工逐条核验，Unicode，共 521 条规则）",
   "encoding_class": "unicode",
-  "language": "mn",
   "rules": [
     {
       "kind": "silent",

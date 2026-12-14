@@ -3,7 +3,6 @@
   "id": "oyun-gb2010",
   "description": "Oyun GB/T 25914-2010 family profile (owner-reviewed against Oyun Qagan Tig v1.020, Unicode, 643 rules) / 奥云 GB/T 25914-2010 家族字形映射配置（基于 Oyun Qagan Tig v1.020 人工逐条核验，Unicode，共 643 条规则）",
   "encoding_class": "unicode",
-  "language": "mn",
   "rules": [
     {
       "kind": "silent",

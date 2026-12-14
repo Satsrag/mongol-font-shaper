@@ -5,8 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use harfrust::{
-    shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Language, Script, ShapeOptions,
-    ShaperFont,
+    shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Script, ShapeOptions, ShaperFont,
 };
 use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 use read_fonts::tables::name::NameId;
@@ -250,11 +249,6 @@ pub struct FontProfile {
     #[serde(default)]
     pub encoding_class: EncodingClass,
 
-    /// BCP-47 language tag passed to HarfBuzz/harfrust (defaults to `"mn"` -> OpenType `MNG `).
-    /// 传给 HarfBuzz/harfrust 的语言标签（默认 `"mn"`，对应 OpenType `MNG ` 语言系统）。
-    #[serde(default = "default_language")]
-    pub language: String,
-
     /// Base family rules resolved dynamically against each loaded font.
     /// 针对所加载字体动态解析的基础家族字形规则列表。
     pub rules: Vec<GlyphRuleSpec>,
@@ -269,10 +263,6 @@ fn default_schema() -> String {
     PROFILE_SCHEMA_V1.to_owned()
 }
 
-fn default_language() -> String {
-    "mn".to_owned()
-}
-
 impl FontProfile {
     /// Create a new empty [`FontProfile`] with the given identifier and [`EncodingClass`].
     /// 使用给定的标识符与编码类别 [`EncodingClass`] 创建一个新的空 [`FontProfile`]。
@@ -282,7 +272,6 @@ impl FontProfile {
             id: id.into(),
             description: String::new(),
             encoding_class,
-            language: default_language(),
             rules: Vec::new(),
             overrides: Vec::new(),
         }
@@ -608,7 +597,6 @@ pub fn compile_profile_for_font(
             }
         }
     }
-    let language = Language::new(&profile.language);
     let shaper_font = ShaperFont::new(font);
 
     let mut bound_count = 0usize;
@@ -674,7 +662,7 @@ pub fn compile_profile_for_font(
         if matched_gids.is_empty() && profile.encoding_class != EncodingClass::Pua {
             from_probe = true;
             for probe in &spec.probes {
-                if let Some(gid) = run_single_probe(font, &shaper_font, language.as_ref(), probe) {
+                if let Some(gid) = run_single_probe(font, &shaper_font, probe) {
                     if (gid as usize) < num_glyphs && gid != 0 {
                         matched_gids.push(gid);
                     }
@@ -772,7 +760,6 @@ fn build_compiled_glyph(spec: &GlyphRuleSpec) -> Result<CompiledGlyph, Error> {
 pub(crate) fn run_single_probe(
     font: &Font,
     shaper_font: &ShaperFont<'_, '_>,
-    language: Option<&Language>,
     probe: &ShapingProbe,
 ) -> Option<u16> {
     let chars: Vec<char> = probe.text.chars().collect();
@@ -788,7 +775,7 @@ pub(crate) fn run_single_probe(
     }
     buffer.set_direction(Direction::LeftToRight);
     buffer.set_script(Some(Script::MONGOLIAN));
-    buffer.set_language(language.cloned());
+    buffer.set_language(Some(crate::shaper::mng_language().clone()));
     shape(shaper_font, &mut buffer, ShapeOptions::new()).ok()?;
 
     let infos = buffer.glyph_infos();
@@ -841,4 +828,35 @@ pub(crate) fn run_single_probe(
     }
 
     Some(gid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_json_with_language_deserializes_and_serializes_without_language() {
+        let legacy_json = r#"{
+            "schema": "mongol-font-shaper-profile-v1",
+            "id": "legacy-test",
+            "description": "Legacy profile with language field",
+            "encoding_class": "unicode",
+            "language": "mn",
+            "rules": []
+        }"#;
+
+        let profile =
+            FontProfile::from_json_str(legacy_json).expect("legacy JSON with language should load");
+        assert_eq!(profile.id, "legacy-test");
+        assert_eq!(profile.encoding_class, EncodingClass::Unicode);
+        assert!(profile.rules.is_empty());
+
+        let serialized = profile
+            .to_json_pretty()
+            .expect("profile should serialize cleanly");
+        assert!(
+            !serialized.contains("\"language\""),
+            "serialized profile JSON must not contain redundant language field: {serialized}"
+        );
+    }
 }
