@@ -303,18 +303,11 @@ impl FontShaper {
                                 fina: to_box(Position::Fina),
                             },
                         )
-                    } else if is_menk_pua_nirugu(ch) || ch == '\u{180A}' {
+                    } else if is_menk_pua_nirugu(ch) {
                         (
                             Some("Nirugu".to_owned()),
                             CompiledGlyph::Control(WrittenUnit::Nirugu),
                         )
-                    } else if matches!(ch, '\u{180E}' | '\u{202F}') {
-                        (
-                            Some("Mvs".to_owned()),
-                            CompiledGlyph::Control(WrittenUnit::Mvs),
-                        )
-                    } else if matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
-                        (None, CompiledGlyph::Silent)
                     } else if is_menk_pua_passthrough(ch)
                         || is_safe_external_passthrough(ch, EncodingClass::Pua)
                     {
@@ -336,7 +329,7 @@ impl FontShaper {
                 let mut out = Vec::with_capacity(chars.len());
                 for (idx, &ch) in chars.iter().enumerate() {
                     let gid = u16::try_from(ch as u32).unwrap_or(0);
-                    let (glyph_name, entry) = if is_zcode_nirugu(ch) || ch == '\u{180A}' {
+                    let (glyph_name, entry) = if is_zcode_nirugu(ch) {
                         (
                             Some("Nirugu".to_owned()),
                             CompiledGlyph::Control(WrittenUnit::Nirugu),
@@ -354,14 +347,16 @@ impl FontShaper {
                                 fina: to_box(Position::Fina),
                             },
                         )
-                    } else if matches!(ch, '\u{180E}' | '\u{202F}') {
+                    } else if ch == '\u{202F}' {
                         (
                             Some("Mvs".to_owned()),
                             CompiledGlyph::Control(WrittenUnit::Mvs),
                         )
-                    } else if matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
-                        (None, CompiledGlyph::Silent)
                     } else if is_zcode_punctuation(ch)
+                        // `z52.otf` natively passes through all 10 standard Mongolian punctuation marks `U+1800..=U+1809`
+                        // (including `U+1807`, alongside `is_safe_external_passthrough`) with built-in bearings,
+                        // in addition to the 21 overloaded punctuation codepoints `U+184F..=U+1863`.
+                        // `z52.otf` 除 21 个重载标点 `U+184F..=U+1863` 外，原生直接透传自带边距的 `U+1800..=U+1809` 全部 10 个传统蒙文标点（含 `U+1807`）。
                         || ch == '\u{1807}'
                         || is_safe_external_passthrough(ch, EncodingClass::Z52)
                     {
@@ -1367,8 +1362,11 @@ fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
     if matches!(cp, 0x0021..=0x007E) {
         return encoding != EncodingClass::LatinMapped;
     }
-    // General Unicode scripts outside Mongolian (`U+1800..U+18AF`) and PUA (`U+E000..U+F8FF`).
-    !matches!(cp, 0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF)
+    // General Unicode scripts outside Mongolian (`U+1800..U+18AF`), format/control chars (`200C`/`200D`/`202F`/`FEFF`), and PUA (`U+E000..U+F8FF`).
+    !matches!(
+        cp,
+        0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF | 0xFEFF
+    )
 }
 
 // ============================================================================
@@ -1379,18 +1377,13 @@ fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
 #[derive(Clone, Copy)]
 enum MenkRunToken {
     Letter { cluster: usize, ch: char },
-    Control { cluster: usize, unit: WrittenUnit },
-    Zwj,
+    Nirugu,
 }
 
 struct ActiveMenkRun {
     start_cluster: usize,
     raw_slice: String,
     tokens: Vec<MenkRunToken>,
-}
-
-fn is_menk_pua_core_char(ch: char) -> bool {
-    menk_char_shapes(ch).is_some() || is_menk_pua_nirugu(ch)
 }
 
 fn analyze_menk_pua_text(text: &str, keep_detail: bool) -> TextAnalysis {
@@ -1404,12 +1397,6 @@ fn analyze_menk_pua_text(text: &str, keep_detail: bool) -> TextAnalysis {
     let mut current_run: Option<ActiveMenkRun> = None;
 
     for (idx, &ch) in chars.iter().enumerate() {
-        let next_has_menk = chars.get(idx + 1..).is_some_and(|rest| {
-            rest.iter()
-                .find(|&&c| !matches!(c, '\u{200D}' | '\u{FEFF}'))
-                .is_some_and(|&c| is_menk_pua_core_char(c))
-        });
-
         if menk_char_shapes(ch).is_some() {
             let run = current_run.get_or_insert_with(|| ActiveMenkRun {
                 start_cluster: idx,
@@ -1421,61 +1408,14 @@ fn analyze_menk_pua_text(text: &str, keep_detail: bool) -> TextAnalysis {
             continue;
         }
 
-        if is_menk_pua_nirugu(ch) || (ch == '\u{180A}' && (current_run.is_some() || next_has_menk))
-        {
+        if is_menk_pua_nirugu(ch) {
             let run = current_run.get_or_insert_with(|| ActiveMenkRun {
                 start_cluster: idx,
                 raw_slice: String::new(),
                 tokens: Vec::new(),
             });
             run.raw_slice.push(ch);
-            run.tokens.push(MenkRunToken::Control {
-                cluster: idx,
-                unit: WrittenUnit::Nirugu,
-            });
-            continue;
-        }
-
-        if matches!(ch, '\u{180E}' | '\u{202F}') && (current_run.is_some() || next_has_menk) {
-            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(MenkRunToken::Control {
-                cluster: idx,
-                unit: WrittenUnit::Mvs,
-            });
-            continue;
-        }
-
-        if ch == '\u{200C}' {
-            if let Some(run) = current_run.as_mut() {
-                run.raw_slice.push(ch);
-                run.tokens.push(MenkRunToken::Control {
-                    cluster: idx,
-                    unit: WrittenUnit::Zwnj,
-                });
-                continue;
-            }
-        }
-
-        if ch == '\u{200D}' && (current_run.is_some() || next_has_menk) {
-            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(MenkRunToken::Zwj);
-            continue;
-        }
-
-        if ch == '\u{FEFF}' && (current_run.is_some() || next_has_menk) {
-            if let Some(run) = current_run.as_mut() {
-                run.raw_slice.push(ch);
-            }
+            run.tokens.push(MenkRunToken::Nirugu);
             continue;
         }
 
@@ -1483,10 +1423,7 @@ fn analyze_menk_pua_text(text: &str, keep_detail: bool) -> TextAnalysis {
             finalize_menk_pua_run(finished, &mut segments, &mut diagnostics, keep_detail);
         }
 
-        if !is_menk_pua_passthrough(ch)
-            && !matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{202F}')
-            && !is_safe_external_passthrough(ch, EncodingClass::Pua)
-        {
+        if !is_menk_pua_passthrough(ch) && !is_safe_external_passthrough(ch, EncodingClass::Pua) {
             diagnostics.push(
                 DiagnosticIssue::NotDef {
                     cluster: idx,
@@ -1516,81 +1453,17 @@ fn finalize_menk_pua_run(
     diagnostics: &mut Diagnostics,
     keep_detail: bool,
 ) {
-    // 1. Normalize consecutive Mvs / Zwnj controls identically to `finalize_run`.
-    let mut filtered: Vec<MenkRunToken> = Vec::with_capacity(run.tokens.len());
-    for tok in run.tokens {
-        match tok {
-            MenkRunToken::Control {
-                cluster,
-                unit: WrittenUnit::Mvs,
-            } => {
-                while matches!(
-                    filtered.last(),
-                    Some(MenkRunToken::Control {
-                        unit: WrittenUnit::Zwnj,
-                        ..
-                    })
-                ) {
-                    filtered.pop();
-                }
-                if matches!(
-                    filtered.last(),
-                    Some(MenkRunToken::Control {
-                        unit: WrittenUnit::Mvs,
-                        ..
-                    })
-                ) {
-                    continue;
-                }
-                filtered.push(MenkRunToken::Control {
-                    cluster,
-                    unit: WrittenUnit::Mvs,
-                });
-            }
-            MenkRunToken::Control {
-                cluster,
-                unit: WrittenUnit::Zwnj,
-            } => {
-                if matches!(
-                    filtered.last(),
-                    Some(MenkRunToken::Control {
-                        unit: WrittenUnit::Mvs | WrittenUnit::Zwnj,
-                        ..
-                    })
-                ) {
-                    continue;
-                }
-                filtered.push(MenkRunToken::Control {
-                    cluster,
-                    unit: WrittenUnit::Zwnj,
-                });
-            }
-            MenkRunToken::Zwj => {
-                if matches!(filtered.last(), Some(MenkRunToken::Zwj)) {
-                    continue;
-                }
-                filtered.push(MenkRunToken::Zwj);
-            }
-            other => filtered.push(other),
-        }
-    }
-
-    let mut raw_units: Vec<(usize, PositionedWrittenUnit)> = Vec::new();
+    let tokens = &run.tokens;
+    let mut units: Vec<PositionedWrittenUnit> = Vec::with_capacity(tokens.len());
     let mut idx = 0usize;
 
-    while idx < filtered.len() {
-        match filtered[idx] {
-            MenkRunToken::Zwj => {
-                idx += 1;
-                continue;
-            }
-            MenkRunToken::Control { cluster, unit } => {
-                if unit != WrittenUnit::Zwnj {
-                    raw_units.push((
-                        cluster,
-                        PositionedWrittenUnit::new(unit, UnitPosition::Control),
-                    ));
-                }
+    while idx < tokens.len() {
+        match tokens[idx] {
+            MenkRunToken::Nirugu => {
+                units.push(PositionedWrittenUnit::new(
+                    WrittenUnit::Nirugu,
+                    UnitPosition::Control,
+                ));
                 idx += 1;
                 continue;
             }
@@ -1599,30 +1472,16 @@ fn finalize_menk_pua_run(
 
         let span_start = idx;
         let mut letter_pairs: Vec<(usize, char)> = Vec::new();
-        while let Some(&MenkRunToken::Letter { cluster, ch }) = filtered.get(idx) {
+        while let Some(&MenkRunToken::Letter { cluster, ch }) = tokens.get(idx) {
             letter_pairs.push((cluster, ch));
             idx += 1;
         }
         let span_end = idx;
 
-        let span_joined_left = span_start > 0
-            && matches!(
-                filtered[span_start - 1],
-                MenkRunToken::Zwj
-                    | MenkRunToken::Control {
-                        unit: WrittenUnit::Nirugu,
-                        ..
-                    }
-            );
-        let span_joined_right = span_end < filtered.len()
-            && matches!(
-                filtered[span_end],
-                MenkRunToken::Zwj
-                    | MenkRunToken::Control {
-                        unit: WrittenUnit::Nirugu,
-                        ..
-                    }
-            );
+        let span_joined_left =
+            span_start > 0 && matches!(tokens[span_start - 1], MenkRunToken::Nirugu);
+        let span_joined_right =
+            span_end < tokens.len() && matches!(tokens[span_end], MenkRunToken::Nirugu);
         let subchains = split_menk_char_subchains(&letter_pairs);
         let num_chains = subchains.len();
 
@@ -1731,60 +1590,9 @@ fn finalize_menk_pua_run(
                 }
             }
 
-            for (i, (cluster, u)) in emitted.into_iter().enumerate() {
-                if i == 0
-                    && u.unit == WrittenUnit::Aa
-                    && u.position == UnitPosition::Isol
-                    && raw_units
-                        .last()
-                        .is_some_and(|(_, prev)| prev.unit == WrittenUnit::Mvs)
-                {
-                    raw_units.pop();
-                }
-                raw_units.push((cluster, u));
+            for (_, u) in emitted {
+                units.push(u);
             }
-        }
-    }
-
-    let mut units: Vec<PositionedWrittenUnit> = Vec::with_capacity(raw_units.len());
-    for i in 0..raw_units.len() {
-        let (cluster, rec) = raw_units[i];
-        if rec.unit == WrittenUnit::Mvs {
-            match raw_units.get(i + 1).map(|&(_, nxt)| nxt) {
-                Some(PositionedWrittenUnit {
-                    unit: WrittenUnit::Aa,
-                    position: UnitPosition::Isol,
-                }) => continue,
-                Some(PositionedWrittenUnit {
-                    position: UnitPosition::Init | UnitPosition::Isol,
-                    ..
-                }) => units.push(rec),
-                Some(PositionedWrittenUnit {
-                    position: UnitPosition::Medi | UnitPosition::Fina,
-                    ..
-                }) => continue,
-                None
-                | Some(PositionedWrittenUnit {
-                    position: UnitPosition::Control,
-                    ..
-                }) => {
-                    diagnostics.push(
-                        DiagnosticIssue::ChainPositionBreak {
-                            cluster,
-                            detail: if keep_detail {
-                                "dangling Mvs control without following initial/isolated suffix"
-                                    .to_owned()
-                            } else {
-                                String::new()
-                            },
-                        },
-                        keep_detail,
-                    );
-                    continue;
-                }
-            }
-        } else {
-            units.push(rec);
         }
     }
 
@@ -1809,7 +1617,6 @@ fn finalize_menk_pua_run(
 enum ZCodeRunToken {
     Shape { cluster: usize, shape: ZCodeShape },
     Control { cluster: usize, unit: WrittenUnit },
-    Zwj,
 }
 
 struct ActiveZCodeRun {
@@ -1833,13 +1640,9 @@ fn analyze_zcode_text(text: &str, keep_detail: bool) -> TextAnalysis {
     let mut current_run: Option<ActiveZCodeRun> = None;
 
     for (idx, &ch) in chars.iter().enumerate() {
-        let next_has_zcode = chars.get(idx + 1..).is_some_and(|rest| {
-            rest.iter()
-                .find(|&&c| !matches!(c, '\u{200D}' | '\u{FEFF}'))
-                .is_some_and(|&c| is_zcode_core_char(c))
-        });
+        let next_has_zcode = chars.get(idx + 1).is_some_and(|&c| is_zcode_core_char(c));
 
-        if is_zcode_nirugu(ch) || (ch == '\u{180A}' && (current_run.is_some() || next_has_zcode)) {
+        if is_zcode_nirugu(ch) {
             let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
                 start_cluster: idx,
                 raw_slice: String::new(),
@@ -1867,11 +1670,9 @@ fn analyze_zcode_text(text: &str, keep_detail: bool) -> TextAnalysis {
             continue;
         }
 
-        // Only bind MVS/NNBSP into an active ZCode run when a ZCode letter follows;
+        // Only bind NNBSP (`U+202F`) into an active ZCode run when a ZCode letter immediately follows;
         // NNBSP used as visual bearing around ZCode punctuation (`U+184F..=U+1863`) passes through.
-        if (ch == '\u{180E}' && (current_run.is_some() || next_has_zcode))
-            || (ch == '\u{202F}' && current_run.is_some() && next_has_zcode)
-        {
+        if ch == '\u{202F}' && current_run.is_some() && next_has_zcode {
             let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
                 start_cluster: idx,
                 raw_slice: String::new(),
@@ -1885,35 +1686,6 @@ fn analyze_zcode_text(text: &str, keep_detail: bool) -> TextAnalysis {
             continue;
         }
 
-        if ch == '\u{200C}' {
-            if let Some(run) = current_run.as_mut() {
-                run.raw_slice.push(ch);
-                run.tokens.push(ZCodeRunToken::Control {
-                    cluster: idx,
-                    unit: WrittenUnit::Zwnj,
-                });
-                continue;
-            }
-        }
-
-        if ch == '\u{200D}' && (current_run.is_some() || next_has_zcode) {
-            let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(ZCodeRunToken::Zwj);
-            continue;
-        }
-
-        if ch == '\u{FEFF}' && (current_run.is_some() || next_has_zcode) {
-            if let Some(run) = current_run.as_mut() {
-                run.raw_slice.push(ch);
-            }
-            continue;
-        }
-
         if let Some(finished) = current_run.take() {
             finalize_zcode_run(finished, &mut segments, &mut diagnostics, keep_detail);
         }
@@ -1924,8 +1696,12 @@ fn analyze_zcode_text(text: &str, keep_detail: bool) -> TextAnalysis {
             continue;
         }
 
+        // `z52.otf` natively passes through all 10 standard Mongolian punctuation marks `U+1800..=U+1809`
+        // (including `U+1807`, alongside `is_safe_external_passthrough`) with built-in bearings,
+        // in addition to the 21 overloaded punctuation codepoints `U+184F..=U+1863`.
+        // `z52.otf` 除 21 个重载标点 `U+184F..=U+1863` 外，原生直接透传自带边距的 `U+1800..=U+1809` 全部 10 个传统蒙文标点（含 `U+1807`）。
         if ch != '\u{1807}'
-            && !matches!(ch, '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{202F}')
+            && ch != '\u{202F}'
             && !is_safe_external_passthrough(ch, EncodingClass::Z52)
         {
             diagnostics.push(
@@ -1957,7 +1733,7 @@ fn finalize_zcode_run(
     diagnostics: &mut Diagnostics,
     keep_detail: bool,
 ) {
-    // 1. Normalize consecutive Mvs / Zwnj controls identically to `finalize_menk_pua_run`.
+    // 1. Deduplicate consecutive `Mvs` controls.
     let mut filtered: Vec<ZCodeRunToken> = Vec::with_capacity(run.tokens.len());
     for tok in run.tokens {
         match tok {
@@ -1965,15 +1741,6 @@ fn finalize_zcode_run(
                 cluster,
                 unit: WrittenUnit::Mvs,
             } => {
-                while matches!(
-                    filtered.last(),
-                    Some(ZCodeRunToken::Control {
-                        unit: WrittenUnit::Zwnj,
-                        ..
-                    })
-                ) {
-                    filtered.pop();
-                }
                 if matches!(
                     filtered.last(),
                     Some(ZCodeRunToken::Control {
@@ -1988,30 +1755,6 @@ fn finalize_zcode_run(
                     unit: WrittenUnit::Mvs,
                 });
             }
-            ZCodeRunToken::Control {
-                cluster,
-                unit: WrittenUnit::Zwnj,
-            } => {
-                if matches!(
-                    filtered.last(),
-                    Some(ZCodeRunToken::Control {
-                        unit: WrittenUnit::Mvs | WrittenUnit::Zwnj,
-                        ..
-                    })
-                ) {
-                    continue;
-                }
-                filtered.push(ZCodeRunToken::Control {
-                    cluster,
-                    unit: WrittenUnit::Zwnj,
-                });
-            }
-            ZCodeRunToken::Zwj => {
-                if matches!(filtered.last(), Some(ZCodeRunToken::Zwj)) {
-                    continue;
-                }
-                filtered.push(ZCodeRunToken::Zwj);
-            }
             other => filtered.push(other),
         }
     }
@@ -2021,17 +1764,11 @@ fn finalize_zcode_run(
 
     while idx < filtered.len() {
         match filtered[idx] {
-            ZCodeRunToken::Zwj => {
-                idx += 1;
-                continue;
-            }
             ZCodeRunToken::Control { cluster, unit } => {
-                if unit != WrittenUnit::Zwnj {
-                    raw_units.push((
-                        cluster,
-                        PositionedWrittenUnit::new(unit, UnitPosition::Control),
-                    ));
-                }
+                raw_units.push((
+                    cluster,
+                    PositionedWrittenUnit::new(unit, UnitPosition::Control),
+                ));
                 idx += 1;
                 continue;
             }
@@ -2049,20 +1786,18 @@ fn finalize_zcode_run(
         let span_joined_left = span_start > 0
             && matches!(
                 filtered[span_start - 1],
-                ZCodeRunToken::Zwj
-                    | ZCodeRunToken::Control {
-                        unit: WrittenUnit::Nirugu,
-                        ..
-                    }
+                ZCodeRunToken::Control {
+                    unit: WrittenUnit::Nirugu,
+                    ..
+                }
             );
         let span_joined_right = span_end < filtered.len()
             && matches!(
                 filtered[span_end],
-                ZCodeRunToken::Zwj
-                    | ZCodeRunToken::Control {
-                        unit: WrittenUnit::Nirugu,
-                        ..
-                    }
+                ZCodeRunToken::Control {
+                    unit: WrittenUnit::Nirugu,
+                    ..
+                }
             );
         let subchains = split_zcode_shape_subchains(&shape_pairs);
         let num_chains = subchains.len();

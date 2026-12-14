@@ -80,12 +80,15 @@ pub const fn is_menk_pua_nirugu(ch: char) -> bool {
 }
 
 /// Returns `true` when `ch` is a Menksoft PUA punctuation, ornamental Birga, vertical digit (`0..9`),
-/// vertical bracket/symbol, or PUA space character (`U+E234..=U+E23D` or `U+E23F..=U+E263`).
+/// vertical bracket/symbol (`U+E234..=U+E23D` or `U+E23F..=U+E261`), or Menk PUA non-breaking space
+/// (`U+E263`). Note that `U+E262` is an unassigned hole in the MenkShape table and returns `false`
+/// (triggering `NotDef`).
 ///
-/// 判断 `ch` 是否属于蒙科立私用区标点、花体起首符、竖排蒙古文数字、竖排括号符号或私用区空格
-/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E263`）。
+/// 判断 `ch` 是否属于蒙科立私用区标点、花体起首符、竖排蒙古文数字、竖排括号符号
+/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）或蒙科立私用区专属不断行空格（`U+E263`）。
+/// 注意 `U+E262` 在 MenkShape 码表中为空洞，返回 `false`（触发 `NotDef`）。
 pub const fn is_menk_pua_passthrough(ch: char) -> bool {
-    matches!(ch as u32, 0xE234..=0xE23D | 0xE23F..=0xE263)
+    matches!(ch as u32, 0xE234..=0xE23D | 0xE23F..=0xE261 | 0xE263)
 }
 
 /// Single-character Menk glyph shape (`44` distinct shapes in `U+E264..=U+E34F`).

@@ -12,10 +12,11 @@ use std::io::Cursor;
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
     generate_draft_profile_with_encoding, inspect_font, menk_pua, menk_word_to_utn57,
-    render_calibration_html, utn57_shaper, zcode, zcode_punctuation, zcode_word_to_utn57,
-    CalibrationServer, DetectionStatus, EncodingClass, FontPool, FontProfile, FontShaper,
-    GidBucket, GlyphRuleSpec, KLetter, MenkShape, PositionalForms, PositionedWrittenUnit, RuleKind,
-    UnitPosition, WrittenUnit, Z52Shape, ZCodeShape,
+    profile::CompiledGlyph, render_calibration_html, utn57_shaper, zcode, zcode_punctuation,
+    zcode_word_to_utn57, CalibrationServer, DetectionStatus, DiagnosticIssue, EncodingClass,
+    FontPool, FontProfile, FontShaper, GidBucket, GlyphRuleSpec, KLetter, MenkShape,
+    PositionalForms, PositionedWrittenUnit, RuleKind, UnitPosition, WrittenUnit, Z52Shape,
+    ZCodeShape,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -3039,11 +3040,6 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
             "M+O+A+G+N+N+O+L",
         ), // ᠮᠣᠩᠭᠣᠯ
         ("\u{E2C1}\u{E27F}\u{E317}\u{E27E}\u{E2E8}", "B+I+Ch+I+I+Aa"), // ᠪᠢᠴᠢᠭ
-        ("\u{202F}\u{E291}\u{E2B5}", "Mvs+O+A"),                       //  ᠤᠨ
-        (
-            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{202F}\u{E291}\u{E2B5}",
-            "M+O+A+G+N+N+O+L+Mvs+O+A",
-        ), // ᠮᠣᠩᠭᠣᠯ ᠤᠨ
         ("\u{E271}\u{E26C}\u{E2B6}\u{E26A}", "A+A+N+Mvs+Aa"),          // ᠠᠨ᠎ᠠ (no U+180E!)
         ("\u{E2C1}\u{E276}\u{E31F}\u{E274}", "B+A+I+Mvs+Aa"),          // ᠪᠡᠶ᠎ᠡ
         ("\u{E2FD}\u{E26C}\u{E325}\u{E26A}", "S+A+R+Mvs+Aa"),          // ᠰᠠᠷ᠎ᠠ
@@ -3051,8 +3047,6 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
             "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E23E}\u{E2F4}\u{E26C}\u{E2B7}\u{E296}",
             "B+A+Nirugu+R+Nirugu+M+A+N+U",
         ), // ᠪᠡ᠊ᠷ᠊ᠮᠠᠨ᠋ᠣ (PUA Nirugu U+E23E)
-        ("\u{E2C1}\u{200C}\u{E269}", "U+Mvs+Aa"), // Isolated MenkShape::B (`U:isol`) + ZWNJ + honest `Aa:isol` -> Mvs
-        ("\u{E271}\u{E2C3}\u{200C}\u{E269}", "A+B+Mvs+Aa"), // `ᠠᠪ` (`A:init B:fina`) + ZWNJ + honest `Aa:isol` -> Mvs
         (
             "\u{E234}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026\u{E237}",
             "\u{E234}M+O+A+G+N+N+O+L\u{E263}2026\u{E237}",
@@ -3659,18 +3653,23 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         assert_eq!(via_shaper.value, direct, "malformed={malformed:?}");
     }
 
-    // Explicit MVS (`U+180E`) before `Aa` deduplicates cleanly without `RedundantChachlagMvs`.
-    let mvs_chachlag = shaper
-        .normalize_text("\u{1865}\u{186A}\u{1887}\u{180E}\u{1868}")
+    // Explicit NNBSP (`U+202F`) before `Aa` deduplicates cleanly without `RedundantChachlagMvs`,
+    // while standard Unicode MVS (`U+180E`) is rejected as `NotDef` under strict ZCode boundaries.
+    let nnbsp_chachlag = shaper
+        .normalize_text("\u{1865}\u{186A}\u{1887}\u{202F}\u{1868}")
         .unwrap();
-    assert!(mvs_chachlag.diagnostics.is_clean());
+    assert!(nnbsp_chachlag.diagnostics.is_clean());
     assert_eq!(
-        mvs_chachlag.value,
+        nnbsp_chachlag.value,
         shaper
             .normalize_text("\u{1865}\u{186A}\u{1887}\u{1868}")
             .unwrap()
             .value
     );
+    let mvs_rejected = shaper
+        .normalize_text("\u{1865}\u{186A}\u{1887}\u{180E}\u{1868}")
+        .unwrap();
+    assert_eq!(mvs_rejected.diagnostics.notdef_count, 1);
 
     // Stray `Tail` (`U+1866`) without a combinable predecessor flags `ChainPositionBreak`.
     let stray_tail = shaper.shape_positioned("\u{1866}").unwrap();
@@ -3971,4 +3970,399 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     assert!(stderr.is_empty());
     let report_json = String::from_utf8(stdout).unwrap();
     assert!(report_json.contains("\"winner_label\": \"z52\""));
+}
+
+/// Strictly verify `BuiltinMenkPua` codepoint boundaries across `shape_glyphs`, `shape_positioned`,
+/// and `normalize_text`:
+/// - Allowed: `U+E23E` (PUA Nirugu), `U+E263` (PUA NBSP), `U+E234..=U+E23D`, `U+E23F..=U+E261`.
+/// - Rejected (`NotDef`): `U+180A`, `U+180E`, `U+202F`, `U+200C`, `U+200D`, `U+FEFF`, `U+E262`.
+#[test]
+fn builtin_menk_pua_strict_codepoint_boundaries() {
+    let shaper = FontShaper::builtin_menk_pua();
+
+    // 1. Valid Menk PUA passthrough codepoints (`U+E234..=U+E23D`, `U+E23F..=U+E261`, `U+E263`).
+    let mut allowed_passthrough: Vec<char> = (0xE234u32..=0xE23D)
+        .chain(0xE23Fu32..=0xE261)
+        .map(|cp| char::from_u32(cp).unwrap())
+        .collect();
+    allowed_passthrough.push('\u{E263}');
+
+    for ch in allowed_passthrough {
+        assert!(
+            menk_pua::is_menk_pua_passthrough(ch),
+            "expected U+{:04X} to be Menk PUA passthrough",
+            ch as u32
+        );
+        let s = ch.to_string();
+
+        let glyphs = shaper.shape_glyphs(&s).unwrap();
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(
+            glyphs[0].entry,
+            CompiledGlyph::Passthrough,
+            "shape_glyphs for U+{:04X}",
+            ch as u32
+        );
+
+        let pos = shaper.shape_positioned(&s).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "shape_positioned for U+{:04X}: {:?}",
+            ch as u32,
+            pos.diagnostics
+        );
+
+        let norm = shaper.normalize_text(&s).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "normalize_text for U+{:04X}: {:?}",
+            ch as u32,
+            norm.diagnostics
+        );
+        assert_eq!(norm.value, s);
+    }
+
+    // `U+E23E` (Menk PUA Nirugu) is clean both standalone and inside a Menk PUA word.
+    assert!(!menk_pua::is_menk_pua_passthrough('\u{E23E}'));
+    assert!(!menk_pua::is_menk_pua_passthrough('\u{E262}'));
+    for nirugu_case in ["\u{E23E}", "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E268}"] {
+        let glyphs = shaper.shape_glyphs(nirugu_case).unwrap();
+        assert!(
+            glyphs
+                .iter()
+                .any(|g| g.ch == '\u{E23E}'
+                    && g.entry == CompiledGlyph::Control(WrittenUnit::Nirugu)),
+            "expected Nirugu control in shape_glyphs({nirugu_case:?})"
+        );
+        let pos = shaper.shape_positioned(nirugu_case).unwrap();
+        assert!(pos.diagnostics.is_clean(), "{:?}", pos.diagnostics);
+        let norm = shaper.normalize_text(nirugu_case).unwrap();
+        assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+    }
+
+    // 2. Forbidden cross-encoding controls and unassigned PUA hole `U+E262` must all produce `NotDef`.
+    let forbidden: &[char] = &[
+        '\u{180A}', // Standard Unicode Nirugu
+        '\u{180E}', // MVS
+        '\u{202F}', // NNBSP
+        '\u{200C}', // ZWNJ
+        '\u{200D}', // ZWJ
+        '\u{FEFF}', // BOM
+        '\u{E262}', // Unassigned MenkShape hole
+    ];
+
+    for &ch in forbidden {
+        let cp = ch as u32;
+        let standalone = ch.to_string();
+
+        let glyphs = shaper.shape_glyphs(&standalone).unwrap();
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(
+            glyphs[0].entry,
+            CompiledGlyph::NotDef,
+            "shape_glyphs(standalone) must emit NotDef for U+{cp:04X}"
+        );
+
+        let pos = shaper.shape_positioned(&standalone).unwrap();
+        assert_eq!(
+            pos.diagnostics.notdef_count, 1,
+            "shape_positioned U+{cp:04X}"
+        );
+        assert!(
+            pos.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
+                cluster: 0,
+                codepoint: cp
+            }),
+            "expected NotDef issue for U+{cp:04X}: {:?}",
+            pos.diagnostics
+        );
+
+        let norm = shaper.normalize_text(&standalone).unwrap();
+        assert_eq!(
+            norm.diagnostics.notdef_count, 1,
+            "normalize_text U+{cp:04X}"
+        );
+        assert!(
+            norm.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
+                cluster: 0,
+                codepoint: cp
+            }),
+            "expected NotDef issue for U+{cp:04X}: {:?}",
+            norm.diagnostics
+        );
+
+        // Also check embedded inside a Menk PUA word so run-binding cannot silently swallow it.
+        let embedded = format!("\u{E2C1}{ch}\u{E268}");
+        let emb_glyphs = shaper.shape_glyphs(&embedded).unwrap();
+        assert_eq!(
+            emb_glyphs[1].entry,
+            CompiledGlyph::NotDef,
+            "shape_glyphs(embedded) must emit NotDef for U+{cp:04X}"
+        );
+        let emb_pos = shaper.shape_positioned(&embedded).unwrap();
+        assert_eq!(
+            emb_pos.diagnostics.notdef_count, 1,
+            "embedded pos U+{cp:04X}"
+        );
+        assert!(
+            emb_pos
+                .diagnostics
+                .issues
+                .contains(&DiagnosticIssue::NotDef {
+                    cluster: 1,
+                    codepoint: cp
+                }),
+            "embedded pos issue for U+{cp:04X}: {:?}",
+            emb_pos.diagnostics
+        );
+        let emb_norm = shaper.normalize_text(&embedded).unwrap();
+        assert_eq!(
+            emb_norm.diagnostics.notdef_count, 1,
+            "embedded norm U+{cp:04X}"
+        );
+        assert!(
+            emb_norm
+                .diagnostics
+                .issues
+                .contains(&DiagnosticIssue::NotDef {
+                    cluster: 1,
+                    codepoint: cp
+                }),
+            "embedded norm issue for U+{cp:04X}: {:?}",
+            emb_norm.diagnostics
+        );
+    }
+}
+
+/// Strictly verify `BuiltinZCode` codepoint boundaries across `shape_glyphs`, `shape_positioned`,
+/// and `normalize_text`:
+/// - Allowed: all 52 ZCode shapes (including `U+186E`), 21 overloaded punctuation (`U+184F..=U+1863`),
+///   all 10 standard Mongolian punctuation marks (`U+1800..=U+1809`, including `U+1807`), and `U+202F`
+///   (both intra-word suffix bridging and punctuation spacing).
+/// - Rejected (`NotDef`): `U+180A`, `U+180E`, `U+200C`, `U+200D`, `U+FEFF`.
+#[test]
+fn builtin_zcode_strict_codepoint_boundaries() {
+    let shaper = FontShaper::builtin_zcode();
+
+    // 1. All 52 ZCode shapes (including `U+186E`) are recognized (zero `NotDef`) in `shape_glyphs`,
+    //    `shape_positioned`, and `normalize_text`.
+    for &shape in ZCodeShape::ALL {
+        let ch = shape.as_char();
+        let s = ch.to_string();
+        let glyphs = shaper.shape_glyphs(&s).unwrap();
+        assert_eq!(glyphs.len(), 1);
+        if shape == ZCodeShape::Nirugu {
+            assert_eq!(glyphs[0].entry, CompiledGlyph::Control(WrittenUnit::Nirugu));
+        } else {
+            assert!(
+                matches!(glyphs[0].entry, CompiledGlyph::Units { .. }),
+                "expected Units for {:?} (U+{:04X}), got {:?}",
+                shape,
+                ch as u32,
+                glyphs[0].entry
+            );
+        }
+        assert_eq!(
+            shaper
+                .shape_positioned(&s)
+                .unwrap()
+                .diagnostics
+                .notdef_count,
+            0
+        );
+        assert_eq!(
+            shaper.normalize_text(&s).unwrap().diagnostics.notdef_count,
+            0
+        );
+    }
+
+    // ZCode Nirugu (`U+186E`) is completely clean standalone and inside a word.
+    for nirugu_case in ["\u{186E}", "\u{1865}\u{186E}\u{1867}"] {
+        let pos = shaper.shape_positioned(nirugu_case).unwrap();
+        assert!(pos.diagnostics.is_clean(), "{:?}", pos.diagnostics);
+        let norm = shaper.normalize_text(nirugu_case).unwrap();
+        assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+    }
+
+    // 2. All 21 overloaded punctuation (`U+184F..=U+1863`) and all 10 standard Mongolian punctuation
+    //    marks (`U+1800..=U+1809`, explicitly including `U+1807`) pass cleanly.
+    for cp in (0x184Fu32..=0x1863).chain(0x1800u32..=0x1809) {
+        let ch = char::from_u32(cp).unwrap();
+        let s = ch.to_string();
+
+        let glyphs = shaper.shape_glyphs(&s).unwrap();
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(
+            glyphs[0].entry,
+            CompiledGlyph::Passthrough,
+            "shape_glyphs for U+{cp:04X}"
+        );
+
+        let pos = shaper.shape_positioned(&s).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "shape_positioned for U+{cp:04X}: {:?}",
+            pos.diagnostics
+        );
+
+        let norm = shaper.normalize_text(&s).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "normalize_text for U+{cp:04X}: {:?}",
+            norm.diagnostics
+        );
+        if let Some(expected_punct) = zcode_punctuation(ch) {
+            assert_eq!(norm.value, expected_punct.to_string());
+        } else {
+            assert_eq!(norm.value, s);
+        }
+    }
+
+    // 3. `U+202F` (NNBSP) is clean in both intra-word suffix bridging and punctuation spacing.
+    let zcode_monggol = "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}";
+    // 3a. Intra-word suffix bridge: `monggol + U+202F + un` (`O + A:fina`) -> single run with `Mvs`.
+    let suffix_case = format!("{zcode_monggol}\u{202F}\u{186D}\u{1867}");
+    let suf_glyphs = shaper.shape_glyphs(&suffix_case).unwrap();
+    assert!(suf_glyphs
+        .iter()
+        .any(|g| g.ch == '\u{202F}' && g.entry == CompiledGlyph::Control(WrittenUnit::Mvs)));
+    let suf_pos = shaper.shape_positioned(&suffix_case).unwrap();
+    assert!(suf_pos.diagnostics.is_clean(), "{:?}", suf_pos.diagnostics);
+    assert!(suf_pos.value.contains(&PositionedWrittenUnit::new(
+        WrittenUnit::Mvs,
+        UnitPosition::Control
+    )));
+    let suf_norm = shaper.normalize_text(&suffix_case).unwrap();
+    assert!(
+        suf_norm.diagnostics.is_clean(),
+        "{:?}",
+        suf_norm.diagnostics
+    );
+
+    // 3b. Punctuation spacing: `monggol + U+202F + '!' (\u{1852})` -> `U+202F` passes through outside run.
+    let punct_case = format!("{zcode_monggol}\u{202F}\u{1852}");
+    let punct_pos = shaper.shape_positioned(&punct_case).unwrap();
+    assert!(
+        punct_pos.diagnostics.is_clean(),
+        "{:?}",
+        punct_pos.diagnostics
+    );
+    assert!(!punct_pos.value.contains(&PositionedWrittenUnit::new(
+        WrittenUnit::Mvs,
+        UnitPosition::Control
+    )));
+    let punct_norm = shaper.normalize_text(&punct_case).unwrap();
+    assert!(
+        punct_norm.diagnostics.is_clean(),
+        "{:?}",
+        punct_norm.diagnostics
+    );
+    assert!(punct_norm.value.ends_with("\u{202F}!"));
+
+    // 4. Forbidden cross-encoding controls must all produce `NotDef` both standalone and embedded.
+    let forbidden: &[char] = &[
+        '\u{180A}', // Standard Unicode Nirugu
+        '\u{180E}', // MVS
+        '\u{200C}', // ZWNJ
+        '\u{200D}', // ZWJ
+        '\u{FEFF}', // BOM
+    ];
+
+    for &ch in forbidden {
+        let cp = ch as u32;
+        let standalone = ch.to_string();
+
+        let glyphs = shaper.shape_glyphs(&standalone).unwrap();
+        assert_eq!(glyphs.len(), 1);
+        assert_eq!(
+            glyphs[0].entry,
+            CompiledGlyph::NotDef,
+            "shape_glyphs(standalone) must emit NotDef for U+{cp:04X}"
+        );
+
+        let pos = shaper.shape_positioned(&standalone).unwrap();
+        assert_eq!(
+            pos.diagnostics.notdef_count, 1,
+            "shape_positioned U+{cp:04X}"
+        );
+        assert!(
+            pos.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
+                cluster: 0,
+                codepoint: cp
+            }),
+            "expected NotDef issue for U+{cp:04X}: {:?}",
+            pos.diagnostics
+        );
+
+        let norm = shaper.normalize_text(&standalone).unwrap();
+        assert_eq!(
+            norm.diagnostics.notdef_count, 1,
+            "normalize_text U+{cp:04X}"
+        );
+        assert!(
+            norm.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
+                cluster: 0,
+                codepoint: cp
+            }),
+            "expected NotDef issue for U+{cp:04X}: {:?}",
+            norm.diagnostics
+        );
+
+        // Embedded inside a ZCode word must also emit `NotDef`.
+        let embedded = format!("\u{1865}{ch}\u{1867}");
+        let emb_glyphs = shaper.shape_glyphs(&embedded).unwrap();
+        assert_eq!(
+            emb_glyphs[1].entry,
+            CompiledGlyph::NotDef,
+            "shape_glyphs(embedded) must emit NotDef for U+{cp:04X}"
+        );
+        let emb_pos = shaper.shape_positioned(&embedded).unwrap();
+        assert_eq!(
+            emb_pos.diagnostics.notdef_count, 1,
+            "embedded pos U+{cp:04X}"
+        );
+        assert!(
+            emb_pos
+                .diagnostics
+                .issues
+                .contains(&DiagnosticIssue::NotDef {
+                    cluster: 1,
+                    codepoint: cp
+                }),
+            "embedded pos issue for U+{cp:04X}: {:?}",
+            emb_pos.diagnostics
+        );
+        let emb_norm = shaper.normalize_text(&embedded).unwrap();
+        assert_eq!(
+            emb_norm.diagnostics.notdef_count, 1,
+            "embedded norm U+{cp:04X}"
+        );
+        assert!(
+            emb_norm
+                .diagnostics
+                .issues
+                .contains(&DiagnosticIssue::NotDef {
+                    cluster: 1,
+                    codepoint: cp
+                }),
+            "embedded norm issue for U+{cp:04X}: {:?}",
+            emb_norm.diagnostics
+        );
+    }
+
+    // 5. Verify `next_has_zcode` no longer skips `U+200D` / `U+FEFF` after `U+202F`:
+    //    `U+202F` followed by `U+200D` + ZCode letter does NOT bind as `Mvs`, and `U+200D` flags `NotDef`.
+    for sep in ['\u{200D}', '\u{FEFF}'] {
+        let probe = format!("\u{1865}\u{1867}\u{202F}{sep}\u{186D}\u{1867}");
+        let pos = shaper.shape_positioned(&probe).unwrap();
+        assert_eq!(pos.diagnostics.notdef_count, 1);
+        assert!(
+            !pos.value.contains(&PositionedWrittenUnit::new(
+                WrittenUnit::Mvs,
+                UnitPosition::Control
+            )),
+            "U+202F must not look past U+{:04X} to bind as Mvs",
+            sep as u32
+        );
+    }
 }
