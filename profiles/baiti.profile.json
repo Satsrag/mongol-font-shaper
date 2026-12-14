@@ -3,7 +3,6 @@
   "id": "baiti",
   "description": "Microsoft Mongolian Baiti family profile (Unicode, owner-reviewed against Mongolian Baiti v5.53 Win10/11 post v3.0 nameless and cross-verified against v5.01 Win7 post v2.0 named) / 微软 Mongolian Baiti（白体）家族字形映射配置（Unicode，基于 Win10/11 v5.53 无字形名版人工逐条核验，并经 Win7 v5.01 具名版交叉验证）",
   "encoding_class": "unicode",
-  "language": "mn",
   "rules": [
     {
       "kind": "silent",

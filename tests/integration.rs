@@ -1054,7 +1054,6 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "menk-gb2010");
     assert_eq!(profile.encoding_class, EncodingClass::Unicode);
-    assert_eq!(profile.language, "mn");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 334);
@@ -1348,7 +1347,6 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "delehi-gb2010");
     assert_eq!(profile.encoding_class, EncodingClass::Unicode);
-    assert_eq!(profile.language, "mn");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 741);
@@ -1648,7 +1646,6 @@ fn builtin_oyun_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "oyun-gb2010");
     assert_eq!(profile.encoding_class, EncodingClass::Unicode);
-    assert_eq!(profile.language, "mn");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 643);
@@ -1941,7 +1938,6 @@ fn builtin_noto_1x_profile_contract_and_invariants() {
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "noto-1x");
     assert_eq!(profile.encoding_class, EncodingClass::Unicode);
-    assert_eq!(profile.language, "mn");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 521);
@@ -2247,7 +2243,6 @@ fn builtin_baiti_profile_contract_and_invariants() {
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "baiti");
     assert_eq!(profile.encoding_class, EncodingClass::Unicode);
-    assert_eq!(profile.language, "mn");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 542);

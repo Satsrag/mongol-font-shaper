@@ -67,7 +67,6 @@ Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots 
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
   "encoding_class": "unicode",
-  "language": "mn",
   "rules": [
     {
       "kind": "units",
