@@ -23,8 +23,7 @@ use crate::profile::{
     compile_profile_for_font, extract_font_identity_name, CompiledGlyph, EncodingClass, FontProfile,
 };
 use crate::zcode::{
-    is_zcode_nirugu, is_zcode_punctuation, split_zcode_shape_subchains, zcode_punctuation,
-    ZCodeChainItem, ZCodeShape,
+    is_zcode_nirugu, split_zcode_shape_subchains, zcode_punctuation, ZCodeChainItem, ZCodeShape,
 };
 
 /// Shared zero-dependency `mongol-norm` rule shaper/normalizer instance (`font` feature disabled).
@@ -263,57 +262,54 @@ impl FontShaper {
                 let mut out = Vec::with_capacity(chars.len());
                 for (idx, &ch) in chars.iter().enumerate() {
                     let gid = u16::try_from(ch as u32).unwrap_or(0);
-                    let (glyph_name, entry) = if let Some(shapes) = menk_char_shapes(ch) {
-                        let name = shapes
-                            .iter()
-                            .map(|s| s.name())
-                            .collect::<Vec<_>>()
-                            .join("+");
-                        let to_box = |pos: Position| -> Box<[PositionedWrittenUnit]> {
-                            shapes
+                    let (glyph_name, entry) = match classify_menk_pua_char(ch) {
+                        MenkCharKind::Shapes(shapes) => {
+                            let name = shapes
                                 .iter()
-                                .enumerate()
-                                .map(|(i, &s)| {
-                                    let p = if shapes.len() == 1 {
-                                        pos
-                                    } else if i == 0 {
-                                        match pos {
-                                            Position::Isol | Position::Init => Position::Init,
-                                            _ => Position::Medi,
-                                        }
-                                    } else if i + 1 == shapes.len() {
-                                        match pos {
-                                            Position::Isol | Position::Fina => Position::Fina,
-                                            _ => Position::Medi,
-                                        }
-                                    } else {
-                                        Position::Medi
-                                    };
-                                    s.to_utn57(p)
-                                })
+                                .map(|s| s.name())
                                 .collect::<Vec<_>>()
-                                .into_boxed_slice()
-                        };
-                        (
-                            Some(name),
-                            CompiledGlyph::Units {
-                                isol: to_box(Position::Isol),
-                                init: to_box(Position::Init),
-                                medi: to_box(Position::Medi),
-                                fina: to_box(Position::Fina),
-                            },
-                        )
-                    } else if is_menk_pua_nirugu(ch) {
-                        (
+                                .join("+");
+                            let to_box = |pos: Position| -> Box<[PositionedWrittenUnit]> {
+                                shapes
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, &s)| {
+                                        let p = if shapes.len() == 1 {
+                                            pos
+                                        } else if i == 0 {
+                                            match pos {
+                                                Position::Isol | Position::Init => Position::Init,
+                                                _ => Position::Medi,
+                                            }
+                                        } else if i + 1 == shapes.len() {
+                                            match pos {
+                                                Position::Isol | Position::Fina => Position::Fina,
+                                                _ => Position::Medi,
+                                            }
+                                        } else {
+                                            Position::Medi
+                                        };
+                                        s.to_utn57(p)
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .into_boxed_slice()
+                            };
+                            (
+                                Some(name),
+                                CompiledGlyph::Units {
+                                    isol: to_box(Position::Isol),
+                                    init: to_box(Position::Init),
+                                    medi: to_box(Position::Medi),
+                                    fina: to_box(Position::Fina),
+                                },
+                            )
+                        }
+                        MenkCharKind::Nirugu => (
                             Some("Nirugu".to_owned()),
                             CompiledGlyph::Control(WrittenUnit::Nirugu),
-                        )
-                    } else if is_menk_pua_passthrough(ch)
-                        || is_safe_external_passthrough(ch, EncodingClass::Pua)
-                    {
-                        (None, CompiledGlyph::Passthrough)
-                    } else {
-                        (None, CompiledGlyph::NotDef)
+                        ),
+                        MenkCharKind::Passthrough => (None, CompiledGlyph::Passthrough),
+                        MenkCharKind::NotDef => (None, CompiledGlyph::NotDef),
                     };
                     out.push(ShapedGlyphRecord {
                         glyph_id: gid,
@@ -329,40 +325,33 @@ impl FontShaper {
                 let mut out = Vec::with_capacity(chars.len());
                 for (idx, &ch) in chars.iter().enumerate() {
                     let gid = u16::try_from(ch as u32).unwrap_or(0);
-                    let (glyph_name, entry) = if is_zcode_nirugu(ch) {
-                        (
+                    let (glyph_name, entry) = match classify_zcode_char(ch) {
+                        ZCodeCharKind::Nirugu => (
                             Some("Nirugu".to_owned()),
                             CompiledGlyph::Control(WrittenUnit::Nirugu),
-                        )
-                    } else if let Some(shape) = ZCodeShape::from_char(ch) {
-                        let to_box = |pos: Position| -> Box<[PositionedWrittenUnit]> {
-                            vec![shape.to_utn57(pos)].into_boxed_slice()
-                        };
-                        (
-                            Some(shape.name().to_owned()),
-                            CompiledGlyph::Units {
-                                isol: to_box(Position::Isol),
-                                init: to_box(Position::Init),
-                                medi: to_box(Position::Medi),
-                                fina: to_box(Position::Fina),
-                            },
-                        )
-                    } else if ch == '\u{202F}' {
-                        (
+                        ),
+                        ZCodeCharKind::Shape(shape) => {
+                            let to_box = |pos: Position| -> Box<[PositionedWrittenUnit]> {
+                                vec![shape.to_utn57(pos)].into_boxed_slice()
+                            };
+                            (
+                                Some(shape.name().to_owned()),
+                                CompiledGlyph::Units {
+                                    isol: to_box(Position::Isol),
+                                    init: to_box(Position::Init),
+                                    medi: to_box(Position::Medi),
+                                    fina: to_box(Position::Fina),
+                                },
+                            )
+                        }
+                        ZCodeCharKind::Nnbsp => (
                             Some("Mvs".to_owned()),
                             CompiledGlyph::Control(WrittenUnit::Mvs),
-                        )
-                    } else if is_zcode_punctuation(ch)
-                        // `z52.otf` natively passes through all 10 standard Mongolian punctuation marks `U+1800..=U+1809`
-                        // (including `U+1807`, alongside `is_safe_external_passthrough`) with built-in bearings,
-                        // in addition to the 21 overloaded punctuation codepoints `U+184F..=U+1863`.
-                        // `z52.otf` 除 21 个重载标点 `U+184F..=U+1863` 外，原生直接透传自带边距的 `U+1800..=U+1809` 全部 10 个传统蒙文标点（含 `U+1807`）。
-                        || ch == '\u{1807}'
-                        || is_safe_external_passthrough(ch, EncodingClass::Z52)
-                    {
-                        (None, CompiledGlyph::Passthrough)
-                    } else {
-                        (None, CompiledGlyph::NotDef)
+                        ),
+                        ZCodeCharKind::MappedPunctuation(_) | ZCodeCharKind::Passthrough => {
+                            (None, CompiledGlyph::Passthrough)
+                        }
+                        ZCodeCharKind::NotDef => (None, CompiledGlyph::NotDef),
                     };
                     out.push(ShapedGlyphRecord {
                         glyph_id: gid,
@@ -1375,6 +1364,26 @@ fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
 // ============================================================================
 
 #[derive(Clone, Copy)]
+enum MenkCharKind {
+    Shapes(&'static [MenkShape]),
+    Nirugu,
+    Passthrough,
+    NotDef,
+}
+
+fn classify_menk_pua_char(ch: char) -> MenkCharKind {
+    if let Some(shapes) = menk_char_shapes(ch) {
+        MenkCharKind::Shapes(shapes)
+    } else if is_menk_pua_nirugu(ch) {
+        MenkCharKind::Nirugu
+    } else if is_menk_pua_passthrough(ch) || is_safe_external_passthrough(ch, EncodingClass::Pua) {
+        MenkCharKind::Passthrough
+    } else {
+        MenkCharKind::NotDef
+    }
+}
+
+#[derive(Clone, Copy)]
 enum MenkRunToken {
     Letter { cluster: usize, ch: char },
     Nirugu,
@@ -1397,44 +1406,47 @@ fn analyze_menk_pua_text(text: &str, keep_detail: bool) -> TextAnalysis {
     let mut current_run: Option<ActiveMenkRun> = None;
 
     for (idx, &ch) in chars.iter().enumerate() {
-        if menk_char_shapes(ch).is_some() {
-            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(MenkRunToken::Letter { cluster: idx, ch });
-            continue;
+        match classify_menk_pua_char(ch) {
+            MenkCharKind::Shapes(_) => {
+                let run = current_run.get_or_insert_with(|| ActiveMenkRun {
+                    start_cluster: idx,
+                    raw_slice: String::new(),
+                    tokens: Vec::new(),
+                });
+                run.raw_slice.push(ch);
+                run.tokens.push(MenkRunToken::Letter { cluster: idx, ch });
+            }
+            MenkCharKind::Nirugu => {
+                let run = current_run.get_or_insert_with(|| ActiveMenkRun {
+                    start_cluster: idx,
+                    raw_slice: String::new(),
+                    tokens: Vec::new(),
+                });
+                run.raw_slice.push(ch);
+                run.tokens.push(MenkRunToken::Nirugu);
+            }
+            MenkCharKind::Passthrough => {
+                if let Some(finished) = current_run.take() {
+                    finalize_menk_pua_run(finished, &mut segments, &mut diagnostics, keep_detail);
+                }
+                let mut buf = [0u8; 4];
+                push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
+            }
+            MenkCharKind::NotDef => {
+                if let Some(finished) = current_run.take() {
+                    finalize_menk_pua_run(finished, &mut segments, &mut diagnostics, keep_detail);
+                }
+                diagnostics.push(
+                    DiagnosticIssue::NotDef {
+                        cluster: idx,
+                        codepoint: ch as u32,
+                    },
+                    keep_detail,
+                );
+                let mut buf = [0u8; 4];
+                push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
+            }
         }
-
-        if is_menk_pua_nirugu(ch) {
-            let run = current_run.get_or_insert_with(|| ActiveMenkRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(MenkRunToken::Nirugu);
-            continue;
-        }
-
-        if let Some(finished) = current_run.take() {
-            finalize_menk_pua_run(finished, &mut segments, &mut diagnostics, keep_detail);
-        }
-
-        if !is_menk_pua_passthrough(ch) && !is_safe_external_passthrough(ch, EncodingClass::Pua) {
-            diagnostics.push(
-                DiagnosticIssue::NotDef {
-                    cluster: idx,
-                    codepoint: ch as u32,
-                },
-                keep_detail,
-            );
-        }
-
-        let mut buf = [0u8; 4];
-        push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
     }
 
     if let Some(finished) = current_run.take() {
@@ -1614,6 +1626,36 @@ fn finalize_menk_pua_run(
 // ============================================================================
 
 #[derive(Clone, Copy)]
+enum ZCodeCharKind {
+    Nirugu,
+    Shape(ZCodeShape),
+    Nnbsp,
+    MappedPunctuation(char),
+    Passthrough,
+    NotDef,
+}
+
+fn classify_zcode_char(ch: char) -> ZCodeCharKind {
+    if is_zcode_nirugu(ch) {
+        ZCodeCharKind::Nirugu
+    } else if let Some(shape) = ZCodeShape::from_char(ch) {
+        ZCodeCharKind::Shape(shape)
+    } else if ch == '\u{202F}' {
+        ZCodeCharKind::Nnbsp
+    } else if let Some(mapped) = zcode_punctuation(ch) {
+        ZCodeCharKind::MappedPunctuation(mapped)
+    } else if ch == '\u{1807}' || is_safe_external_passthrough(ch, EncodingClass::Z52) {
+        // `z52.otf` natively passes through all 10 standard Mongolian punctuation marks `U+1800..=U+1809`
+        // (including `U+1807`, alongside `is_safe_external_passthrough`) with built-in bearings,
+        // in addition to the 21 overloaded punctuation codepoints `U+184F..=U+1863`.
+        // `z52.otf` 除 21 个重载标点 `U+184F..=U+1863` 外，原生直接透传自带边距的 `U+1800..=U+1809` 全部 10 个传统蒙文标点（含 `U+1807`）。
+        ZCodeCharKind::Passthrough
+    } else {
+        ZCodeCharKind::NotDef
+    }
+}
+
+#[derive(Clone, Copy)]
 enum ZCodeRunToken {
     Shape { cluster: usize, shape: ZCodeShape },
     Control { cluster: usize, unit: WrittenUnit },
@@ -1640,81 +1682,78 @@ fn analyze_zcode_text(text: &str, keep_detail: bool) -> TextAnalysis {
     let mut current_run: Option<ActiveZCodeRun> = None;
 
     for (idx, &ch) in chars.iter().enumerate() {
-        let next_has_zcode = chars.get(idx + 1).is_some_and(|&c| is_zcode_core_char(c));
-
-        if is_zcode_nirugu(ch) {
-            let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(ZCodeRunToken::Control {
-                cluster: idx,
-                unit: WrittenUnit::Nirugu,
-            });
-            continue;
-        }
-
-        if let Some(shape) = ZCodeShape::from_char(ch) {
-            let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(ZCodeRunToken::Shape {
-                cluster: idx,
-                shape,
-            });
-            continue;
-        }
-
-        // Only bind NNBSP (`U+202F`) into an active ZCode run when a ZCode letter immediately follows;
-        // NNBSP used as visual bearing around ZCode punctuation (`U+184F..=U+1863`) passes through.
-        if ch == '\u{202F}' && current_run.is_some() && next_has_zcode {
-            let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
-                start_cluster: idx,
-                raw_slice: String::new(),
-                tokens: Vec::new(),
-            });
-            run.raw_slice.push(ch);
-            run.tokens.push(ZCodeRunToken::Control {
-                cluster: idx,
-                unit: WrittenUnit::Mvs,
-            });
-            continue;
-        }
-
-        if let Some(finished) = current_run.take() {
-            finalize_zcode_run(finished, &mut segments, &mut diagnostics, keep_detail);
-        }
-
-        if let Some(mapped_punct) = zcode_punctuation(ch) {
-            let mut buf = [0u8; 4];
-            push_passthrough(&mut segments, mapped_punct.encode_utf8(&mut buf));
-            continue;
-        }
-
-        // `z52.otf` natively passes through all 10 standard Mongolian punctuation marks `U+1800..=U+1809`
-        // (including `U+1807`, alongside `is_safe_external_passthrough`) with built-in bearings,
-        // in addition to the 21 overloaded punctuation codepoints `U+184F..=U+1863`.
-        // `z52.otf` 除 21 个重载标点 `U+184F..=U+1863` 外，原生直接透传自带边距的 `U+1800..=U+1809` 全部 10 个传统蒙文标点（含 `U+1807`）。
-        if ch != '\u{1807}'
-            && ch != '\u{202F}'
-            && !is_safe_external_passthrough(ch, EncodingClass::Z52)
-        {
-            diagnostics.push(
-                DiagnosticIssue::NotDef {
+        match classify_zcode_char(ch) {
+            ZCodeCharKind::Nirugu => {
+                let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
+                    start_cluster: idx,
+                    raw_slice: String::new(),
+                    tokens: Vec::new(),
+                });
+                run.raw_slice.push(ch);
+                run.tokens.push(ZCodeRunToken::Control {
                     cluster: idx,
-                    codepoint: ch as u32,
-                },
-                keep_detail,
-            );
+                    unit: WrittenUnit::Nirugu,
+                });
+            }
+            ZCodeCharKind::Shape(shape) => {
+                let run = current_run.get_or_insert_with(|| ActiveZCodeRun {
+                    start_cluster: idx,
+                    raw_slice: String::new(),
+                    tokens: Vec::new(),
+                });
+                run.raw_slice.push(ch);
+                run.tokens.push(ZCodeRunToken::Shape {
+                    cluster: idx,
+                    shape,
+                });
+            }
+            ZCodeCharKind::Nnbsp => {
+                // Only bind NNBSP (`U+202F`) into an active ZCode run when a ZCode letter immediately follows;
+                // NNBSP used as visual bearing around ZCode punctuation (`U+184F..=U+1863`) passes through.
+                let next_has_zcode = chars.get(idx + 1).is_some_and(|&c| is_zcode_core_char(c));
+                if let Some(run) = current_run.as_mut().filter(|_| next_has_zcode) {
+                    run.raw_slice.push(ch);
+                    run.tokens.push(ZCodeRunToken::Control {
+                        cluster: idx,
+                        unit: WrittenUnit::Mvs,
+                    });
+                } else {
+                    if let Some(finished) = current_run.take() {
+                        finalize_zcode_run(finished, &mut segments, &mut diagnostics, keep_detail);
+                    }
+                    let mut buf = [0u8; 4];
+                    push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
+                }
+            }
+            ZCodeCharKind::MappedPunctuation(mapped_punct) => {
+                if let Some(finished) = current_run.take() {
+                    finalize_zcode_run(finished, &mut segments, &mut diagnostics, keep_detail);
+                }
+                let mut buf = [0u8; 4];
+                push_passthrough(&mut segments, mapped_punct.encode_utf8(&mut buf));
+            }
+            ZCodeCharKind::Passthrough => {
+                if let Some(finished) = current_run.take() {
+                    finalize_zcode_run(finished, &mut segments, &mut diagnostics, keep_detail);
+                }
+                let mut buf = [0u8; 4];
+                push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
+            }
+            ZCodeCharKind::NotDef => {
+                if let Some(finished) = current_run.take() {
+                    finalize_zcode_run(finished, &mut segments, &mut diagnostics, keep_detail);
+                }
+                diagnostics.push(
+                    DiagnosticIssue::NotDef {
+                        cluster: idx,
+                        codepoint: ch as u32,
+                    },
+                    keep_detail,
+                );
+                let mut buf = [0u8; 4];
+                push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
+            }
         }
-
-        let mut buf = [0u8; 4];
-        push_passthrough(&mut segments, ch.encode_utf8(&mut buf));
     }
 
     if let Some(finished) = current_run.take() {
