@@ -17,7 +17,7 @@ use harfrust::{
 };
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
-use super::run::{Control, Letter, RunBuilder, Slots, TextAnalysis, Token};
+use super::run::{Control, Letter, RunBuilder, Slots, Token};
 use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::{CompiledGlyph, EncodingClass};
@@ -94,40 +94,23 @@ pub(super) fn glyph_records(
         .collect())
 }
 
-pub(super) fn analyze(
-    cf: &CompiledFont,
+pub(super) fn tokenize<'a>(
+    cf: &'a CompiledFont,
     encoding: EncodingClass,
-    text: &str,
-    keep_detail: bool,
-) -> Result<TextAnalysis, Error> {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.is_empty() {
-        return Ok(TextAnalysis {
-            chars,
-            segments: Vec::new(),
-            diagnostics: Default::default(),
-            keep_detail,
-        });
-    }
-
-    let glyphs = run_harfrust(cf, &chars)?;
+    chars: &[char],
+    builder: &mut RunBuilder<'a>,
+) -> Result<(), Error> {
+    let glyphs = run_harfrust(cf, chars)?;
     let groups = group_by_cluster(&glyphs, chars.len());
-    let mut builder = RunBuilder::new(&chars, keep_detail);
 
     if let Some(first) = groups.first().filter(|g| g.start > 0) {
         builder.passthrough(0..first.start);
     }
     for (i, group) in groups.iter().enumerate() {
-        shape_group(&mut builder, cf, encoding, &chars, group, groups.get(i + 1));
+        shape_group(builder, cf, encoding, chars, group, groups.get(i + 1));
     }
 
-    let (segments, diagnostics) = builder.finish();
-    Ok(TextAnalysis {
-        chars,
-        segments,
-        diagnostics,
-        keep_detail,
-    })
+    Ok(())
 }
 
 // ----------------------------------------------------------------------------
