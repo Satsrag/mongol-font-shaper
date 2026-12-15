@@ -21,6 +21,16 @@
 //! 后端不涉及位置与校验。② run 收尾（`run.rs` 的 `write_run`）：合并控制符 → 切子链 → 判断左右是否相连
 //! （相邻 `Nirugu` 或夹着 `ZWJ`）→ 按位置取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`。
 //! ③ 输出（本文件的 `FontShaper::render`）：四种公开输出共用同一次 segments 遍历，各取所需。
+//!
+//! Data hierarchy: input text is split into Mongolian and non-Mongolian `Segment`s → each
+//! contiguous Mongolian stretch is a `Run` → backends tokenize a `Run` into `Token`s
+//! (controls + `Letter`s) → finishing groups uninterrupted `Letter`s into joined `Chain`s →
+//! each `Letter`'s position in its `Chain` selects from its four-position `Slots` table to
+//! emit the final UTN #57 written units.
+//!
+//! 整段文本先按蒙文/非蒙文切成 `Segment` → 每段连续蒙文是一个 `Run` → 后端把 `Run` 拆成一串
+//! `Token`（控制符 + `Letter`）→ 结算时把连续不断笔的 `Letter` 聚成一条条 `Chain` → 按每个
+//! `Letter` 在 `Chain` 里的位置去查它的 `Slots` 四格表，拿出最终的 UTN #57 字形单元。
 
 mod builtin;
 mod font;
