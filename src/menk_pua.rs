@@ -1072,24 +1072,6 @@ pub const fn menk_char_letter(ch: char, k_letter: KLetter) -> Option<char> {
     }
 }
 
-/// Compute the positional slot (`Isol`, `Init`, `Medi`, `Fina`) of element `index` in a sub-chain of length `count`.
-///
-/// 计算长度为 `count` 的子链中第 `index` 个元素所处的位置槽位（`Isol`、`Init`、`Medi`、`Fina`）。
-const fn slot_position(index: usize, count: usize) -> Position {
-    match (index, count) {
-        (0, 1) => Position::Isol,
-        (0, _) => Position::Init,
-        _ if index + 1 == count => Position::Fina,
-        _ => Position::Medi,
-    }
-}
-
-fn flush_chain<T>(chains: &mut Vec<Vec<T>>, current: &mut Vec<T>) {
-    if !current.is_empty() {
-        chains.push(std::mem::take(current));
-    }
-}
-
 /// Transcribe a Menk PUA word (`U+E264..=U+E34F`) into its single-character Mongolian Latin
 /// spelling (`ë`, `ŋ`, `ħ`, `ř`, `ł`, `ẑ`, `ĉ`).
 ///
@@ -1161,72 +1143,5 @@ pub fn parse_menk_shapes(shape_str: &str) -> Result<Vec<MenkShape>, MenkShapeErr
 /// 2. [`MenkShape::Aa`]: joins onto `A_INIT | A_MEDI | I | O` as `Aa:fina`, otherwise detaches as `Aa:isol`;
 /// 3. [`is_menk_char_only_fina`]: flushes the current sub-chain after a strictly final glyph.
 pub fn menk_word_to_utn57(word: &str) -> Result<Vec<PositionedWrittenUnit>, MenkShapeError> {
-    let mut chains: Vec<Vec<MenkShape>> = Vec::new();
-    let mut current: Vec<MenkShape> = Vec::new();
-    let mut total_shapes = 0usize;
-
-    for (index, character) in word.chars().enumerate() {
-        let shapes = menk_char_shapes(character).ok_or(MenkShapeError { index, character })?;
-        total_shapes += shapes.len();
-
-        if is_menk_char_only_init(character) {
-            flush_chain(&mut chains, &mut current);
-        }
-        for &shape in shapes {
-            if shape == MenkShape::Aa
-                && !matches!(
-                    current.last(),
-                    Some(MenkShape::A_INIT | MenkShape::A_MEDI | MenkShape::I | MenkShape::O)
-                )
-            {
-                flush_chain(&mut chains, &mut current);
-            }
-            current.push(shape);
-        }
-        if is_menk_char_only_fina(character) {
-            flush_chain(&mut chains, &mut current);
-        }
-    }
-    flush_chain(&mut chains, &mut current);
-
-    let mut out = Vec::with_capacity(total_shapes);
-    for chain in &chains {
-        let len = chain.len();
-        for (i, &shape) in chain.iter().enumerate() {
-            out.push(shape.to_utn57(slot_position(i, len)));
-        }
-    }
-    Ok(out)
-}
-
-/// Partition a slice of `(cluster, menk_char)` items (all verified in `U+E264..=U+E34F`) into
-/// sub-chains of `(cluster, MenkShape)` using the exact `menk_word_to_utn57` splitting rules.
-pub(crate) fn split_menk_char_subchains(chars: &[(usize, char)]) -> Vec<Vec<(usize, MenkShape)>> {
-    let mut chains: Vec<Vec<(usize, MenkShape)>> = Vec::new();
-    let mut current: Vec<(usize, MenkShape)> = Vec::new();
-
-    for &(cluster, character) in chars {
-        let Some(shapes) = menk_char_shapes(character) else {
-            continue;
-        };
-        if is_menk_char_only_init(character) {
-            flush_chain(&mut chains, &mut current);
-        }
-        for &shape in shapes {
-            if shape == MenkShape::Aa
-                && !matches!(
-                    current.last().map(|&(_, s)| s),
-                    Some(MenkShape::A_INIT | MenkShape::A_MEDI | MenkShape::I | MenkShape::O)
-                )
-            {
-                flush_chain(&mut chains, &mut current);
-            }
-            current.push((cluster, shape));
-        }
-        if is_menk_char_only_fina(character) {
-            flush_chain(&mut chains, &mut current);
-        }
-    }
-    flush_chain(&mut chains, &mut current);
-    chains
+    crate::shaper::menk_word_units(word)
 }

@@ -4,9 +4,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use harfrust::{
-    shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Script, ShapeOptions, ShaperFont,
-};
+use harfrust::{shape, Font, ShapeOptions, ShaperFont};
 use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 use read_fonts::tables::name::NameId;
 use read_fonts::types::GlyphId;
@@ -763,18 +761,7 @@ pub(crate) fn run_single_probe(
     probe: &ShapingProbe,
 ) -> Option<u16> {
     let chars: Vec<char> = probe.text.chars().collect();
-    let mut buffer = Buffer::new();
-    buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
-    buffer.set_flags(
-        BufferFlags::BEGINNING_OF_TEXT
-            | BufferFlags::END_OF_TEXT
-            | BufferFlags::PRESERVE_DEFAULT_IGNORABLES,
-    );
-    for (idx, &ch) in chars.iter().enumerate() {
-        buffer.push(ch as u32, idx as u32);
-    }
-    buffer.set_direction(Direction::LeftToRight);
-    buffer.set_script(Some(Script::MONGOLIAN));
+    let mut buffer = crate::shaper::mongolian_buffer(chars.iter().copied());
     buffer.set_language(Some(crate::shaper::mng_language().clone()));
     shape(shaper_font, &mut buffer, ShapeOptions::new()).ok()?;
 

@@ -11,9 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use harfrust::{
-    shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Script, ShapeOptions, ShaperFont,
-};
+use harfrust::{shape, Font, ShapeOptions, ShaperFont};
 use mongol_norm::{Position, PositionedWrittenUnit, TokenDetail, UnitPosition, WrittenUnit};
 use read_fonts::collections::IntSet;
 use read_fonts::model::glyph::outline::OutlinePen;
@@ -1808,18 +1806,7 @@ fn push_gid_probe(probes: &mut Vec<ShapingProbe>, candidate: ShapingProbe) {
 }
 
 fn shape_probe_raw(shaper_font: &ShaperFont<'_, '_>, text: &str) -> Option<Vec<(u16, usize)>> {
-    let mut buffer = Buffer::new();
-    buffer.set_cluster_level(ClusterLevel::MonotoneCharacters);
-    buffer.set_flags(
-        BufferFlags::BEGINNING_OF_TEXT
-            | BufferFlags::END_OF_TEXT
-            | BufferFlags::PRESERVE_DEFAULT_IGNORABLES,
-    );
-    for (idx, ch) in text.chars().enumerate() {
-        buffer.push(ch as u32, idx as u32);
-    }
-    buffer.set_direction(Direction::LeftToRight);
-    buffer.set_script(Some(Script::MONGOLIAN));
+    let mut buffer = crate::shaper::mongolian_buffer(text.chars());
     buffer.set_language(Some(crate::shaper::mng_language().clone()));
     shape(shaper_font, &mut buffer, ShapeOptions::new()).ok()?;
     let mut out = Vec::with_capacity(buffer.len());
