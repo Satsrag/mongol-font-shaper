@@ -13,14 +13,14 @@
 //! 2. **Finish each run** (`run.rs`, `write_run`): merge controls → cut letters into sub-chains
 //!    → decide whether each joins its neighbours (`Nirugu` next to it, or a `ZWJ` between) →
 //!    pick units by position → validate → write → drop redundant / dangling `Mvs`.
-//! 3. **Render** (this file, `Shaper::render`): the four public outputs share one walk over
-//!    the segments; each asks for exactly what it needs (canonical units and/or normalized text).
+//! 3. **Emit** (this file): each output method walks the segments once directly, emitting
+//!    positioned units, canonical units, or normalized UTN #57 text.
 //!
 //! 管线：① 分词（`font.rs` / `builtin.rs`）：各引擎（`Engine`）把输入切成透传文本与由 token 组成的蒙文 run，
 //! 字母带四个位置的 units、“开始新子链”标志与可选的固有缺陷，控制符只有 `Mvs`、`Nirugu`、`Zwnj`，
 //! 引擎不涉及位置与校验。② run 收尾（`run.rs` 的 `write_run`）：合并控制符 → 切子链 → 判断左右是否相连
 //! （相邻 `Nirugu` 或夹着 `ZWJ`）→ 按位置取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`。
-//! ③ 输出（本文件的 `Shaper::render`）：四种公开输出共用同一次 segments 遍历，各取所需。
+//! ③ 输出（本文件）：各公开输出方法直接单次遍历 segments，按需产出带位置 units、标准 units 或规范化文本。
 //!
 //! Data hierarchy: input text is split into Mongolian and non-Mongolian `Segment`s → each
 //! contiguous Mongolian stretch is a `Run` → engines tokenize a `Run` into `Token`s
@@ -48,7 +48,7 @@ use crate::profile::{
     compile_profile_for_font, extract_font_identity_name, CompiledGlyph, EncodingClass, FontProfile,
 };
 use font::CompiledFont;
-use run::{Segment, TextAnalysis};
+use run::{RunBuilder, Segment, ShapedRun};
 
 pub(crate) use builtin::{menk_word_units, zcode_word_units};
 pub(crate) use font::mongolian_buffer;
@@ -258,45 +258,40 @@ impl Shaper {
         &self,
         text: &str,
     ) -> Result<ShapedOutput<Vec<PositionedWrittenUnit>>, Error> {
-        let analysis = self.analyze(text, true, Render::default())?;
-        let value = analysis
-            .segments
+        let chars: Vec<char> = text.chars().collect();
+        let (segments, diagnostics) = self.segments(&chars, true)?;
+        let value = segments
             .into_iter()
             .filter_map(Segment::into_run)
             .flat_map(|run| run.units)
             .collect();
-        Ok(ShapedOutput {
-            value,
-            diagnostics: analysis.diagnostics,
-        })
+        Ok(ShapedOutput { value, diagnostics })
     }
 
     /// Output 2: Shape `text` into canonical [`WrittenUnit`] sequences (matching `mongol-norm`'s contract).
     /// 输出格式 2：将输入文本塑形为标准 [`WrittenUnit`] 序列（与 `mongol-norm` 输出契约对齐）。
     pub fn shape_units(&self, text: &str) -> Result<ShapedOutput<Vec<WrittenUnit>>, Error> {
-        let analysis = self.analyze(text, true, Render::canonical())?;
-        let value = analysis
-            .segments
+        let chars: Vec<char> = text.chars().collect();
+        let (segments, mut diagnostics) = self.segments(&chars, true)?;
+        let value = segments
             .into_iter()
             .filter_map(Segment::into_run)
-            .flat_map(|run| run.canonical)
+            .flat_map(|run| canonical_run(&run, &mut diagnostics))
             .collect();
-        Ok(ShapedOutput {
-            value,
-            diagnostics: analysis.diagnostics,
-        })
+        Ok(ShapedOutput { value, diagnostics })
     }
 
     /// Convenience helper formatting [`Shaper::shape_units`] with `+`, preserving passthrough spans.
     /// 便捷输出函数：将每个词段的 `WrittenUnit` 用 `+` 连接，多词之间保留透传片段。
     pub fn shape_units_str(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
-        let analysis = self.analyze(text, true, Render::canonical())?;
+        let chars: Vec<char> = text.chars().collect();
+        let (segments, mut diagnostics) = self.segments(&chars, true)?;
         let mut value = String::with_capacity(text.len() * 2);
-        for segment in &analysis.segments {
+        for segment in &segments {
             match segment {
                 Segment::Passthrough(s) => value.push_str(s),
                 Segment::Run(run) => {
-                    for (i, unit) in run.canonical.iter().enumerate() {
+                    for (i, unit) in canonical_run(run, &mut diagnostics).iter().enumerate() {
                         if i > 0 {
                             value.push('+');
                         }
@@ -305,10 +300,7 @@ impl Shaper {
                 }
             }
         }
-        Ok(ShapedOutput {
-            value,
-            diagnostics: analysis.diagnostics,
-        })
+        Ok(ShapedOutput { value, diagnostics })
     }
 
     /// Output 3: Convert complete text into canonical UTN #57 Mongolian Unicode text, preserving
@@ -326,117 +318,74 @@ impl Shaper {
     }
 
     fn normalize(&self, text: &str, keep_detail: bool) -> Result<ShapedOutput<String>, Error> {
-        let analysis = self.analyze(text, keep_detail, Render::text())?;
+        let chars: Vec<char> = text.chars().collect();
+        let (segments, mut diagnostics) = self.segments(&chars, keep_detail)?;
+        let shaper = utn57_shaper();
         let mut value = String::with_capacity(text.len());
-        for segment in &analysis.segments {
+        for segment in &segments {
             match segment {
                 Segment::Passthrough(s) => value.push_str(s),
-                Segment::Run(run) => value.push_str(&run.text),
+                Segment::Run(run) => {
+                    match shaper
+                        .normalize_positioned_written_units(&run.units)
+                        .or_else(|_| shaper.normalize_written_units(&plain_units(&run.units)))
+                    {
+                        Ok(normalized) => value.push_str(&normalized),
+                        Err(err) => {
+                            let detail = if keep_detail {
+                                err.to_string()
+                            } else {
+                                String::new()
+                            };
+                            diagnostics.push(
+                                DiagnosticIssue::NormalizationFallback {
+                                    cluster: run.start,
+                                    detail,
+                                },
+                                keep_detail,
+                            );
+                            value.extend(&chars[run.start..run.end]);
+                        }
+                    }
+                }
             }
         }
-        Ok(ShapedOutput {
-            value,
-            diagnostics: analysis.diagnostics,
-        })
+        Ok(ShapedOutput { value, diagnostics })
     }
 
-    /// Steps 1–3 of the pipeline: tokenize with the engine, finish runs, render what `render` asks.
-    /// 管线第 1–3 步：由引擎分词、run 收尾、按 `render` 的要求输出。
-    fn analyze(
+    /// Steps 1–2 of the pipeline: tokenize with the engine and finish each Mongolian run.
+    /// 管线第 1–2 步：由引擎分词并完成每段蒙文 run 的收尾。
+    fn segments(
         &self,
-        text: &str,
+        chars: &[char],
         keep_detail: bool,
-        render: Render,
-    ) -> Result<TextAnalysis, Error> {
-        let mut analysis = match &self.engine {
-            Engine::Font(cf) => font::analyze(cf, self.encoding_class, text, keep_detail)?,
-            Engine::MenkPua => builtin::analyze_menk(text, keep_detail),
-            Engine::ZCode => builtin::analyze_zcode(text, keep_detail),
-        };
-        analysis.render(render);
-        Ok(analysis)
-    }
-}
-
-/// Which outputs each Mongolian run is rendered into besides its positioned units. Asking for
-/// both reuses one analysis for canonical units and normalized text.
-///
-/// 除带位置的 units 外，每个蒙文 run 还要输出什么。两者同时要求时，共用同一次分析得到
-/// canonical units 与规范化文本。
-#[derive(Clone, Copy, Default)]
-struct Render {
-    canonical: bool,
-    text: bool,
-}
-
-impl Render {
-    fn canonical() -> Self {
-        Self {
-            canonical: true,
-            text: false,
+    ) -> Result<(Vec<Segment>, Diagnostics), Error> {
+        if chars.is_empty() {
+            return Ok((Vec::new(), Diagnostics::default()));
         }
-    }
-
-    fn text() -> Self {
-        Self {
-            canonical: false,
-            text: true,
+        let mut builder = RunBuilder::new(chars, keep_detail);
+        match &self.engine {
+            Engine::Font(cf) => font::tokenize(cf, self.encoding_class, chars, &mut builder)?,
+            Engine::MenkPua => builtin::tokenize_menk(chars, &mut builder),
+            Engine::ZCode => builtin::tokenize_zcode(chars, &mut builder),
         }
+        Ok(builder.finish())
     }
 }
 
-impl TextAnalysis {
-    /// The one walk over the segments shared by all outputs. Normalization failures are reported
-    /// here: `canonical` reports as soon as the positioned form fails (and falls back to plain
-    /// units); `text` reports only when both the positioned and the plain form fail (and falls
-    /// back to the source text).
-    ///
-    /// 所有输出共用的唯一一次 segments 遍历，规范化失败在此报告：`canonical` 在带位置形式失败时即报告
-    /// 并回退为无位置 units；`text` 仅在带位置与无位置形式都失败时报告并回退为原文。
-    fn render(&mut self, render: Render) {
-        let shaper = utn57_shaper();
-        for segment in &mut self.segments {
-            let Segment::Run(run) = segment else {
-                continue;
-            };
-            if render.canonical {
-                run.canonical = match shaper.canonical_positioned_units(&run.units) {
-                    Ok(canonical) => canonical,
-                    Err(err) => {
-                        self.diagnostics.push(
-                            DiagnosticIssue::NormalizationFallback {
-                                cluster: run.start,
-                                detail: err.to_string(),
-                            },
-                            true,
-                        );
-                        shaper.canonical_units(&plain_units(&run.units))
-                    }
-                };
-            }
-            if render.text {
-                run.text = match shaper
-                    .normalize_positioned_written_units(&run.units)
-                    .or_else(|_| shaper.normalize_written_units(&plain_units(&run.units)))
-                {
-                    Ok(text) => text,
-                    Err(err) => {
-                        let detail = if self.keep_detail {
-                            err.to_string()
-                        } else {
-                            String::new()
-                        };
-                        self.diagnostics.push(
-                            DiagnosticIssue::NormalizationFallback {
-                                cluster: run.start,
-                                detail,
-                            },
-                            self.keep_detail,
-                        );
-                        self.chars[run.start..run.end].iter().collect()
-                    }
-                };
-            }
+fn canonical_run(run: &ShapedRun, diagnostics: &mut Diagnostics) -> Vec<WrittenUnit> {
+    let shaper = utn57_shaper();
+    match shaper.canonical_positioned_units(&run.units) {
+        Ok(canonical) => canonical,
+        Err(err) => {
+            diagnostics.push(
+                DiagnosticIssue::NormalizationFallback {
+                    cluster: run.start,
+                    detail: err.to_string(),
+                },
+                true,
+            );
+            shaper.canonical_units(&plain_units(&run.units))
         }
     }
 }

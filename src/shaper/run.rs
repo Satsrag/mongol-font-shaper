@@ -197,19 +197,6 @@ pub(super) struct ShapedRun {
     pub start: usize,
     pub end: usize,
     pub units: Vec<PositionedWrittenUnit>,
-    /// Filled by `Shaper::render` when requested.
-    /// 由 `Shaper::render` 按需填充。
-    pub canonical: Vec<WrittenUnit>,
-    pub text: String,
-}
-
-/// Result of analysing one input text.
-/// 一段输入文本的分析结果。
-pub(super) struct TextAnalysis {
-    pub chars: Vec<char>,
-    pub segments: Vec<Segment>,
-    pub diagnostics: Diagnostics,
-    pub keep_detail: bool,
 }
 
 struct Run<'a> {
@@ -313,8 +300,6 @@ impl<'a> RunBuilder<'a> {
                 start: run.start,
                 end: run.end,
                 units,
-                canonical: Vec::new(),
-                text: String::new(),
             }));
         }
     }

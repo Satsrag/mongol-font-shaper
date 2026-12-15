@@ -14,8 +14,9 @@
 use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
 
 use super::font::is_safe_external_passthrough;
-use super::run::{slot_position, write_run, Control, Defect, Letter, Report, RunBuilder, Slots};
-use super::run::{TextAnalysis, Token};
+use super::run::{
+    slot_position, write_run, Control, Defect, Letter, Report, RunBuilder, Slots, Token,
+};
 use super::ShapedGlyphRecord;
 use crate::menk_pua::{
     is_menk_char_only_fina, is_menk_char_only_init, is_menk_pua_nirugu, is_menk_pua_passthrough,
@@ -104,9 +105,7 @@ fn push_menk_char(
     }
 }
 
-pub(super) fn analyze_menk(text: &str, keep_detail: bool) -> TextAnalysis {
-    let chars: Vec<char> = text.chars().collect();
-    let mut builder = RunBuilder::new(&chars, keep_detail);
+pub(super) fn tokenize_menk(chars: &[char], builder: &mut RunBuilder<'_>) {
     let mut prev = None;
 
     for (idx, &ch) in chars.iter().enumerate() {
@@ -121,14 +120,6 @@ pub(super) fn analyze_menk(text: &str, keep_detail: bool) -> TextAnalysis {
             MenkChar::NotDef => builder.not_def(idx, ch),
         }
         prev = None;
-    }
-
-    let (segments, diagnostics) = builder.finish();
-    TextAnalysis {
-        chars,
-        segments,
-        diagnostics,
-        keep_detail,
     }
 }
 
@@ -248,9 +239,7 @@ fn push_zcode_letter(
     *prev = (!shape.is_only_fina()).then_some(shape);
 }
 
-pub(super) fn analyze_zcode(text: &str, keep_detail: bool) -> TextAnalysis {
-    let chars: Vec<char> = text.chars().collect();
-    let mut builder = RunBuilder::new(&chars, keep_detail);
+pub(super) fn tokenize_zcode(chars: &[char], builder: &mut RunBuilder<'_>) {
     let mut prev = None;
 
     for (idx, &ch) in chars.iter().enumerate() {
@@ -276,14 +265,6 @@ pub(super) fn analyze_zcode(text: &str, keep_detail: bool) -> TextAnalysis {
             ZCodeChar::NotDef => builder.not_def(idx, ch),
         }
         prev = None;
-    }
-
-    let (segments, diagnostics) = builder.finish();
-    TextAnalysis {
-        chars,
-        segments,
-        diagnostics,
-        keep_detail,
     }
 }
 
