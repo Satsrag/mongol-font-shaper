@@ -1,15 +1,15 @@
-//! Multi-font pool (`FontPool`) for automatic encoding/font discrimination and corpus-level voting.
+//! Multi-font pool (`ShaperPool`) for automatic encoding/font discrimination and corpus-level voting.
 //!
-//! 多字体池（`FontPool`）：实现共识捷径、单条错码排除与整本词典/语料级批量编码投票鉴定。
+//! 多字体池（`ShaperPool`）：实现共识捷径、单条错码排除与整本词典/语料级批量编码投票鉴定。
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Diagnostics, Error};
 use crate::profile::EncodingClass;
-use crate::shaper::FontShaper;
+use crate::shaper::Shaper;
 
-/// Resolution status when evaluating a single input string against a [`FontPool`].
-/// 使用 [`FontPool`] 对单条输入文本进行多字体判别时的决议状态。
+/// Resolution status when evaluating a single input string against a [`ShaperPool`].
+/// 使用 [`ShaperPool`] 对单条输入文本进行多字体判别时的决议状态。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DetectionStatus {
@@ -21,10 +21,10 @@ pub enum DetectionStatus {
 
     /// Two or more clean (zero-defect) candidate fonts produced different valid UTN #57 spellings
     /// (for example `1830 1820 1836 1822 1828` is valid `sayin` in Menk/Oyun and valid `sain` in Baiti).
-    /// Use corpus-level [`FontPool::detect_corpus`] to lock the whole document's font first!
+    /// Use corpus-level [`ShaperPool::detect_corpus`] to lock the whole document's font first!
     ///
     /// 有两款及以上零错码字体各自产出了合法但不同的字形结果（如孤立单词在 Baiti 与 Menk 中均合法但含义不同）。
-    /// 建议先对该词所在整篇文档或整本词典运行 [`FontPool::detect_corpus`] 锁定字体！
+    /// 建议先对该词所在整篇文档或整本词典运行 [`ShaperPool::detect_corpus`] 锁定字体！
     Ambiguous,
 
     /// Every candidate font exhibited at least one defect; the lowest-penalty candidate was chosen as best effort.
@@ -52,8 +52,8 @@ pub struct CandidateEvaluation {
     pub diagnostics: Diagnostics,
 }
 
-/// Result of [`FontPool::detect_text`] on a single text input.
-/// 单条文本经 [`FontPool::detect_text`] 判别后的完整结果。
+/// Result of [`ShaperPool::detect_text`] on a single text input.
+/// 单条文本经 [`ShaperPool::detect_text`] 判别后的完整结果。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SingleDetectionResult {
     /// Resolution status (`Exact`, `Ambiguous`, `BestEffortWithDefects`, `NoMongolianContent`).
@@ -94,8 +94,8 @@ pub struct CorpusCandidateRank {
     pub total_penalty: usize,
 }
 
-/// Corpus-level encoding identification report returned by [`FontPool::detect_corpus`].
-/// 整本词典或整批语料的字体/编码自动鉴定报告（由 [`FontPool::detect_corpus`] 返回）。
+/// Corpus-level encoding identification report returned by [`ShaperPool::detect_corpus`].
+/// 整本词典或整批语料的字体/编码自动鉴定报告（由 [`ShaperPool::detect_corpus`] 返回）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CorpusDetectionReport {
     /// Total non-empty lines inspected / 参与检测的非空总行数。
@@ -108,22 +108,22 @@ pub struct CorpusDetectionReport {
 
 struct PoolEntry {
     label: String,
-    shaper: FontShaper,
+    shaper: Shaper,
 }
 
-/// A collection of [`FontShaper`] instances representing candidate font families
+/// A collection of [`Shaper`] instances representing candidate font families
 /// (e.g. `utn57`, `menk-gb2023`, `menk-gb2010`, `oyun-gb2023`, `oyun-gb2010`, `delehi`, `baiti`, `menk-pua`, `zvvnmod`, `z52`).
 ///
-/// 多字体池（[`FontPool`]）：管理多款不同编码流派的 [`FontShaper`]，用于未知语料的错码筛查与字体归属鉴定。
+/// 多字体池（[`ShaperPool`]）：管理多款不同编码流派的 [`Shaper`]，用于未知语料的错码筛查与字体归属鉴定。
 #[derive(Default)]
-pub struct FontPool {
+pub struct ShaperPool {
     entries: Vec<PoolEntry>,
     include_latin_mapped: bool,
 }
 
-impl FontPool {
-    /// Create an empty [`FontPool`].
-    /// 创建一个空的 [`FontPool`]。
+impl ShaperPool {
+    /// Create an empty [`ShaperPool`].
+    /// 创建一个空的 [`ShaperPool`]。
     pub fn new() -> Self {
         Self::default()
     }
@@ -136,29 +136,29 @@ impl FontPool {
         self.include_latin_mapped = include;
     }
 
-    /// Register a [`FontShaper`] under a human-readable `label`.
-    /// 向字体池注册一个带名称标签的 [`FontShaper`]。
-    pub fn push(&mut self, label: impl Into<String>, shaper: FontShaper) {
+    /// Register a [`Shaper`] under a human-readable `label`.
+    /// 向字体池注册一个带名称标签的 [`Shaper`]。
+    pub fn push(&mut self, label: impl Into<String>, shaper: Shaper) {
         self.entries.push(PoolEntry {
             label: label.into(),
             shaper,
         });
     }
 
-    /// Register the built-in zero-font Menksoft PUA shaper ([`FontShaper::builtin_menk_pua`]) under `label`.
-    /// 向字体池注册内置免字体、免 JSON 的蒙科立私用区塑形器（[`FontShaper::builtin_menk_pua`]）。
+    /// Register the built-in zero-font Menksoft PUA shaper ([`Shaper::builtin_menk_pua`]) under `label`.
+    /// 向字体池注册内置免字体、免 JSON 的蒙科立私用区塑形器（[`Shaper::builtin_menk_pua`]）。
     pub fn push_menk_pua(&mut self, label: impl Into<String>) {
-        self.push(label, FontShaper::builtin_menk_pua());
+        self.push(label, Shaper::builtin_menk_pua());
     }
 
-    /// Register the built-in zero-font ZCode / Z52 shaper ([`FontShaper::builtin_zcode`]) under `label`.
-    /// 向字体池注册内置免字体、免 JSON 的 ZCode / Z52 塑形器（[`FontShaper::builtin_zcode`]）。
+    /// Register the built-in zero-font ZCode / Z52 shaper ([`Shaper::builtin_zcode`]) under `label`.
+    /// 向字体池注册内置免字体、免 JSON 的 ZCode / Z52 塑形器（[`Shaper::builtin_zcode`]）。
     pub fn push_zcode(&mut self, label: impl Into<String>) {
-        self.push(label, FontShaper::builtin_zcode());
+        self.push(label, Shaper::builtin_zcode());
     }
 
-    /// Alias for [`FontPool::push_zcode`].
-    /// [`FontPool::push_zcode`] 的别名。
+    /// Alias for [`ShaperPool::push_zcode`].
+    /// [`ShaperPool::push_zcode`] 的别名。
     pub fn push_z52(&mut self, label: impl Into<String>) {
         self.push_zcode(label);
     }
@@ -176,8 +176,8 @@ impl FontPool {
     }
 
     /// Look up a shaper by its `label`.
-    /// 按标签名查找对应的 [`FontShaper`]。
-    pub fn get(&self, label: &str) -> Option<&FontShaper> {
+    /// 按标签名查找对应的 [`Shaper`]。
+    pub fn get(&self, label: &str) -> Option<&Shaper> {
         self.entries
             .iter()
             .find(|e| e.label == label)

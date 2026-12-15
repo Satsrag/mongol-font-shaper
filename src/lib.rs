@@ -12,19 +12,19 @@
 //!
 //! # Overview / 核心能力概览
 //!
-//! - **Arbitrary Font Shaping / 任意外部字体塑形 ([`FontShaper`])**:
+//! - **Arbitrary Font Shaping / 任意外部字体塑形 ([`Shaper`])**:
 //!   Loads any `.ttf` / `.otf` / `.ttc` font file (OpenType `GSUB`, Apple `AAT/morx`, or pure `cmap` PUA/Z52/ASCII)
 //!   via pure-Rust HarfBuzz (`harfrust`) and maps output glyphs through a human-editable family-level [`FontProfile`].
 //!   通过纯 Rust 版 HarfBuzz（`harfrust`）加载任意 `.ttf` / `.otf` / `.ttc` 字体文件（支持 OpenType `GSUB`、
 //!   Apple `AAT/morx` 以及纯 `cmap` 私用区/Z52/老式 ASCII 映射），并结合人类可读可编辑的家族级 [`FontProfile`] 还原字形语义。
 //!
 //! - **Three Canonical Outputs / 三种标准输出形态**:
-//!   1. [`FontShaper::shape_positioned`] -> `Vec<PositionedWrittenUnit>` (from `mongol-norm`)
-//!   2. [`FontShaper::shape_units`] -> `Vec<WrittenUnit>` (canonicalized to match `mongol_norm::Shaper::shape`)
-//!   3. [`FontShaper::normalize_text`] -> Canonical UTN #57 Unicode `String` (preserving spaces, punctuation, digits, CJK, Latin, Cyrillic)
+//!   1. [`Shaper::shape_positioned`] -> `Vec<PositionedWrittenUnit>` (from `mongol-norm`)
+//!   2. [`Shaper::shape_units`] -> `Vec<WrittenUnit>` (canonicalized to match `mongol_norm::Shaper::shape`)
+//!   3. [`Shaper::normalize_text`] -> Canonical UTN #57 Unicode `String` (preserving spaces, punctuation, digits, CJK, Latin, Cyrillic)
 //!
-//! - **Multi-Font Detection & Corpus Voting / 多字体错码排除与整本语料投票 ([`FontPool`])**:
-//!   Evaluates single inputs ([`FontPool::detect_text`]) or entire dictionaries/corpora ([`FontPool::detect_corpus`])
+//! - **Multi-Font Detection & Corpus Voting / 多字体错码排除与整本语料投票 ([`ShaperPool`])**:
+//!   Evaluates single inputs ([`ShaperPool::detect_text`]) or entire dictionaries/corpora ([`ShaperPool::detect_corpus`])
 //!   across candidate font families (`UTN #57`, `Menk GB2023`, `Menk GB2010`, `Oyun GB2023`, `Delehi`, `Baiti`, `Menk-PUA`, `ZvvnMod`, `Z52`)
 //!   using `.notdef`, visible unconsumed FVS, and positional joining-break (`ChainPositionBreak`) diagnostics.
 //!
@@ -48,16 +48,16 @@ pub use init_map::{
     GidAuditEntry, GidBucket,
 };
 pub use menk_pua::{menk_word_to_utn57, KLetter, MenkShape, MenkShapeError};
-pub use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
+pub use mongol_norm::{PositionedWrittenUnit, Shaper as Utn57Shaper, UnitPosition, WrittenUnit};
 pub use pool::{
-    CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, FontPool,
+    CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, ShaperPool,
     SingleDetectionResult,
 };
 pub use profile::{
     EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind,
     ShapingProbe, PROFILE_SCHEMA_V1,
 };
-pub use shaper::{utn57_shaper, FontShaper, ShapedGlyphRecord, ShapedOutput};
+pub use shaper::{utn57_shaper, ShapedGlyphRecord, ShapedOutput, Shaper};
 pub use zcode::{
     is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, zcode_shapes, zcode_word_to_utn57,
     Z52Shape, ZCodeShape, ZCodeShapeError,

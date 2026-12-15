@@ -1,12 +1,12 @@
-//! Backend-independent half of the shaping pipeline: tokens, the run builder, and run finishing.
+//! Engine-independent half of the shaping pipeline: tokens, the run builder, and run finishing.
 //!
-//! 与后端无关的塑形管线后半段：token、run 构建器，以及 run 收尾流程。
+//! 与引擎无关的塑形管线后半段：token、run 构建器，以及 run 收尾流程。
 //!
-//! Backends only turn input into [`Token`]s and feed them to a [`RunBuilder`]. Everything after
+//! Engines only turn input into [`Token`]s and feed them to a [`RunBuilder`]. Everything after
 //! that — merging controls, cutting sub-chains, picking positional units, validating, cleaning up
 //! `Mvs` — lives here, once. [`write_run`] reads top to bottom as the whole finishing procedure.
 //!
-//! 后端只负责把输入变成 [`Token`] 并交给 [`RunBuilder`]；其后的合并控制符、切子链、按位置取 units、
+//! 引擎只负责把输入变成 [`Token`] 并交给 [`RunBuilder`]；其后的合并控制符、切子链、按位置取 units、
 //! 校验、清理 `Mvs` 全部只在此处写一遍，[`write_run`] 从上到下即是完整的收尾流程。
 
 use std::fmt;
@@ -197,8 +197,8 @@ pub(super) struct ShapedRun {
     pub start: usize,
     pub end: usize,
     pub units: Vec<PositionedWrittenUnit>,
-    /// Filled by `FontShaper::render` when requested.
-    /// 由 `FontShaper::render` 按需填充。
+    /// Filled by `Shaper::render` when requested.
+    /// 由 `Shaper::render` 按需填充。
     pub canonical: Vec<WrittenUnit>,
     pub text: String,
 }

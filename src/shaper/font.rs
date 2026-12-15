@@ -1,7 +1,7 @@
-//! External-font backend: `harfrust` output + compiled [`FontProfile`](crate::profile::FontProfile)
+//! External-font engine: `harfrust` output + compiled [`FontProfile`](crate::profile::FontProfile)
 //! rules become tokens.
 //!
-//! 外部字体后端：把 `harfrust` 的输出与编译后的 profile 规则变成 token。
+//! 外部字体引擎：把 `harfrust` 的输出与编译后的 profile 规则变成 token。
 //!
 //! Per input text: shape with `harfrust`, group glyphs by cluster, then for every group decide
 //! three separate things — what each glyph *is* ([`glyph_token`]), whether it deserves a
@@ -22,7 +22,7 @@ use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::{CompiledGlyph, EncodingClass};
 
-pub(super) struct FontBackedShaper {
+pub(super) struct CompiledFont {
     pub font: Font,
     pub plan: ShapePlan,
     pub table: Vec<CompiledGlyph>,
@@ -49,13 +49,13 @@ pub(crate) fn mongolian_buffer(chars: impl IntoIterator<Item = char>) -> Buffer 
 }
 
 /// `(glyph id, cluster)` pairs `harfrust` produces for `chars`.
-fn run_harfrust(fb: &FontBackedShaper, chars: &[char]) -> Result<Vec<(u16, u32)>, Error> {
+fn run_harfrust(cf: &CompiledFont, chars: &[char]) -> Result<Vec<(u16, u32)>, Error> {
     let mut buffer = mongolian_buffer(chars.iter().copied());
-    let shaper_font = ShaperFont::new(&fb.font);
+    let shaper_font = ShaperFont::new(&cf.font);
     shape(
         &shaper_font,
         &mut buffer,
-        ShapeOptions::new().plan(Some(&fb.plan)),
+        ShapeOptions::new().plan(Some(&cf.plan)),
     )
     .map_err(|e| Error::ShapeFailure(format!("{e:?}")))?;
 
@@ -67,14 +67,14 @@ fn run_harfrust(fb: &FontBackedShaper, chars: &[char]) -> Result<Vec<(u16, u32)>
 }
 
 pub(super) fn glyph_records(
-    fb: &FontBackedShaper,
+    cf: &CompiledFont,
     chars: &[char],
 ) -> Result<Vec<ShapedGlyphRecord>, Error> {
-    Ok(run_harfrust(fb, chars)?
+    Ok(run_harfrust(cf, chars)?
         .into_iter()
         .map(|(gid, cluster)| {
             let idx = (cluster as usize).min(chars.len() - 1);
-            let glyph_name = fb
+            let glyph_name = cf
                 .font
                 .glyph_name(read_fonts::types::GlyphId::new(u32::from(gid)))
                 .filter(|n| !n.is_synthesized())
@@ -84,7 +84,7 @@ pub(super) fn glyph_records(
                 glyph_name,
                 cluster: idx,
                 ch: chars[idx],
-                entry: fb
+                entry: cf
                     .table
                     .get(gid as usize)
                     .cloned()
@@ -95,7 +95,7 @@ pub(super) fn glyph_records(
 }
 
 pub(super) fn analyze(
-    fb: &FontBackedShaper,
+    cf: &CompiledFont,
     encoding: EncodingClass,
     text: &str,
     keep_detail: bool,
@@ -110,7 +110,7 @@ pub(super) fn analyze(
         });
     }
 
-    let glyphs = run_harfrust(fb, &chars)?;
+    let glyphs = run_harfrust(cf, &chars)?;
     let groups = group_by_cluster(&glyphs, chars.len());
     let mut builder = RunBuilder::new(&chars, keep_detail);
 
@@ -118,7 +118,7 @@ pub(super) fn analyze(
         builder.passthrough(0..first.start);
     }
     for (i, group) in groups.iter().enumerate() {
-        shape_group(&mut builder, fb, encoding, &chars, group, groups.get(i + 1));
+        shape_group(&mut builder, cf, encoding, &chars, group, groups.get(i + 1));
     }
 
     let (segments, diagnostics) = builder.finish();
@@ -196,7 +196,7 @@ impl GroupInfo<'_> {
 
 fn shape_group<'a>(
     builder: &mut RunBuilder<'a>,
-    fb: &'a FontBackedShaper,
+    cf: &'a CompiledFont,
     encoding: EncodingClass,
     chars: &[char],
     group: &ClusterGroup<'_>,
@@ -208,7 +208,7 @@ fn shape_group<'a>(
         text,
         first: text[0],
         encoding,
-        mvs_bridge: is_mvs_bridge(fb, encoding, text, was_in_run, next),
+        mvs_bridge: is_mvs_bridge(cf, encoding, text, was_in_run, next),
         joiner_gap: encoding != EncodingClass::Unicode
             && text.len() == 1
             && matches!(text[0], '\u{200C}' | '\u{200D}' | '\u{FEFF}'),
@@ -228,7 +228,7 @@ fn shape_group<'a>(
 
     let mut all_silent = true;
     for &(gid, _) in group.glyphs {
-        let entry = fb.table.get(gid as usize).unwrap_or(&NOT_DEF);
+        let entry = cf.table.get(gid as usize).unwrap_or(&NOT_DEF);
         if let Some(issue) = glyph_issue(entry, gid, group.start, &info) {
             builder.report().push(issue);
         }
@@ -251,7 +251,7 @@ fn shape_group<'a>(
 }
 
 fn is_mvs_bridge(
-    fb: &FontBackedShaper,
+    cf: &CompiledFont,
     encoding: EncodingClass,
     text: &[char],
     was_in_run: bool,
@@ -267,7 +267,7 @@ fn is_mvs_bridge(
         || next.is_some_and(|next| {
             next.glyphs.iter().any(|&(gid, _)| {
                 matches!(
-                    fb.table.get(gid as usize),
+                    cf.table.get(gid as usize),
                     Some(CompiledGlyph::Units { .. } | CompiledGlyph::Control(_))
                 )
             })
