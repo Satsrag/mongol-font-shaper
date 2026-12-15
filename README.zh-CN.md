@@ -22,22 +22,22 @@
 
 ## 核心特性
 
-1. **纯 Rust 任意外部字体加载与塑形 (`FontShaper`)**  
+1. **纯 Rust 任意外部字体加载与塑形 (`Shaper`)**  
    基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB`、Apple `AAT/morx` 状态机或纯 `cmap` 映射表。
 2. **三种标准输出形态 (`mongol-norm 0.5.0`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.0`，不耦合内置硬编码字库）：
-   - **输出 1 (`FontShaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.0` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
-   - **输出 2 (`FontShaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
-   - **输出 3 (`FontShaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
+   - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.0` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
+   - **输出 2 (`Shaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
+   - **输出 3 (`Shaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
 3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
    针对同一厂商数十款字重/美术体共享同一套字形架构的特点，采用人类可读可改的 `*.profile.json`（每条 `units` 规则均具备 `isol`/`init`/`medi`/`fina` 四个非空位置槽位，彻底移除旧版 `Join` / `joining` 标记），支持 **4 级动态字形绑定**：
    - `glyph_names`（字形名称匹配，自动兼容 `uni1820.` 与 `u1820.` 等家族别名）；
    - `codepoints`（`cmap` 码位直连，专治 PUA 私用区、Z52 与老 ASCII 字体）；
    - `probes`（字符簇锚定的动态塑形探针 `ShapingProbe`，**原生通吃剥离了全部字形名的 `post v3.0` `.otf` / `.ttf` 黑盒字体**，如 Noto OTF、`DraftNew-Regular.otf`、`monbaiti.ttf`）；
    - `gid` 兜底与 `overrides` 单字体微调覆盖。
-4. **多字体池错码筛查与整本词典语料投票 (`FontPool`)**  
+4. **多字体池错码筛查与整本词典语料投票 (`ShaperPool`)**  
    内置四维错码探针：缺字豆腐块（`NotDef`）、未消化的显式变体选择符虚线框（`VisibleFvs`）、词首/词中/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射笔墨字形（`UnmappedGlyph`）：
-   - 单条文本判别（`FontPool::detect_text`）：自动区分 **`Exact`（零分歧共识或唯一无错码胜出）** 与 **`Ambiguous`（多字体均合法但字形分歧提醒）**；
-   - 语料级批量投票（`FontPool::detect_corpus` / `--corpus`）：汇总整本词典或整篇文档的错码罚分，一锤定音锁定真实录入字体（例如区分微软 Baiti、蒙科立 GB2010 与蒙科立/奥云 GB2023）。
+   - 单条文本判别（`ShaperPool::detect_text`）：自动区分 **`Exact`（零分歧共识或唯一无错码胜出）** 与 **`Ambiguous`（多字体均合法但字形分歧提醒）**；
+   - 语料级批量投票（`ShaperPool::detect_corpus` / `--corpus`）：汇总整本词典或整篇文档的错码罚分，一锤定音锁定真实录入字体（例如区分微软 Baiti、蒙科立 GB2010 与蒙科立/奥云 GB2023）。
 5. **全字形审计预生成与本地交互式竖排标定台 (`init-map`)**  
    基于 `Shaper::shape_detailed_raw` 标准探针词库与全字体 `0..num_glyphs` 四分类对账（`audit_font_gids`），按 GID 严格升序一键生成家族 `*.profile.json` 与离线竖排 SVG 标定网页（2×2 四槽位编辑器、`localStorage` 实时自动保存、`⌘S` / `Ctrl+S` 拦截保存），并内置零外部依赖的 `127.0.0.1` 本地直写服务器（`--serve` / `--port`）。
 
@@ -53,16 +53,16 @@
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
 | `delehi-gb2010` | `profiles/delehi-gb2010.profile.json` | `unicode` | 741 | 内置、人工逐条核验（`FontProfile::builtin_delehi_gb2010()`）—— 适配德力海 GB/T 25914-2010 系列字体（已基于 `Mongolian White` v1.1 / v1.2.0 OpenType `GSUB` 与 Apple `AAT/morx` 及无字形名 `post v3.0` `Mongolian Art` v1.00 核验） |
 | `oyun-gb2010` | `profiles/oyun-gb2010.profile.json` | `unicode` | 643 | 内置、人工逐条核验（`FontProfile::builtin_oyun_gb2010()`）—— 适配奥云 GB/T 25914-2010 系列字体（已基于 `Oyun Qagan Tig` v1.020 核验） |
-| `menk-pua` | 纯 Rust 代码直转（`src/menk_pua.rs`，免字体、免 JSON） | `pua` | 284 码位（`44` `MenkShape`） | 内置免字体塑形器（`FontShaper::builtin_menk_pua()` / `menk_word_to_utn57`）—— 蒙科立私用区 `U+E234..=U+E34F`（直接移植自 [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)） |
-| `zcode`（`z52`） | 纯 Rust 代码直转（`src/zcode.rs`，免字体、免 JSON） | `z52` | 73 码位（`52` `ZCodeShape` + `21` 标点） | 内置免字体塑形器（`FontShaper::builtin_zcode()` / `zcode_word_to_utn57`）—— 1 对 1 ZCode/Z52 `U+1865..=U+18AA` 及 21 标点 `U+184F..=U+1863` |
+| `menk-pua` | 纯 Rust 代码直转（`src/menk_pua.rs`，免字体、免 JSON） | `pua` | 284 码位（`44` `MenkShape`） | 内置免字体塑形器（`Shaper::builtin_menk_pua()` / `menk_word_to_utn57`）—— 蒙科立私用区 `U+E234..=U+E34F`（直接移植自 [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)） |
+| `zcode`（`z52`） | 纯 Rust 代码直转（`src/zcode.rs`，免字体、免 JSON） | `z52` | 73 码位（`52` `ZCodeShape` + `21` 标点） | 内置免字体塑形器（`Shaper::builtin_zcode()` / `zcode_word_to_utn57`）—— 1 对 1 ZCode/Z52 `U+1865..=U+18AA` 及 21 标点 `U+184F..=U+1863` |
 
-内置 JSON 配置可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 加载；`menk-pua` 与 `zcode`（`z52`）则直接通过 `FontShaper::builtin_menk_pua()` / `FontShaper::builtin_zcode()`、`FontPool::push_menk_pua` / `FontPool::push_zcode` 或 CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **零字体文件、零 JSON 配置**运行。
+内置 JSON 配置可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 加载；`menk-pua` 与 `zcode`（`z52`）则直接通过 `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`、`ShaperPool::push_menk_pua` / `ShaperPool::push_zcode` 或 CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **零字体文件、零 JSON 配置**运行。
 
 ---
 
 ## 四槽位家族配置结构（`forms` 与 `control`）
 
-`FontProfile` 中的每条字母/合字映射（`kind: "units"`）均显式定义 **`isol`、`init`、`medi`、`fina` 四个非空位置槽位**（不再使用旧版单槽位 `units` + `Join` 开关）。塑形时 `FontShaper` 按 `Mvs` / `U+200C`（`ZWNJ`）切分子链、跨 `Nirugu` / `U+200D`（`ZWJ`）延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 精确择取对应槽位：
+`FontProfile` 中的每条字母/合字映射（`kind: "units"`）均显式定义 **`isol`、`init`、`medi`、`fina` 四个非空位置槽位**（不再使用旧版单槽位 `units` + `Join` 开关）。塑形时 `Shaper` 按 `Mvs` / `U+200C`（`ZWNJ`）切分子链、跨 `Nirugu` / `U+200D`（`ZWJ`）延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 精确择取对应槽位：
 
 - **`kind: "units"`**：必填四槽位非空 `forms`（`isol` / `init` / `medi` / `fina`），槽位内仅允许带位置后缀的字母单元（如 `"Aa:isol"`、`"B:init A:fina"`），严格禁止写入 `Zwj`/`Zwnj` 或控制符（对齐 `mongol-norm 0.5.0`）。
 - **`kind: "control"`**：非位置性结构控制符，必填 `control: "Mvs"` 或 `"Nirugu"`（牙床/甩尾 `Aa:isol` 前的冗余 `Mvs` 会自动规范化折叠；历史草稿中残留的 `"Zwnj"` 控制规则仅作为子链断连边界处理）。
@@ -232,12 +232,12 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 ## Rust 库调用示例
 
 ```rust
-use mongol_font_shaper::{DetectionStatus, FontPool, FontProfile, FontShaper};
+use mongol_font_shaper::{DetectionStatus, FontProfile, Shaper, ShaperPool};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
     // 加载内置家族配置（`builtin_utn57()`、`builtin_noto_1x()`、`builtin_baiti()`、`builtin_menk_gb2010()`、`builtin_delehi_gb2010()`、`builtin_oyun_gb2010()` 或 `builtin_by_id(...)`）与外部字体文件
     let profile = FontProfile::builtin_utn57();
-    let shaper = FontShaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
+    let shaper = Shaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
 
     // 1. 带位置字形单元 (PositionedWrittenUnit)
     let pos = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ ᠤᠨ")?;
@@ -252,7 +252,7 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     println!("UTN #57: {}", text.value);
 
     // 多字体池判别（含免字体、免 JSON 的内置蒙科立私用区 menk-pua 与 zcode）
-    let mut pool = FontPool::new();
+    let mut pool = ShaperPool::new();
     pool.push("utn57", shaper);
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");

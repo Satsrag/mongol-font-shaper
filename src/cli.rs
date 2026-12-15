@@ -11,9 +11,9 @@ use crate::init_map::{
     audit_font_gids, generate_draft_profile, generate_draft_profile_with_encoding, inspect_font,
     render_calibration_html, CalibrationServer,
 };
-use crate::pool::FontPool;
+use crate::pool::ShaperPool;
 use crate::profile::{CompiledGlyph, EncodingClass, FontProfile};
-use crate::shaper::FontShaper;
+use crate::shaper::Shaper;
 
 const HELP_MAIN: &str = "\
 mongol-font-shaper — Font-driven Mongolian shaping, UTN #57 normalization & multi-font encoding detection
@@ -28,7 +28,7 @@ USAGE / 用法:
 SUBCOMMANDS / 子命令:
   shape      Shape Mongolian text into UTN #57 Unicode, WrittenUnit, or PositionedWrittenUnit
              使用指定字体与家族配置对蒙古文塑形并输出标准 UTN #57 文本或字形单元序列
-  detect     Evaluate text or a multi-line corpus across a FontPool to identify the right font/encoding
+  detect     Evaluate text or a multi-line corpus across a ShaperPool to identify the right font/encoding
              使用多字体池对单条文本或整批词典语料进行错码筛查与字体归属投票鉴定
   init-map   Pre-generate a human-editable *.profile.json (and optional local HTML/SVG calibration page)
              从字体文件预生成可人工修改的家族级 *.profile.json 映射表（及可选本地 HTML 标定页）
@@ -280,11 +280,11 @@ fn cmd_shape(
     let shaper = if is_builtin_menk_pua_spec(&profile_spec)
         || font_path.as_deref().is_some_and(is_builtin_menk_pua_spec)
     {
-        FontShaper::builtin_menk_pua()
+        Shaper::builtin_menk_pua()
     } else if is_builtin_zcode_spec(&profile_spec)
         || font_path.as_deref().is_some_and(is_builtin_zcode_spec)
     {
-        FontShaper::builtin_zcode()
+        Shaper::builtin_zcode()
     } else {
         let font_path = font_path.ok_or_else(|| {
             "missing required --font <FILE> option (or pass --profile menk-pua|zcode|z52) / 缺少必选参数 --font <字体文件>（或使用免字体的 --profile menk-pua|zcode|z52）".to_owned()
@@ -294,7 +294,7 @@ fn cmd_shape(
         })?;
         let profile =
             load_profile_spec(&profile_spec, &font_bytes, face_index).map_err(|e| e.to_string())?;
-        FontShaper::from_bytes(font_bytes, face_index, &profile).map_err(|e| e.to_string())?
+        Shaper::from_bytes(font_bytes, face_index, &profile).map_err(|e| e.to_string())?
     };
 
     let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
@@ -427,7 +427,7 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
         );
     }
 
-    let mut pool = FontPool::new();
+    let mut pool = ShaperPool::new();
     pool.set_include_latin_mapped(include_latin_mapped);
 
     for spec in &pool_specs {
@@ -468,7 +468,7 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
             format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
         })?;
         let profile = load_profile_spec(profile_spec, &font_bytes, 0).map_err(|e| e.to_string())?;
-        let shaper = FontShaper::from_bytes(font_bytes, 0, &profile).map_err(|e| e.to_string())?;
+        let shaper = Shaper::from_bytes(font_bytes, 0, &profile).map_err(|e| e.to_string())?;
         pool.push(label.to_owned(), shaper);
     }
 

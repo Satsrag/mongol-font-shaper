@@ -1,13 +1,13 @@
-//! Built-in zero-font backends: Menksoft PUA and ZCode / Z52 code tables become tokens.
+//! Built-in zero-font engines: Menksoft PUA and ZCode / Z52 code tables become tokens.
 //!
-//! 内置免字体后端：把蒙科立私用区与 ZCode / Z52 码表变成 token。
+//! 内置免字体引擎：把蒙科立私用区与 ZCode / Z52 码表变成 token。
 //!
-//! Both backends read one char at a time and decide only two things: what kind of char it is, and
+//! Both engines read one char at a time and decide only two things: what kind of char it is, and
 //! whether a letter joins the previous letter. The latter becomes the letter's `starts_subchain`
 //! flag; the shared run pipeline does the rest. The public word converters
 //! ([`menk_word_units`], [`zcode_word_units`]) run the very same tokenizers.
 //!
-//! 两个后端逐字符读取，只判断两件事：字符属于哪一类、字母是否与前一个字母相连。后者记为字母的
+//! 两个引擎逐字符读取，只判断两件事：字符属于哪一类、字母是否与前一个字母相连。后者记为字母的
 //! `starts_subchain` 标志，其余全部交给共用的 run 流程。公开的整词转换函数
 //! （[`menk_word_units`]、[`zcode_word_units`]）使用同一套分词。
 

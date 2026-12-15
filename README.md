@@ -20,12 +20,12 @@ The **same Unicode codepoint sequence** often renders completely different visua
 
 `mongol-font-shaper` solves this cleanly in pure Rust:
 
-1. **Arbitrary External Font Shaping (`FontShaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52/ASCII fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
+1. **Arbitrary External Font Shaping (`Shaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52/ASCII fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
 2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.0` with `default-features = false`):
-   - `Vec<PositionedWrittenUnit>` (`FontShaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.0`;
-   - `Vec<WrittenUnit>` (`FontShaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
-   - `String` (`FontShaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
-3. **Multi-Font Defect Detection & Corpus Voting (`FontPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), unconsumed dotted-circle variation selectors (`VisibleFvs`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `FontPool::detect_corpus`.
+   - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.0`;
+   - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
+   - `String` (`Shaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
+3. **Multi-Font Defect Detection & Corpus Voting (`ShaperPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), unconsumed dotted-circle variation selectors (`VisibleFvs`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `ShaperPool::detect_corpus`.
 4. **Profile Pre-Generator & Visual Calibration Studio (`init-map`)**: Pre-generates per-GID ascending `*.profile.json` files from any font—including nameless `post v3.0` `.otf`/`.ttf` black-box fonts via `Shaper::shape_detailed_raw` alignment and cluster-anchored `ShapingProbe`s—with full-font `0..num_glyphs` GID auditing (`audit_font_gids`), an interactive vertical-Mongolian SVG calibration studio (`localStorage` auto-save + `Cmd+S` / `Ctrl+S`), and a zero-dependency `127.0.0.1` local disk-save server (`--serve` / `--port`).
 
 ---
@@ -49,14 +49,14 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | Built-in, owner-reviewed (`FontProfile::builtin_menk_gb2010()`) — Menksoft GB/T 25914-2010 family (verified against `Menk Qagan Tig` v1.02 & `MQG8103` v1.03) |
 | `delehi-gb2010` | `profiles/delehi-gb2010.profile.json` | `unicode` | 741 | Built-in, owner-reviewed (`FontProfile::builtin_delehi_gb2010()`) — Delehi GB/T 25914-2010 family (`Mongolian White` v1.1 / v1.2.0 OpenType `GSUB` & Apple `AAT/morx`, plus nameless `post v3.0` `Mongolian Art` v1.00) |
 | `oyun-gb2010` | `profiles/oyun-gb2010.profile.json` | `unicode` | 643 | Built-in, owner-reviewed (`FontProfile::builtin_oyun_gb2010()`) — Oyun GB/T 25914-2010 family (verified against `Oyun Qagan Tig` v1.020) |
-| `menk-pua` | Pure Rust (`src/menk_pua.rs`, zero font & zero JSON) | `pua` | 284 CPs (`44` `MenkShape`s) | Built-in fontless shaper (`FontShaper::builtin_menk_pua()` / `menk_word_to_utn57`) — Menksoft PUA `U+E234..=U+E34F` (ported from [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)) |
-| `zcode` (`z52`) | Pure Rust (`src/zcode.rs`, zero font & zero JSON) | `z52` | 73 CPs (`52` `ZCodeShape`s + `21` punct) | Built-in fontless shaper (`FontShaper::builtin_zcode()` / `zcode_word_to_utn57`) — 1-to-1 ZCode/Z52 `U+1865..=U+18AA` + punctuation `U+184F..=U+1863` |
+| `menk-pua` | Pure Rust (`src/menk_pua.rs`, zero font & zero JSON) | `pua` | 284 CPs (`44` `MenkShape`s) | Built-in fontless shaper (`Shaper::builtin_menk_pua()` / `menk_word_to_utn57`) — Menksoft PUA `U+E234..=U+E34F` (ported from [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)) |
+| `zcode` (`z52`) | Pure Rust (`src/zcode.rs`, zero font & zero JSON) | `z52` | 73 CPs (`52` `ZCodeShape`s + `21` punct) | Built-in fontless shaper (`Shaper::builtin_zcode()` / `zcode_word_to_utn57`) — 1-to-1 ZCode/Z52 `U+1865..=U+18AA` + punctuation `U+184F..=U+1863` |
 
-Built-in JSON profiles can be loaded via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>`, while `menk-pua` and `zcode` (`z52`) run directly via `FontShaper::builtin_menk_pua()` / `FontShaper::builtin_zcode()`, `FontPool::push_menk_pua` / `FontPool::push_zcode`, or CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **without any `.ttf` file or `*.profile.json`**.
+Built-in JSON profiles can be loaded via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>`, while `menk-pua` and `zcode` (`z52`) run directly via `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`, `ShaperPool::push_menk_pua` / `ShaperPool::push_zcode`, or CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **without any `.ttf` file or `*.profile.json`**.
 
 ### 4-Slot Positional Model (`forms`) & Structural Controls
 
-Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots — `isol`, `init`, `medi`, and `fina` — rather than a single unit list with a legacy `Join` / `joining` flag. At shaping time, `FontShaper` splits runs on `Mvs` / `U+200C` (`ZWNJ`), joins across `Nirugu` / `U+200D` (`ZWJ`), and picks the exact `(connects_left, connects_right)` slot for every glyph.
+Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots — `isol`, `init`, `medi`, and `fina` — rather than a single unit list with a legacy `Join` / `joining` flag. At shaping time, `Shaper` splits runs on `Mvs` / `U+200C` (`ZWNJ`), joins across `Nirugu` / `U+200D` (`ZWJ`), and picks the exact `(connects_left, connects_right)` slot for every glyph.
 
 - **`kind: "units"`**: Requires non-empty `forms: { isol, init, medi, fina }` containing letter `PositionedWrittenUnit` tokens (`<Unit>:<isol|init|medi|fina>`). Explicit `Zwj`/`Zwnj` and control tokens are rejected inside letter slots (`mongol-norm 0.5.0`).
 - **`kind: "control"`**: Structural Mongolian controls using `control: "Mvs"` or `control: "Nirugu"` (redundant `Mvs` before chachlag `Aa:isol` is normalized automatically for `mongol-norm 0.5.0`; legacy `"Zwnj"` control rules in older drafts are handled purely as subchain/segment breaks).
@@ -239,12 +239,12 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 ## Rust Library Quick Start
 
 ```rust
-use mongol_font_shaper::{DetectionStatus, FontPool, FontProfile, FontShaper};
+use mongol_font_shaper::{DetectionStatus, FontProfile, Shaper, ShaperPool};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
     // 1. Load a built-in profile (`builtin_utn57()`, `builtin_noto_1x()`, `builtin_baiti()`, `builtin_menk_gb2010()`, `builtin_delehi_gb2010()`, `builtin_oyun_gb2010()`, or `builtin_by_id(...)`)
     let profile = FontProfile::builtin_utn57();
-    let shaper = FontShaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
+    let shaper = Shaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
 
     // Output 1: Vec<PositionedWrittenUnit>
     let positioned = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ ᠤᠨ")?;
@@ -259,7 +259,7 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     println!("Normalized: {}", normalized.value);
 
     // Multi-font pool detection (including zero-font Menksoft PUA & ZCode/Z52)
-    let mut pool = FontPool::new();
+    let mut pool = ShaperPool::new();
     pool.push("utn57", shaper);
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");

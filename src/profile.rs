@@ -16,10 +16,10 @@ use crate::error::{format_positioned_unit, Error};
 /// 人类可读可编辑的 JSON 配置文件 Schema 版本标识。
 pub const PROFILE_SCHEMA_V1: &str = "mongol-font-shaper-profile-v1";
 
-/// Script/encoding class of a font profile, controlling how [`FontPool`](crate::FontPool)
+/// Script/encoding class of a font profile, controlling how [`ShaperPool`](crate::ShaperPool)
 /// schedules it during automatic detection.
 ///
-/// 字体画像的编码归属类别，用于控制 [`FontPool`](crate::FontPool) 在自动探测时的调度策略。
+/// 字体画像的编码归属类别，用于控制 [`ShaperPool`](crate::ShaperPool) 在自动探测时的调度策略。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EncodingClass {
@@ -37,7 +37,7 @@ pub enum EncodingClass {
     Z52,
 
     /// 1990s legacy ASCII/Latin-mapped fonts (`0x21..0x7E`), e.g. Danzan, MNZ, HuaGuang HASMW.
-    /// Excluded from default `FontPool` auto-detection unless explicitly enabled so English text is not misclassified.
+    /// Excluded from default `ShaperPool` auto-detection unless explicitly enabled so English text is not misclassified.
     ///
     /// 90 年代占用 ASCII 英文键盘码位（`0x21..0x7E`）的老式蒙文字体（如 Danzan、华光 HASMW）。
     /// 默认不参与常规多字体池盲测（除非显式开启），避免将普通英文单词误判为蒙文。
@@ -45,7 +45,7 @@ pub enum EncodingClass {
 }
 
 /// Four non-empty UTN #57 `PositionedWrittenUnit` sequence slots for a `RuleKind::Units` glyph,
-/// selected dynamically by [`FontShaper`](crate::FontShaper) according to where the glyph sits
+/// selected dynamically by [`Shaper`](crate::Shaper) according to where the glyph sits
 /// inside its connected Mongolian subchain (`isol`, `init`, `medi`, `fina`).
 ///
 /// 单个 `units` 字母/合字字形在四个词内连写槽位（`isol` 孤立、`init` 词首、`medi` 词中、`fina` 词尾）
