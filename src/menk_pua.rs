@@ -80,22 +80,24 @@ pub const fn is_menk_pua_nirugu(ch: char) -> bool {
 }
 
 /// Returns `true` when `ch` is the Menksoft PUA narrow non-breaking suffix space (`U+E263`,
-/// `≡ U+202F` NNBSP / `Mvs` suffix separator).
+/// `≡ U+202F` NNBSP / `Mvs` suffix separator: emits `Control::Mvs` before Mongolian letters and
+/// normalizes to `U+202F` otherwise).
 ///
-/// 判断 `ch` 是否为蒙科立私用区窄不断行后缀空格（`U+E263`，对应 `U+202F` NNBSP / `Mvs` 后缀分隔符）。
+/// 判断 `ch` 是否为蒙科立私用区窄不断行后缀空格（`U+E263`，对应 `U+202F` NNBSP / `Mvs` 后缀分隔符：
+/// 后接蒙文字母时发出 `Control::Mvs`，其余位置统一转为 `U+202F`）。
 pub const fn is_menk_pua_nnbsp(ch: char) -> bool {
     ch == '\u{E263}'
 }
 
 /// Returns `true` when `ch` is a Menksoft PUA punctuation, ornamental Birga, vertical digit (`0..9`),
 /// or vertical bracket/symbol (`U+E234..=U+E23D` or `U+E23F..=U+E261`). Note that `U+E23E` is
-/// Menk PUA Nirugu, `U+E263` is Menk PUA NNBSP (`Mvs` suffix separator inside runs), and `U+E262`
-/// is an unassigned hole in the MenkShape table (triggering `NotDef`).
+/// Menk PUA Nirugu, `U+E263` is Menk PUA NNBSP (`Control::Mvs` before Mongolian letters, `U+202F`
+/// otherwise), and `U+E262` is an unassigned hole in the MenkShape table (triggering `NotDef`).
 ///
 /// 判断 `ch` 是否属于蒙科立私用区标点、花体起首符、竖排蒙古文数字或竖排括号符号
 /// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）。注意 `U+E23E` 为蒙科立私用区延音符 Nirugu，
-/// `U+E263` 为蒙科立私用区窄不断行后缀空格（在 run 内按 `Mvs` 处理），`U+E262` 在 MenkShape
-/// 码表中为空洞（触发 `NotDef`）。
+/// `U+E263` 为蒙科立私用区窄不断行后缀空格（后接蒙文字母时按 `Control::Mvs` 处理，其余转为 `U+202F`），
+/// `U+E262` 在 MenkShape 码表中为空洞（触发 `NotDef`）。
 pub const fn is_menk_pua_passthrough(ch: char) -> bool {
     matches!(ch as u32, 0xE234..=0xE23D | 0xE23F..=0xE261)
 }

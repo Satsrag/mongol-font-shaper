@@ -963,11 +963,20 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         "chachlag Aa:isol must omit redundant preceding Mvs:control: {chachlag_pos:?}"
     );
 
-    // 2. Dangling trailing MVS (`"ᠠᠨ\u{180E}"`) flags `ChainPositionBreak` and keeps positioned records valid (`normalization_error_count == 0`).
-    let dangling_mvs = shaper.normalize_text("ᠠᠨ\u{180E}").unwrap();
+    // 2. Trailing MVS (`"ᠠᠨ\u{180E}"`) detaches cleanly as `U+202F` (`RunBuilder::flush`), while an
+    //    interior dangling MVS before Nirugu (`"ᠠᠨ\u{180E}\u{180A}ᠠ"`) flags `ChainPositionBreak`
+    //    and keeps positioned records valid (`normalization_error_count == 0`).
+    let trailing_mvs = shaper.normalize_text("ᠠᠨ\u{180E}").unwrap();
+    assert!(
+        trailing_mvs.diagnostics.is_clean(),
+        "{:?}",
+        trailing_mvs.diagnostics
+    );
+    assert!(trailing_mvs.value.ends_with('\u{202F}'));
+    let dangling_mvs = shaper.normalize_text("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
     assert!(dangling_mvs.diagnostics.chain_break_count >= 1);
     assert_eq!(dangling_mvs.diagnostics.normalization_error_count, 0);
-    let dangling_pos = shaper.shape_positioned("ᠠᠨ\u{180E}").unwrap();
+    let dangling_pos = shaper.shape_positioned("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
     assert!(ref_shaper
         .canonical_positioned_units(&dangling_pos.value)
         .is_ok());
@@ -3019,8 +3028,8 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         ), // ᠪᠡ᠊ᠷ᠊ᠮᠠᠨ᠋ᠣ (PUA Nirugu U+E23E)
         (
             "\u{E234}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026\u{E237}",
-            "\u{E234}M+O+A+G+N+N+O+L\u{E263}2026\u{E237}",
-        ), // PUA Birga + PUA Space + ASCII digits + PUA Full Stop
+            "\u{E234}M+O+A+G+N+N+O+L\u{202F}2026\u{E237}",
+        ), // PUA Birga + PUA NNBSP (-> U+202F before digits) + ASCII digits + PUA Full Stop
     ];
 
     for (pua_in, expected_units_str) in test_cases {
@@ -3998,7 +4007,9 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
     assert!(menk_pua::is_menk_pua_nnbsp('\u{E263}'));
     assert!(!menk_pua::is_menk_pua_nnbsp('\u{E262}'));
 
-    // `U+E263` reports `Mvs` in `shape_glyphs`, and passes through cleanly outside intra-run letter contexts.
+    // `U+E263` reports `Mvs` in `shape_glyphs`:
+    // - without a following Menk letter, `RunBuilder::flush` detaches it cleanly as `U+202F`;
+    // - before a Menk letter (even leading or after Birga), it stays in the run as `Mvs` (`U+180E`).
     let e263_glyphs = shaper.shape_glyphs("\u{E263}").unwrap();
     assert_eq!(e263_glyphs.len(), 1);
     assert_eq!(e263_glyphs[0].glyph_name, Some("Mvs".to_owned()));
@@ -4008,14 +4019,12 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
     );
 
     let menk_monggol = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}";
-    let passthrough_e263_cases = [
+    let detached_e263_cases = [
         "\u{E263}".to_owned(),
-        format!("\u{E263}{menk_monggol}"),
-        format!("\u{E234}\u{E263}{menk_monggol}"),
         format!("\u{E234}{menk_monggol}\u{E263}2026\u{E237}"),
         format!("{menk_monggol}\u{E263}"),
     ];
-    for case in passthrough_e263_cases {
+    for case in detached_e263_cases {
         let pos = shaper.shape_positioned(&case).unwrap();
         assert!(
             pos.diagnostics.is_clean(),
@@ -4027,7 +4036,7 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
                 WrittenUnit::Mvs,
                 UnitPosition::Control
             )),
-            "passthrough U+E263 in {case:?} must not emit Mvs: {:?}",
+            "detached U+E263 in {case:?} must not emit Mvs: {:?}",
             pos.value
         );
         let norm = shaper.normalize_text(&case).unwrap();
@@ -4037,8 +4046,39 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
             norm.diagnostics
         );
         assert!(
-            norm.value.contains('\u{E263}'),
-            "passthrough U+E263 in {case:?} must remain verbatim: {:?}",
+            norm.value.contains('\u{202F}') && !norm.value.contains('\u{E263}'),
+            "detached U+E263 in {case:?} must normalize to U+202F: {:?}",
+            norm.value
+        );
+    }
+
+    for leading_case in [
+        format!("\u{E263}{menk_monggol}"),
+        format!("\u{E234}\u{E263}{menk_monggol}"),
+    ] {
+        let pos = shaper.shape_positioned(&leading_case).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "{leading_case:?}: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            pos.value.contains(&PositionedWrittenUnit::new(
+                WrittenUnit::Mvs,
+                UnitPosition::Control
+            )),
+            "U+E263 before Menk letter in {leading_case:?} must emit Mvs: {:?}",
+            pos.value
+        );
+        let norm = shaper.normalize_text(&leading_case).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "{leading_case:?}: {:?}",
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.contains('\u{180E}') && !norm.value.contains('\u{E263}'),
+            "U+E263 before Menk letter in {leading_case:?} must normalize to U+180E: {:?}",
             norm.value
         );
     }
@@ -4533,10 +4573,24 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
     );
 
     // Consecutive `\u{180E}\u{202F}`:
-    // - Standalone: collapsed to a single dangling `Mvs` diagnostic.
-    let consec_dangling = shaper.shape_positioned("\u{180E}\u{202F}").unwrap();
-    assert!(consec_dangling.value.is_empty());
-    assert_eq!(consec_dangling.diagnostics.chain_break_count, 1);
+    // - Standalone: detached cleanly to `"\u{202F}\u{202F}"` with zero diagnostics.
+    let consec_standalone = shaper.shape_positioned("\u{180E}\u{202F}").unwrap();
+    assert!(consec_standalone.value.is_empty());
+    assert!(
+        consec_standalone.diagnostics.is_clean(),
+        "{:?}",
+        consec_standalone.diagnostics
+    );
+    let consec_norm = shaper.normalize_text("\u{180E}\u{202F}").unwrap();
+    assert!(
+        consec_norm.diagnostics.is_clean(),
+        "{:?}",
+        consec_norm.diagnostics
+    );
+    assert_eq!(consec_norm.value, "\u{202F}\u{202F}");
+    // - Interior `Mvs` before `Nirugu`: still flagged as a dangling `Mvs` (`chain_break_count == 1`).
+    let interior_nirugu = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ").unwrap();
+    assert_eq!(interior_nirugu.diagnostics.chain_break_count, 1);
     // - Between stem and suffix: redundant first `Mvs` is dropped, leaving one `Mvs`, 0 defects.
     let consec_word = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{202F}ᠤᠨ").unwrap();
     assert!(
@@ -5157,4 +5211,302 @@ fn menk_pua_e263_nnbsp_maps_to_mvs_builtin_and_font_pua() {
         custom_out.diagnostics
     );
     assert_eq!(custom_out.value, "A+A+A");
+}
+
+/// Verify the unified narrow-space / MVS rule across every engine (`Engine::MenkPua`, `Engine::ZCode`,
+/// `Engine::Font` Unicode `utn57` / `menk-gb2010` / Passthrough-`U+202F`, font-backed `Pua`, and
+/// font-backed `Z52`):
+/// - Followed by a Mongolian letter (even after brackets/digits or across silent `ZWJ`/`FVS`) ->
+///   stays in the run as `Control::Mvs` (normalizing to UTN #57 `U+180E`, deduplicated before `Aa:isol`);
+/// - Not followed by a Mongolian letter (standalone, trailing, before digits/punctuation, or after `ZWJ`) ->
+///   detached cleanly as `U+202F` by `RunBuilder::flush` with zero `ChainPositionBreak` diagnostics.
+#[test]
+fn unified_narrow_space_mvs_across_all_engines() {
+    let menk = Shaper::builtin_menk_pua();
+    let zcode = Shaper::builtin_zcode();
+    let utn57 = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+
+    // A Unicode font profile whose `U+202F` is mapped to `Passthrough` (no `Control(Mvs)` rule),
+    // exercising `fallback_control` when `!was_in_run` (e.g. `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`).
+    let mut passthrough_202f_prof = FontProfile::builtin_utn57();
+    for rule in &mut passthrough_202f_prof.rules {
+        if rule.codepoints.iter().any(|cp| cp == "U+202F")
+            || rule
+                .glyph_names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case("uni202F") || n.eq_ignore_ascii_case("nnbsp"))
+        {
+            rule.kind = RuleKind::Passthrough;
+            rule.control.clear();
+        }
+    }
+    let uni_passthrough_202f = Shaper::from_bytes(noto_bytes(), 0, &passthrough_202f_prof).unwrap();
+
+    // Font-backed `EncodingClass::Z52` shaper (without `U+202F` in cmap, matching pure Z52 fonts).
+    let z52_ttf = build_synthetic_ttf(
+        "SyntheticZ52Unified",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x188C],
+                has_ink: true,
+                post_name: Some("z52_m_init"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x186D],
+                has_ink: true,
+                post_name: Some("z52_o"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x186A],
+                has_ink: true,
+                post_name: Some("z52_a_medi"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x188A],
+                has_ink: true,
+                post_name: Some("z52_g"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1871],
+                has_ink: true,
+                post_name: Some("z52_n"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1890],
+                has_ink: true,
+                post_name: Some("z52_l_fina"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1867],
+                has_ink: true,
+                post_name: Some("z52_a_fina"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1865],
+                has_ink: true,
+                post_name: Some("z52_a_init"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1887],
+                has_ink: true,
+                post_name: Some("z52_n_fina"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1868],
+                has_ink: true,
+                post_name: Some("z52_aa"),
+            },
+        ],
+    );
+    let mut z52_prof = FontProfile::new("synthetic-z52-unified", EncodingClass::Z52);
+    for (cp, forms) in [
+        ("U+188C", PositionalForms::uniform("M:init")),
+        (
+            "U+186D",
+            PositionalForms {
+                isol: "O:init".to_owned(),
+                init: "O:init".to_owned(),
+                medi: "O:medi".to_owned(),
+                fina: "O:fina".to_owned(),
+            },
+        ),
+        ("U+186A", PositionalForms::uniform("A:medi")),
+        ("U+188A", PositionalForms::uniform("G:medi")),
+        ("U+1871", PositionalForms::uniform("N:medi")),
+        ("U+1890", PositionalForms::uniform("L:fina")),
+        ("U+1867", PositionalForms::uniform("A:fina")),
+        ("U+1865", PositionalForms::uniform("A:init")),
+        ("U+1887", PositionalForms::uniform("N:fina")),
+        (
+            "U+1868",
+            PositionalForms {
+                isol: "Aa:isol".to_owned(),
+                init: "Aa:fina".to_owned(),
+                medi: "Aa:fina".to_owned(),
+                fina: "Aa:fina".to_owned(),
+            },
+        ),
+    ] {
+        z52_prof.rules.push(GlyphRuleSpec {
+            kind: RuleKind::Units,
+            forms: Some(forms),
+            control: String::new(),
+            glyph_names: Vec::new(),
+            codepoints: vec![cp.to_owned()],
+            probes: Vec::new(),
+            gid: None,
+            review: false,
+            note: String::new(),
+        });
+    }
+    let z52_font = Shaper::from_bytes(z52_ttf, 0, &z52_prof).unwrap();
+
+    // 1. Post-bracket / post-digit / standalone suffix (`!in_run` before narrow space):
+    //    - Menk PUA: `︽ᠮᠣᠩᠭᠣᠯ︾\u{E263}ᠤᠨ` (`U+E247` / `U+E248` are PUA brackets)
+    let menk_bracket =
+        "\u{E247}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E248}\u{E263}\u{E289}\u{E2B5}";
+    let menk_bracket_norm = menk.normalize_text(menk_bracket).unwrap();
+    assert!(
+        menk_bracket_norm.diagnostics.is_clean(),
+        "{:?}",
+        menk_bracket_norm.diagnostics
+    );
+    assert_eq!(
+        menk_bracket_norm.value,
+        "\u{E247}ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{E248}\u{180E}ᠤ\u{180B}ᠠ\u{180C}"
+    );
+    assert!(!menk_bracket_norm.value.contains('\u{E263}'));
+
+    //    - Unicode (`utn57` and `uni_passthrough_202f`): `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"` and `"2026\u{180E}ᠣᠨ"`
+    for (label, sh) in [
+        ("utn57", &utn57),
+        ("uni-passthrough-202f", &uni_passthrough_202f),
+    ] {
+        let br_norm = sh.normalize_text("《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ").unwrap();
+        assert!(
+            br_norm.diagnostics.is_clean(),
+            "{label}: {:?}",
+            br_norm.diagnostics
+        );
+        assert_eq!(
+            br_norm.value, "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}ᠤ\u{180B}ᠠ\u{180C}",
+            "{label}"
+        );
+
+        let dig_norm = sh.normalize_text("2026\u{180E}ᠣᠨ").unwrap();
+        assert!(
+            dig_norm.diagnostics.is_clean(),
+            "{label}: {:?}",
+            dig_norm.diagnostics
+        );
+        assert!(
+            dig_norm.value.starts_with("2026\u{180E}"),
+            "{label}: {:?}",
+            dig_norm.value
+        );
+    }
+
+    //    - ZCode & font-backed Z52: `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`
+    let zcode_monggol = "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}";
+    let zcode_bracket = format!("《{zcode_monggol}》\u{202F}\u{186D}\u{1867}");
+    for (label, sh) in [("builtin-zcode", &zcode), ("font-z52", &z52_font)] {
+        let n = sh.normalize_text(&zcode_bracket).unwrap();
+        assert!(n.diagnostics.is_clean(), "{label}: {:?}", n.diagnostics);
+        assert_eq!(
+            n.value, "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}ᠤ\u{180B}ᠠ\u{180C}",
+            "{label}"
+        );
+    }
+
+    //    - UTN #57 across silent `ZWJ` + `FVS`: `"\u{180E}\u{200D}\u{182D}\u{180C}"`
+    let zwj_fvs = utn57
+        .normalize_text("\u{180E}\u{200D}\u{182D}\u{180C}")
+        .unwrap();
+    assert!(zwj_fvs.diagnostics.is_clean(), "{:?}", zwj_fvs.diagnostics);
+    assert!(!zwj_fvs.value.contains('\u{202F}'));
+
+    // 2. Detached `Aa:isol` deduplication on font-backed `Z52` matches `Engine::ZCode`.
+    let zcode_chachlag = "\u{1865}\u{186A}\u{1887}\u{202F}\u{1868}";
+    let zf_chachlag = z52_font.shape_units_str(zcode_chachlag).unwrap();
+    assert!(
+        zf_chachlag.diagnostics.is_clean(),
+        "{:?}",
+        zf_chachlag.diagnostics
+    );
+    assert_eq!(zf_chachlag.value, "A+A+N+Mvs+Aa");
+
+    // 3. Non-Mongolian-following contexts detach cleanly to `U+202F` with zero diagnostics:
+    //    - Before digits (`"12\u{202F}345"`, `stem + narrow_space + 2026`), standalone, trailing
+    for (label, sh, cases) in [
+        (
+            "builtin-menk-pua",
+            &menk,
+            vec![
+                ("\u{E263}", "\u{202F}"),
+                ("12\u{E263}345", "12\u{202F}345"),
+                (
+                    "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
+                ),
+                (
+                    "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}",
+                ),
+            ],
+        ),
+        (
+            "builtin-zcode",
+            &zcode,
+            vec![
+                ("\u{202F}", "\u{202F}"),
+                ("12\u{202F}345", "12\u{202F}345"),
+                (
+                    "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}2026",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
+                ),
+                (
+                    "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}",
+                ),
+            ],
+        ),
+        (
+            "font-z52",
+            &z52_font,
+            vec![
+                ("\u{202F}", "\u{202F}"),
+                ("12\u{202F}345", "12\u{202F}345"),
+                (
+                    "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}2026",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
+                ),
+            ],
+        ),
+        (
+            "unicode-utn57",
+            &utn57,
+            vec![
+                ("\u{202F}", "\u{202F}"),
+                ("\u{180E}", "\u{202F}"),
+                ("12\u{202F}345", "12\u{202F}345"),
+                (
+                    "ᠮᠣᠩᠭᠣᠯ\u{202F}2026",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
+                ),
+                (
+                    "ᠮᠣᠩᠭᠣᠯ\u{180E}2026",
+                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
+                ),
+                ("ᠮᠣᠩᠭᠣᠯ\u{180E}", "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}"),
+            ],
+        ),
+    ] {
+        for (input, expected) in cases {
+            let norm = sh.normalize_text(input).unwrap();
+            assert!(
+                norm.diagnostics.is_clean(),
+                "{label} {input:?}: {:?}",
+                norm.diagnostics
+            );
+            assert_eq!(norm.value, expected, "{label} {input:?}");
+        }
+    }
+
+    //    - `"ᠪ\u{200D}\u{202F}"` preserves `ZWJ` right-joining (`B:init`) while detaching `\u{202F}`.
+    let zwj_pos = utn57.shape_positioned("ᠪ\u{200D}\u{202F}").unwrap();
+    assert!(zwj_pos.diagnostics.is_clean(), "{:?}", zwj_pos.diagnostics);
+    assert_eq!(
+        zwj_pos.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::B,
+            UnitPosition::Init
+        )]
+    );
+    let zwj_norm = utn57.normalize_text("ᠪ\u{200D}\u{202F}").unwrap();
+    assert!(
+        zwj_norm.diagnostics.is_clean(),
+        "{:?}",
+        zwj_norm.diagnostics
+    );
+    assert_eq!(zwj_norm.value, "ᠪ\u{202F}");
 }

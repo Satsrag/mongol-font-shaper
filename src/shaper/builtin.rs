@@ -53,7 +53,8 @@ enum MenkChar {
     /// One or more letter shapes.
     Letters(&'static [MenkShape]),
     Nirugu,
-    /// `U+E263`: an `Mvs` only when it sits inside a run, directly before a letter.
+    /// `U+E263`: emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter
+    /// is detached as `U+202F` by `RunBuilder::flush`.
     Nnbsp,
     Passthrough,
     NotDef,
@@ -120,16 +121,7 @@ pub(super) fn tokenize_menk(chars: &[char], builder: &mut RunBuilder<'_>) {
                 continue;
             }
             MenkChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
-            MenkChar::Nnbsp => {
-                let before_letter = chars
-                    .get(idx + 1)
-                    .is_some_and(|&next| menk_char_shapes(next).is_some());
-                if builder.in_run() && before_letter {
-                    builder.tokens(range).push(control(idx, Control::Mvs));
-                } else {
-                    builder.passthrough_char(ch);
-                }
-            }
+            MenkChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
             MenkChar::Passthrough => builder.passthrough_char(ch),
             MenkChar::NotDef => builder.not_def(idx, ch),
         }
@@ -186,7 +178,8 @@ pub(super) fn menk_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
 enum ZCodeChar {
     Nirugu,
     Letter(ZCodeShape),
-    /// `U+202F`: an `Mvs` only when it sits inside a run, directly before a letter.
+    /// `U+202F`: emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter
+    /// is detached as `U+202F` by `RunBuilder::flush`.
     Nnbsp,
     /// One of the 21 overloaded punctuation codepoints, written out as its standard character.
     Punctuation(char),
@@ -268,16 +261,7 @@ pub(super) fn tokenize_zcode(chars: &[char], builder: &mut RunBuilder<'_>) {
                 continue;
             }
             ZCodeChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
-            ZCodeChar::Nnbsp => {
-                let before_letter = chars
-                    .get(idx + 1)
-                    .is_some_and(|&next| ZCodeShape::from_char(next).is_some());
-                if builder.in_run() && before_letter {
-                    builder.tokens(range).push(control(idx, Control::Mvs));
-                } else {
-                    builder.passthrough_char(ch);
-                }
-            }
+            ZCodeChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
             ZCodeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
             ZCodeChar::Passthrough => builder.passthrough_char(ch),
             ZCodeChar::NotDef => builder.not_def(idx, ch),
