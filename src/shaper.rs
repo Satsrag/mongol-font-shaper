@@ -50,7 +50,6 @@ use crate::profile::{
 use font::CompiledFont;
 use run::{RunBuilder, Segment, ShapedRun};
 
-pub(crate) use builtin::{menk_word_units, zcode_word_units};
 pub(crate) use font::mongolian_buffer;
 
 /// Shared zero-dependency `mongol-norm` rule shaper/normalizer instance.

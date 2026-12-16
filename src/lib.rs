@@ -47,7 +47,7 @@ pub use init_map::{
     render_calibration_html, CalibrationServer, FontGidAuditReport, FontInspectionReport,
     GidAuditEntry, GidBucket,
 };
-pub use menk_pua::{menk_word_to_utn57, KLetter, MenkShape, MenkShapeError};
+pub use menk_pua::MenkShape;
 pub use mongol_norm::{PositionedWrittenUnit, Shaper as Utn57Shaper, UnitPosition, WrittenUnit};
 pub use pool::{
     CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, ShaperPool,
@@ -58,10 +58,7 @@ pub use profile::{
     ShapingProbe, PROFILE_SCHEMA_V1,
 };
 pub use shaper::{utn57_shaper, ShapedGlyphRecord, ShapedOutput, Shaper};
-pub use zcode::{
-    is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, zcode_shapes, zcode_word_to_utn57,
-    Z52Shape, ZCodeShape, ZCodeShapeError,
-};
+pub use zcode::{is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, Z52Shape, ZCodeShape};
 
 impl FontProfile {
     /// List all built-in family profile identifiers bundled with this crate.
