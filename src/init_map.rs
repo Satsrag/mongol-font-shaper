@@ -149,7 +149,6 @@ pub fn inspect_font(font_bytes: &[u8], face_index: u32) -> Result<FontInspection
         hudum_letter_count,
         extended_mongolian_count,
         pua_codepoint_count,
-        ascii_codepoint_count,
     );
 
     let pua_range = match (pua_min, pua_max) {
@@ -181,7 +180,6 @@ fn infer_encoding_class(
     hudum_letter_count: usize,
     extended_mongolian_count: usize,
     pua_codepoint_count: usize,
-    ascii_codepoint_count: usize,
 ) -> EncodingClass {
     let lower = font_name.to_ascii_lowercase();
     if lower.contains("z52")
@@ -194,9 +192,6 @@ fn infer_encoding_class(
     }
     if pua_codepoint_count >= 50 {
         return EncodingClass::Pua;
-    }
-    if hudum_letter_count == 0 && pua_codepoint_count == 0 && ascii_codepoint_count >= 40 {
-        return EncodingClass::LatinMapped;
     }
     if hudum_letter_count > 0 {
         EncodingClass::Unicode
@@ -211,12 +206,12 @@ fn infer_encoding_class(
 /// 1. Parse explicit `post` / `CFF` glyph names (Noto / `mongfontbuilder` exact names + vendor control names);
 /// 2. Run a built-in canonical Mongolian probe vocabulary through `harfrust` + `mongol-norm` token alignment
 ///    to populate portable `probes` AND infer glyph units on vendor/nameless Unicode fonts;
-/// 3. For `Pua` / `Z52` / `LatinMapped` fonts, enumerate mapped `cmap` codepoints into editable rules.
+/// 3. For `Pua` / `Z52` fonts, enumerate mapped `cmap` codepoints into editable rules.
 ///
 /// 从 `.ttf` / `.otf` / `.ttc` 字体二进制预生成人类可读、可手工编辑的家族级 [`FontProfile`]：
 /// 1. 解析 `post` / `CFF` 字形名（对 Noto / `mongfontbuilder` 标准命名及控制符直接给出 100% 精确规则）；
 /// 2. 在字体上实测内置蒙古文标准探针词表，自动补充跨 `.ttf`/无名字形 `.otf` 通用的 `probes`，并为蒙科立/奥云/德力海/Baiti 等字体自动推断字形单元映射；
-/// 3. 对 `Pua` / `Z52` / `LatinMapped` 等纯码位字体，按 `cmap` 码位导出待人工核对的规则骨架。
+/// 3. 对 `Pua` / `Z52` 等纯码位字体，按 `cmap` 码位导出待人工核对的规则骨架。
 pub fn generate_draft_profile(
     font_bytes: &[u8],
     face_index: u32,
@@ -283,15 +278,13 @@ pub fn generate_draft_profile_with_encoding(
         EncodingClass::Unicode => {
             generate_unicode_rules(&font, &font_ref, num_glyphs, &gid_to_name, &gid_to_cps)?
         }
-        EncodingClass::Pua | EncodingClass::Z52 | EncodingClass::LatinMapped => {
-            generate_codepoint_rules(
-                &font,
-                num_glyphs,
-                effective_encoding_class,
-                &gid_to_name,
-                &gid_to_cps,
-            )?
-        }
+        EncodingClass::Pua | EncodingClass::Z52 => generate_codepoint_rules(
+            &font,
+            num_glyphs,
+            effective_encoding_class,
+            &gid_to_name,
+            &gid_to_cps,
+        )?,
     };
 
     let description = format!(
@@ -1705,7 +1698,6 @@ fn generate_codepoint_rules(
                 EncodingClass::Z52 => {
                     (0x1820..=0x18AA).contains(&cp) || (0xE000..=0xF8FF).contains(&cp)
                 }
-                EncodingClass::LatinMapped => (0x0021..=0x007E).contains(&cp),
                 EncodingClass::Unicode => false,
             };
             if include && glyph_has_ink(font, GlyphId::new(u32::from(gid))) {

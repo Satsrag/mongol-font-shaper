@@ -13,10 +13,10 @@
 //! # Overview / 核心能力概览
 //!
 //! - **Arbitrary Font Shaping / 任意外部字体塑形 ([`Shaper`])**:
-//!   Loads any `.ttf` / `.otf` / `.ttc` font file (OpenType `GSUB`, Apple `AAT/morx`, or pure `cmap` PUA/Z52/ASCII)
+//!   Loads any `.ttf` / `.otf` / `.ttc` font file (OpenType `GSUB`, Apple `AAT/morx`, or pure `cmap` PUA/Z52)
 //!   via pure-Rust HarfBuzz (`harfrust`) and maps output glyphs through a human-editable family-level [`FontProfile`].
 //!   通过纯 Rust 版 HarfBuzz（`harfrust`）加载任意 `.ttf` / `.otf` / `.ttc` 字体文件（支持 OpenType `GSUB`、
-//!   Apple `AAT/morx` 以及纯 `cmap` 私用区/Z52/老式 ASCII 映射），并结合人类可读可编辑的家族级 [`FontProfile`] 还原字形语义。
+//!   Apple `AAT/morx` 以及纯 `cmap` 私用区/Z52 映射），并结合人类可读可编辑的家族级 [`FontProfile`] 还原字形语义。
 //!
 //! - **Three Canonical Outputs / 三种标准输出形态**:
 //!   1. [`Shaper::shape_positioned`] -> `Vec<PositionedWrittenUnit>` (from `mongol-norm`)

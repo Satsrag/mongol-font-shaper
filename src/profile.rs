@@ -35,13 +35,6 @@ pub enum EncodingClass {
     /// Borrowed Mongolian block codepoints (`U+184A..U+18AA`), e.g. Z52 pseudo-Unicode fonts.
     /// 借用托忒/锡伯/满文码位存放胡都木字形的编码体系（如 Z52 字体家族）。
     Z52,
-
-    /// 1990s legacy ASCII/Latin-mapped fonts (`0x21..0x7E`), e.g. Danzan, MNZ, HuaGuang HASMW.
-    /// Excluded from default `ShaperPool` auto-detection unless explicitly enabled so English text is not misclassified.
-    ///
-    /// 90 年代占用 ASCII 英文键盘码位（`0x21..0x7E`）的老式蒙文字体（如 Danzan、华光 HASMW）。
-    /// 默认不参与常规多字体池盲测（除非显式开启），避免将普通英文单词误判为蒙文。
-    LatinMapped,
 }
 
 /// Four non-empty UTN #57 `PositionedWrittenUnit` sequence slots for a `RuleKind::Units` glyph,
@@ -179,8 +172,8 @@ pub struct GlyphRuleSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub glyph_names: Vec<String>,
 
-    /// Candidate `cmap` Unicode/PUA/ASCII codepoints formatted as `"U+E264"` or `"U+0041"`.
-    /// 候选 `cmap` 码位列表（格式如 `"U+E264"` 或 `"U+0041"`，通吃 Menk-PUA、ZvvnMod、Z52、Latin-Mapped）。
+    /// Candidate `cmap` Unicode/PUA codepoints formatted as `"U+E264"` or `"U+1865"`.
+    /// 候选 `cmap` 码位列表（格式如 `"U+E264"` 或 `"U+1865"`，通吃 Menk-PUA、ZvvnMod、Z52）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codepoints: Vec<String>,
 

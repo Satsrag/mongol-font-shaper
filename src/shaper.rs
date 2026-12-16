@@ -10,7 +10,7 @@
 //!    text and Mongolian *runs* made of tokens — letters (four positional unit lists, a
 //!    "starts a new sub-chain" flag, an optional inherent defect) and controls (`Mvs`, `Nirugu`,
 //!    `Zwnj`). Engines know nothing about positions or validation.
-//! 2. **Finish each run** (`run.rs`, `write_run`): merge controls → cut letters into sub-chains
+//! 2. **Finish each run** (`run.rs`, `write_run`): cut letters into sub-chains
 //!    → decide whether each joins its neighbours (`Nirugu` next to it, or a `ZWJ` between) →
 //!    pick units by position → validate → write → drop redundant / dangling `Mvs`.
 //! 3. **Emit** (this file): each output method walks the segments once directly, emitting
@@ -18,7 +18,7 @@
 //!
 //! 管线：① 分词（`font.rs` / `builtin.rs`）：各引擎（`Engine`）把输入切成透传文本与由 token 组成的蒙文 run，
 //! 字母带四个位置的 units、“开始新子链”标志与可选的固有缺陷，控制符只有 `Mvs`、`Nirugu`、`Zwnj`，
-//! 引擎不涉及位置与校验。② run 收尾（`run.rs` 的 `write_run`）：合并控制符 → 切子链 → 判断左右是否相连
+//! 引擎不涉及位置与校验。② run 收尾（`run.rs` 的 `write_run`）：切子链 → 判断左右是否相连
 //! （相邻 `Nirugu` 或夹着 `ZWJ`）→ 按位置取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`。
 //! ③ 输出（本文件）：各公开输出方法直接单次遍历 segments，按需产出带位置 units、标准 units 或规范化文本。
 //!

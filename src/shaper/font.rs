@@ -21,6 +21,7 @@ use super::run::{Control, Letter, RunBuilder, Slots, Token};
 use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::{CompiledGlyph, EncodingClass};
+use crate::zcode::ZCodeShape;
 
 pub(super) struct CompiledFont {
     pub font: Font,
@@ -106,8 +107,8 @@ pub(super) fn tokenize<'a>(
     if let Some(first) = groups.first().filter(|g| g.start > 0) {
         builder.passthrough(0..first.start);
     }
-    for (i, group) in groups.iter().enumerate() {
-        shape_group(builder, cf, encoding, chars, group, groups.get(i + 1));
+    for group in &groups {
+        shape_group(builder, cf, encoding, chars, group);
     }
 
     Ok(())
@@ -153,27 +154,27 @@ fn group_by_cluster(glyphs: &[(u16, u32)], char_len: usize) -> Vec<ClusterGroup<
 // One group / 单个分组
 // ----------------------------------------------------------------------------
 
-/// Facts about a group that the three decisions share.
-/// 三项判断共用的分组信息。
-struct GroupInfo<'g> {
-    text: &'g [char],
-    first: char,
-    encoding: EncodingClass,
-    /// PUA fonts map `U+180E` / `U+202F` to nothing; between Mongolian letters they are an `Mvs`.
-    /// PUA 字体不映射 `U+180E` / `U+202F`；位于蒙文字母之间时，它们就是 `Mvs`。
-    mvs_bridge: bool,
-    /// Non-Unicode fonts have no cmap entries for `ZWNJ` / `ZWJ` / `BOM`; that is expected.
-    /// 非 Unicode 字体的 cmap 里没有 `ZWNJ` / `ZWJ` / `BOM`，缺失属预期。
-    joiner_gap: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CharScope {
+    InScope,
+    ExternalPassthrough,
+    OutOfScope,
 }
 
-impl GroupInfo<'_> {
-    /// Every char is plain text outside this encoding's code space, so a missing glyph is fine.
-    /// 所有字符都在该编码码位之外，属于普通文本，缺字形无需报错。
-    fn all_external_passthrough(&self) -> bool {
-        self.text
-            .iter()
-            .all(|&c| is_safe_external_passthrough(c, self.encoding))
+fn char_scope(ch: char, encoding: EncodingClass) -> CharScope {
+    if is_safe_external_passthrough(ch, encoding) {
+        return CharScope::ExternalPassthrough;
+    }
+    let cp = ch as u32;
+    let in_scope = match encoding {
+        EncodingClass::Unicode => !matches!(cp, 0xE000..=0xF8FF),
+        EncodingClass::Pua => matches!(cp, 0xE000..=0xF8FF),
+        EncodingClass::Z52 => matches!(cp, 0x184F..=0x1863 | 0x1865..=0x18AA | 0x202F),
+    };
+    if in_scope {
+        CharScope::InScope
+    } else {
+        CharScope::OutOfScope
     }
 }
 
@@ -183,25 +184,79 @@ fn shape_group<'a>(
     encoding: EncodingClass,
     chars: &[char],
     group: &ClusterGroup<'_>,
-    next: Option<&ClusterGroup<'_>>,
 ) {
     let text = &chars[group.start..group.end];
-    let was_in_run = builder.in_run();
-    let info = GroupInfo {
-        text,
-        first: text[0],
-        encoding,
-        mvs_bridge: is_mvs_bridge(cf, encoding, text, was_in_run, next),
-        joiner_gap: encoding != EncodingClass::Unicode
-            && text.len() == 1
-            && matches!(text[0], '\u{200C}' | '\u{200D}' | '\u{FEFF}'),
-    };
     let range = group.start..group.end;
 
-    // Inside a run, `U+180E` / `U+202F` / `ZWNJ` are controls even if the font drew nothing for
-    // them. Duplicates of a control the glyphs also produce are merged when the run is finished.
+    if text
+        .iter()
+        .all(|&ch| char_scope(ch, encoding) == CharScope::ExternalPassthrough)
+    {
+        builder.passthrough(range);
+        return;
+    }
+    if text
+        .iter()
+        .any(|&ch| char_scope(ch, encoding) != CharScope::InScope)
+    {
+        for (offset, &ch) in text.iter().enumerate() {
+            let idx = group.start + offset;
+            match char_scope(ch, encoding) {
+                CharScope::ExternalPassthrough => builder.passthrough(idx..idx + 1),
+                CharScope::OutOfScope | CharScope::InScope => builder.not_def(idx, ch),
+            }
+        }
+        return;
+    }
+
+    let was_in_run = builder.in_run();
+    let first = text[0];
+
+    // On Z52, `U+202F` acts as `Mvs` only inside a run directly before a Z52 letter; otherwise it
+    // passes through verbatim without `.notdef` (matching `Engine::ZCode` even on fonts lacking `U+202F`).
+    if encoding == EncodingClass::Z52 && text == ['\u{202F}'] {
+        let before_letter = chars
+            .get(group.end)
+            .is_some_and(|&next| ZCodeShape::from_char(next).is_some());
+        if was_in_run && before_letter {
+            builder.tokens(range).push(Token::Control {
+                cluster: group.start,
+                control: Control::Mvs,
+            });
+        } else {
+            builder.passthrough(range);
+        }
+        return;
+    }
+
+    // Inside a Unicode run, `U+180E` / `U+202F` / `ZWNJ` still separate letters even if the font
+    // produced a silent/passthrough glyph or merged `MVS + A` into one letter glyph. Only emit the
+    // fallback control when `group.glyphs` did not already emit a leading `Mvs` / `Zwnj`.
+    let fallback_control = (encoding == EncodingClass::Unicode && was_in_run)
+        .then_some(match first {
+            '\u{180E}' | '\u{202F}' => Some(Control::Mvs),
+            '\u{200C}' => Some(Control::Zwnj),
+            _ => None,
+        })
+        .flatten();
+    let has_leading_control = fallback_control.is_some()
+        && group
+            .glyphs
+            .iter()
+            .find_map(
+                |&(gid, _)| match cf.table.get(gid as usize).unwrap_or(&NOT_DEF) {
+                    CompiledGlyph::Control(u) => Some(matches!(
+                        Control::from_unit(*u),
+                        Some(Control::Mvs | Control::Zwnj)
+                    )),
+                    CompiledGlyph::Units { .. } => Some(false),
+                    _ => None,
+                },
+            )
+            .unwrap_or(false);
+
     let mut has_token = false;
-    if let Some(control) = forced_control(&info, was_in_run) {
+    if let Some(control) = fallback_control.filter(|_| !has_leading_control) {
         builder.tokens(range.clone()).push(Token::Control {
             cluster: group.start,
             control,
@@ -212,10 +267,10 @@ fn shape_group<'a>(
     let mut all_silent = true;
     for &(gid, _) in group.glyphs {
         let entry = cf.table.get(gid as usize).unwrap_or(&NOT_DEF);
-        if let Some(issue) = glyph_issue(entry, gid, group.start, &info) {
+        if let Some(issue) = glyph_issue(entry, gid, group.start, first) {
             builder.report().push(issue);
         }
-        all_silent &= is_silent(entry, &info);
+        all_silent &= matches!(entry, CompiledGlyph::Silent);
         if let Some(token) = glyph_token(entry, group.start, builder.last_token(), encoding) {
             builder.tokens(range.clone()).push(token);
             has_token = true;
@@ -225,45 +280,11 @@ fn shape_group<'a>(
     // Does the group belong to the current run?
     if has_token {
         // Already added to the run above.
-    } else if all_silent && (was_in_run || info.first == '\u{200D}') {
+    } else if all_silent && (was_in_run || first == '\u{200D}') {
         // Only invisible glyphs: keep the chars in the run so a `ZWJ` still joins its neighbours.
         builder.extend_silently(range);
     } else {
         builder.passthrough(range);
-    }
-}
-
-fn is_mvs_bridge(
-    cf: &CompiledFont,
-    encoding: EncodingClass,
-    text: &[char],
-    was_in_run: bool,
-    next: Option<&ClusterGroup<'_>>,
-) -> bool {
-    if encoding != EncodingClass::Pua
-        || text.len() != 1
-        || !matches!(text[0], '\u{180E}' | '\u{202F}')
-    {
-        return false;
-    }
-    was_in_run
-        || next.is_some_and(|next| {
-            next.glyphs.iter().any(|&(gid, _)| {
-                matches!(
-                    cf.table.get(gid as usize),
-                    Some(CompiledGlyph::Units { .. } | CompiledGlyph::Control(_))
-                )
-            })
-        })
-}
-
-fn forced_control(info: &GroupInfo<'_>, was_in_run: bool) -> Option<Control> {
-    if matches!(info.first, '\u{180E}' | '\u{202F}') && (was_in_run || info.mvs_bridge) {
-        Some(Control::Mvs)
-    } else if info.first == '\u{200C}' && was_in_run {
-        Some(Control::Zwnj)
-    } else {
-        None
     }
 }
 
@@ -304,16 +325,6 @@ fn glyph_token<'a>(
     }
 }
 
-/// Glyphs that draw nothing and must not end a run.
-/// 不绘制任何内容、也不应打断 run 的字形。
-fn is_silent(entry: &CompiledGlyph, info: &GroupInfo<'_>) -> bool {
-    match entry {
-        CompiledGlyph::Silent => true,
-        CompiledGlyph::NotDef => info.joiner_gap && matches!(info.first, '\u{200D}' | '\u{FEFF}'),
-        _ => false,
-    }
-}
-
 // ----------------------------------------------------------------------------
 // Whether to report / 要不要报错
 // ----------------------------------------------------------------------------
@@ -322,30 +333,23 @@ fn glyph_issue(
     entry: &CompiledGlyph,
     gid: u16,
     cluster: usize,
-    info: &GroupInfo<'_>,
+    first: char,
 ) -> Option<DiagnosticIssue> {
     match entry {
         CompiledGlyph::VisibleFvs => Some(DiagnosticIssue::VisibleFvs {
             cluster,
             glyph_id: gid,
         }),
-        CompiledGlyph::NotDef => {
-            let expected = info.mvs_bridge || info.joiner_gap || info.all_external_passthrough();
-            (!expected).then_some(DiagnosticIssue::NotDef {
-                cluster,
-                codepoint: info.first as u32,
-            })
-        }
-        CompiledGlyph::Unmapped { has_ink } => {
-            let expected = info.mvs_bridge
-                || (!has_ink && is_ignorable_mongolian_control(info.first))
-                || info.all_external_passthrough();
-            (!expected).then_some(DiagnosticIssue::UnmappedGlyph {
+        CompiledGlyph::NotDef => Some(DiagnosticIssue::NotDef {
+            cluster,
+            codepoint: first as u32,
+        }),
+        CompiledGlyph::Unmapped { has_ink } => (*has_ink || !is_ignorable_mongolian_control(first))
+            .then_some(DiagnosticIssue::UnmappedGlyph {
                 cluster,
                 glyph_id: gid,
-                codepoint: info.first as u32,
-            })
-        }
+                codepoint: first as u32,
+            }),
         _ => None,
     }
 }
@@ -361,13 +365,16 @@ pub(super) fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) ->
     if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
         return true;
     }
-    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`).
-    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819) {
+    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`),
+    // plus `U+1807` on Z52 (which passes through all `U+1800..=U+1809`).
+    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819)
+        || (encoding == EncodingClass::Z52 && cp == 0x1807)
+    {
         return true;
     }
-    // ASCII is external passthrough except for `LatinMapped` fonts (`0x21..=0x7E`).
-    if matches!(cp, 0x0021..=0x007E) {
-        return encoding != EncodingClass::LatinMapped;
+    // Literal `U+25CC` stays in-scope on Unicode so profiles mapping it to `VisibleFvs` report it.
+    if cp == 0x25CC {
+        return encoding != EncodingClass::Unicode;
     }
     !matches!(
         cp,

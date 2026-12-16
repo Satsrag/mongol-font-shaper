@@ -209,9 +209,9 @@ fn defect_diagnostics_catch_visible_fvs_and_chain_position_break() {
 }
 
 /// Test `ShaperPool::detect_text` (`Exact`, `Ambiguous`, `NoMongolianContent`) and
-/// `ShaperPool::detect_corpus` batch voting + `LatinMapped` opt-in safety guard.
+/// `ShaperPool::detect_corpus` batch voting.
 /// 测试多字体池 `ShaperPool` 的单条判别（共识 `Exact`、错码排除 `Exact`、分歧告警 `Ambiguous`、纯外文透传）
-/// 以及整批词典语料投票 `detect_corpus` 与老式 ASCII 映射字体的默认隔离保护。
+/// 以及整批词典语料投票 `detect_corpus`。
 #[test]
 fn font_pool_single_detection_and_corpus_voting() {
     let bytes = noto_bytes();
@@ -236,38 +236,14 @@ fn font_pool_single_detection_and_corpus_voting() {
         }
     }
 
-    // Candidate C ("danzan-ascii"): `LatinMapped` profile that maps `'·'` (`U+00B7`, present in Noto cmap) -> `A:isol`.
-    // Must be excluded from blind detection by default so non-Mongolian text stays untouched!
-    // 候选字体 C（"danzan-ascii"）：`LatinMapped` 类别配置（将 Noto `cmap` 中存在的 `U+00B7` `'·'` 映射为 `A:isol`），
-    // 默认不参与盲测以保护正常外文与符号。
-    let mut profile_c = FontProfile::new("danzan-ascii", EncodingClass::LatinMapped);
-    profile_c.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("A:isol")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+00B7".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: "U+00B7 '·' -> A:isol".to_owned(),
-    });
-
     let mut pool = ShaperPool::new();
     pool.push(
         "utn57-std",
         Shaper::from_bytes(bytes.clone(), 0, &profile_a).unwrap(),
     );
-    pool.push(
-        "alt-yin",
-        Shaper::from_bytes(bytes.clone(), 0, &profile_b).unwrap(),
-    );
-    pool.push(
-        "danzan-ascii",
-        Shaper::from_bytes(bytes, 0, &profile_c).unwrap(),
-    );
+    pool.push("alt-yin", Shaper::from_bytes(bytes, 0, &profile_b).unwrap());
 
-    // Case 1: Pure English + Chinese + '·' -> `NoMongolianContent` (because `LatinMapped` is off by default!).
+    // Case 1: Pure English + Chinese + '·' -> `NoMongolianContent`.
     let res_en = pool.detect_text("Hello · 你好").unwrap();
     assert_eq!(res_en.status, DetectionStatus::NoMongolianContent);
     assert_eq!(res_en.best_text, "Hello · 你好");
@@ -295,12 +271,6 @@ fn font_pool_single_detection_and_corpus_voting() {
     assert_eq!(report.rankings[0].clean_mongolian_lines, 3);
     assert_eq!(report.rankings[0].defective_lines, 0);
     assert_eq!(report.rankings[1].defective_lines, 1);
-
-    // Case 6: Enabling `LatinMapped` allows Danzan detection when explicitly requested.
-    pool.set_include_latin_mapped(true);
-    let res_danzan = pool.detect_text("·").unwrap();
-    assert_eq!(res_danzan.status, DetectionStatus::Exact);
-    assert_eq!(res_danzan.candidates[0].label, "danzan-ascii");
 }
 
 /// Test `inspect_font`, `generate_draft_profile` JSON round-trip, and `render_calibration_html`.
@@ -4365,4 +4335,207 @@ fn builtin_zcode_strict_codepoint_boundaries() {
             sep as u32
         );
     }
+}
+
+/// Verify strict per-engine encoding scope in `Engine::Font`:
+/// - `EncodingClass::Unicode` rejects PUA codepoints (`U+E000..=U+F8FF`) with `NotDef` even when a
+///   profile/font contains rules for them;
+/// - `EncodingClass::Pua` rejects Unicode controls and letters (`U+180E`, `U+202F`, `U+200C`,
+///   `U+200D`, `U+FEFF`, `U+1807`, `U+1820..`) with `NotDef`, matching `Shaper::menk_pua()`.
+#[test]
+fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
+    let bytes = noto_bytes();
+
+    // 1. Unicode shaper rejects PUA codepoints (`U+E234`, `U+E2F1`, etc.) with `NotDef`,
+    //    even if a rule explicitly tries to map a PUA codepoint on a Unicode profile.
+    let mut unicode_profile = FontProfile::builtin_utn57();
+    unicode_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("A:isol")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E234".to_owned(), "U+E2F1".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: "synthetic dual-encoded PUA rule that must stay out of scope on Unicode".to_owned(),
+    });
+    let unicode_shaper = Shaper::from_bytes(bytes.clone(), 0, &unicode_profile).unwrap();
+
+    for cp in [0xE000u32, 0xE234, 0xE2F1, 0xF8FF] {
+        let ch = char::from_u32(cp).unwrap();
+        let single = ch.to_string();
+        let out = unicode_shaper.normalize_text(&single).unwrap();
+        assert_eq!(
+            out.value, single,
+            "PUA U+{cp:04X} must pass through verbatim"
+        );
+        assert_eq!(out.diagnostics.shaped_unit_count, 0);
+        assert_eq!(
+            out.diagnostics.notdef_count, 1,
+            "PUA U+{cp:04X} must report NotDef"
+        );
+        assert_eq!(
+            out.diagnostics.issues,
+            vec![DiagnosticIssue::NotDef {
+                cluster: 0,
+                codepoint: cp,
+            }]
+        );
+
+        let embedded = format!("ᠠ{ch}ᠠ");
+        let emb_out = unicode_shaper.shape_positioned(&embedded).unwrap();
+        assert_eq!(
+            emb_out.diagnostics.notdef_count, 1,
+            "embedded PUA U+{cp:04X}"
+        );
+        assert!(emb_out
+            .diagnostics
+            .issues
+            .contains(&DiagnosticIssue::NotDef {
+                cluster: 1,
+                codepoint: cp,
+            }));
+    }
+
+    // Literal `U+25CC` stays in-scope on Unicode so `VisibleFvs` is still reported.
+    let dotted = unicode_shaper.shape_positioned("\u{25CC}").unwrap();
+    assert_eq!(dotted.diagnostics.visible_fvs_count, 1);
+
+    // 2. `EncodingClass::Pua` font shaper rejects Unicode controls & letters with `NotDef`,
+    //    matching `Shaper::menk_pua()`.
+    let pua_profile = FontProfile::new("synthetic-pua", EncodingClass::Pua);
+    let pua_font_shaper = Shaper::from_bytes(bytes, 0, &pua_profile).unwrap();
+    let menk_builtin = Shaper::menk_pua();
+
+    for cp in [
+        0x1807u32, 0x180E, 0x1820, 0x1828, 0x200C, 0x200D, 0x202F, 0xFEFF,
+    ] {
+        let ch = char::from_u32(cp).unwrap();
+        let input = ch.to_string();
+        let font_out = pua_font_shaper.normalize_text(&input).unwrap();
+        let builtin_out = menk_builtin.normalize_text(&input).unwrap();
+        assert_eq!(
+            font_out.value, builtin_out.value,
+            "Pua font vs MenkPua text for U+{cp:04X}"
+        );
+        assert_eq!(
+            font_out.diagnostics.notdef_count, 1,
+            "Pua font must report NotDef for U+{cp:04X}"
+        );
+        assert_eq!(
+            font_out.diagnostics, builtin_out.diagnostics,
+            "Pua font vs MenkPua diagnostics for U+{cp:04X}"
+        );
+    }
+
+    // `U+25CC` is external passthrough on `Pua` (matching `Shaper::menk_pua()`).
+    let pua_dotted = pua_font_shaper.normalize_text("\u{25CC}").unwrap();
+    assert_eq!(pua_dotted.value, "\u{25CC}");
+    assert!(pua_dotted.diagnostics.is_clean());
+}
+
+/// Verify unified `(glyph, char)` control resolution and stray-`Mvs` cleanup:
+/// clean single `Mvs`/`Zwnj` behavior on standard words, suffixes, `ZWNJ`, consecutive controls,
+/// and no `ZWJ` bleed across `ZWNJ`.
+#[test]
+fn unicode_single_control_emission_and_stray_mvs_cleanup() {
+    let shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+
+    // Standard word without controls.
+    let ana = shaper.shape_positioned("ᠠᠨᠠ").unwrap();
+    assert!(
+        ana.diagnostics.is_clean(),
+        "diagnostics: {:?}",
+        ana.diagnostics
+    );
+    assert!(!ana.value.is_empty());
+    assert!(!ana.value.iter().any(|u| u.unit == WrittenUnit::Mvs));
+
+    // Standard NNBSP suffixes: exactly one `Mvs` control unit and clean diagnostics.
+    for word in ["ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "ᠠᠬᠠ\u{202F}ᠶᠢᠨ"] {
+        let pos = shaper.shape_positioned(word).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "expected clean diagnostics for {word:?}: {:?}",
+            pos.diagnostics
+        );
+        let mvs_count = pos
+            .value
+            .iter()
+            .filter(|u| u.unit == WrittenUnit::Mvs)
+            .count();
+        assert_eq!(
+            mvs_count, 1,
+            "expected exactly 1 Mvs for {word:?}: {:?}",
+            pos.value
+        );
+    }
+
+    // `ZWNJ` separates `B` and `A` cleanly without emitting `Mvs`.
+    let zwnj_pos = shaper.shape_positioned("ᠪ\u{200C}ᠠ").unwrap();
+    assert!(
+        zwnj_pos.diagnostics.is_clean(),
+        "diagnostics: {:?}",
+        zwnj_pos.diagnostics
+    );
+    assert!(
+        !zwnj_pos.value.iter().any(|u| u.unit == WrittenUnit::Mvs),
+        "ZWNJ must not emit Mvs: {:?}",
+        zwnj_pos.value
+    );
+
+    // Consecutive `\u{180E}\u{202F}`:
+    // - Standalone: collapsed to a single dangling `Mvs` diagnostic.
+    let consec_dangling = shaper.shape_positioned("\u{180E}\u{202F}").unwrap();
+    assert!(consec_dangling.value.is_empty());
+    assert_eq!(consec_dangling.diagnostics.chain_break_count, 1);
+    // - Between stem and suffix: redundant first `Mvs` is dropped, leaving one `Mvs`, 0 defects.
+    let consec_word = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{202F}ᠤᠨ").unwrap();
+    assert!(
+        consec_word.diagnostics.is_clean(),
+        "diagnostics: {:?}",
+        consec_word.diagnostics
+    );
+    assert_eq!(
+        consec_word
+            .value
+            .iter()
+            .filter(|u| u.unit == WrittenUnit::Mvs)
+            .count(),
+        1
+    );
+
+    // `\u{200C}\u{180E}` and `\u{180E}\u{200C}` between stem and suffix: single `Mvs`, 0 chain breaks.
+    for word in ["ᠮᠣᠩᠭᠣᠯ\u{200C}\u{180E}ᠤᠨ", "ᠮᠣᠩᠭᠣᠯ\u{180E}\u{200C}ᠤᠨ"]
+    {
+        let pos = shaper.shape_positioned(word).unwrap();
+        assert_eq!(
+            pos.diagnostics.chain_break_count, 0,
+            "diagnostics for {word:?}: {:?}",
+            pos.diagnostics
+        );
+        assert_eq!(
+            pos.value
+                .iter()
+                .filter(|u| u.unit == WrittenUnit::Mvs)
+                .count(),
+            1,
+            "expected single Mvs for {word:?}: {:?}",
+            pos.value
+        );
+    }
+
+    // `ZWJ` before `ZWNJ` must not bleed across `ZWNJ` into the following letter.
+    let no_bleed = shaper
+        .shape_positioned("\u{202F}\u{200D}\u{200C}ᠠ")
+        .unwrap();
+    assert_eq!(
+        no_bleed.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::Aa,
+            UnitPosition::Isol
+        )]
+    );
+    assert!(no_bleed.diagnostics.is_clean());
 }
