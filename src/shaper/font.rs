@@ -21,7 +21,7 @@ use super::run::{Control, Letter, RunBuilder, Slots, Token};
 use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::{CompiledGlyph, EncodingClass};
-use crate::zcode::ZCodeShape;
+use crate::zcode::{is_zcode_punctuation, ZCodeShape};
 
 pub(super) struct CompiledFont {
     pub font: Font,
@@ -169,7 +169,9 @@ fn char_scope(ch: char, encoding: EncodingClass) -> CharScope {
     let in_scope = match encoding {
         EncodingClass::Unicode => !matches!(cp, 0xE000..=0xF8FF),
         EncodingClass::Pua => matches!(cp, 0xE000..=0xF8FF),
-        EncodingClass::Z52 => matches!(cp, 0x184F..=0x1863 | 0x1865..=0x18AA | 0x202F),
+        EncodingClass::Z52 => {
+            ZCodeShape::from_char(ch).is_some() || is_zcode_punctuation(ch) || cp == 0x202F
+        }
     };
     if in_scope {
         CharScope::InScope
@@ -190,22 +192,30 @@ fn shape_group<'a>(
 
     if text
         .iter()
-        .all(|&ch| char_scope(ch, encoding) == CharScope::ExternalPassthrough)
-    {
-        builder.passthrough(range);
-        return;
-    }
-    if text
-        .iter()
-        .any(|&ch| char_scope(ch, encoding) != CharScope::InScope)
+        .any(|&ch| char_scope(ch, encoding) == CharScope::OutOfScope)
     {
         for (offset, &ch) in text.iter().enumerate() {
             let idx = group.start + offset;
-            match char_scope(ch, encoding) {
-                CharScope::ExternalPassthrough => builder.passthrough(idx..idx + 1),
-                CharScope::OutOfScope | CharScope::InScope => builder.not_def(idx, ch),
+            if char_scope(ch, encoding) == CharScope::OutOfScope {
+                builder.not_def(idx, ch);
+            } else {
+                builder.passthrough(idx..idx + 1);
             }
         }
+        return;
+    }
+    if char_scope(text[0], encoding) == CharScope::ExternalPassthrough {
+        if encoding == EncodingClass::Unicode {
+            for &(gid, _) in group.glyphs {
+                if matches!(cf.table.get(gid as usize), Some(CompiledGlyph::VisibleFvs)) {
+                    builder.report().push(DiagnosticIssue::VisibleFvs {
+                        cluster: group.start,
+                        glyph_id: gid,
+                    });
+                }
+            }
+        }
+        builder.passthrough(range);
         return;
     }
 
@@ -245,10 +255,7 @@ fn shape_group<'a>(
             .iter()
             .find_map(
                 |&(gid, _)| match cf.table.get(gid as usize).unwrap_or(&NOT_DEF) {
-                    CompiledGlyph::Control(u) => Some(matches!(
-                        Control::from_unit(*u),
-                        Some(Control::Mvs | Control::Zwnj)
-                    )),
+                    CompiledGlyph::Control(u) => Some(Control::from_unit(*u) == fallback_control),
                     CompiledGlyph::Units { .. } => Some(false),
                     _ => None,
                 },
@@ -371,10 +378,6 @@ pub(super) fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) ->
         || (encoding == EncodingClass::Z52 && cp == 0x1807)
     {
         return true;
-    }
-    // Literal `U+25CC` stays in-scope on Unicode so profiles mapping it to `VisibleFvs` report it.
-    if cp == 0x25CC {
-        return encoding != EncodingClass::Unicode;
     }
     !matches!(
         cp,

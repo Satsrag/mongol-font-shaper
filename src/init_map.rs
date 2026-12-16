@@ -1695,9 +1695,10 @@ fn generate_codepoint_rules(
         for &cp in cps {
             let include = match encoding_class {
                 EncodingClass::Pua => (0xE000..=0xF8FF).contains(&cp),
-                EncodingClass::Z52 => {
-                    (0x1820..=0x18AA).contains(&cp) || (0xE000..=0xF8FF).contains(&cp)
-                }
+                EncodingClass::Z52 => char::from_u32(cp).is_some_and(|ch| {
+                    crate::zcode::ZCodeShape::from_char(ch).is_some()
+                        || crate::zcode::is_zcode_punctuation(ch)
+                }),
                 EncodingClass::Unicode => false,
             };
             if include && glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
@@ -1710,18 +1711,21 @@ fn generate_codepoint_rules(
     let mut rules = Vec::with_capacity(cp_entries.len());
     for (cp, gid) in cp_entries {
         let gname_opt = gid_to_name.get(&gid).cloned();
-        let is_known_punct = matches!(cp, 0xE234..=0xE243)
+        let is_zcode_punct = encoding_class == EncodingClass::Z52
+            && char::from_u32(cp).is_some_and(crate::zcode::is_zcode_punctuation);
+        let is_known_punct = is_zcode_punct
+            || matches!(cp, 0xE234..=0xE243)
             || gname_opt
                 .as_deref()
                 .is_some_and(|n| n.to_ascii_lowercase().contains("birga"));
 
         let (kind, forms, review, note) = if is_known_punct {
-            (
-                RuleKind::Passthrough,
-                None,
-                true,
-                format!("PUA punctuation candidate U+{cp:04X} / 疑似标点码位，请核对"),
-            )
+            let note = if is_zcode_punct {
+                format!("Z52 overloaded punctuation U+{cp:04X} / Z52 重载标点码位，请核对")
+            } else {
+                format!("PUA punctuation candidate U+{cp:04X} / 疑似标点码位，请核对")
+            };
+            (RuleKind::Passthrough, None, true, note)
         } else {
             (
                 RuleKind::Units,

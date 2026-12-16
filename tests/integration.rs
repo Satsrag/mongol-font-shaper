@@ -4539,3 +4539,283 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
     );
     assert!(no_bleed.diagnostics.is_clean());
 }
+
+/// Regression tests for PR #20 review findings:
+/// 1. Mixed `ExternalPassthrough + InScope` clusters (ornamental Birga + FVS / ZWJ) pass through cleanly;
+/// 2. Literal `U+25CC` produces 0 `NotDef`/`UnmappedGlyph` on profiles that don't map it (`menk-gb2010`,
+///    `noto-1x`), while still reporting `VisibleFvs` on profiles that map it (`utn57`, `baiti`);
+/// 3. A `Control(Zwnj)` glyph does not suppress `Mvs` fallback for `U+180E` / `U+202F`;
+/// 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on `EncodingClass::Z52`
+///    even when mapped in the font/profile, and are excluded from Z52 draft profile generation while
+///    overloaded Z52 punctuation (`U+184F..=U+1863`) exports as `RuleKind::Passthrough`.
+#[test]
+fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
+    let bytes = noto_bytes();
+
+    // 1. Ornamental Birga + FVS / ZWJ on `utn57` and `noto-1x`: clean passthrough, 0 `NotDef`.
+    let utn57 = Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let noto_1x = Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_noto_1x()).unwrap();
+    for (name, shaper) in [("utn57", &utn57), ("noto-1x", &noto_1x)] {
+        for input in ["᠀᠋", "᠀᠌", "᠀᠍", "᠀\u{200D}"] {
+            let out = shaper.normalize_text(input).unwrap();
+            assert_eq!(
+                out.value, input,
+                "{name}: {input:?} must pass through verbatim"
+            );
+            assert_eq!(
+                out.diagnostics.notdef_count, 0,
+                "{name}: {input:?} must not emit NotDef: {:?}",
+                out.diagnostics
+            );
+            assert_eq!(
+                out.diagnostics.unmapped_glyph_count, 0,
+                "{name}: {input:?} must not emit UnmappedGlyph: {:?}",
+                out.diagnostics
+            );
+            assert_eq!(
+                out.diagnostics.chain_break_count, 0,
+                "{name}: {input:?} must not emit ChainBreak: {:?}",
+                out.diagnostics
+            );
+            assert_eq!(
+                out.diagnostics.shaped_unit_count, 0,
+                "{name}: {input:?} must pass through without emitting units: {:?}",
+                out.diagnostics
+            );
+        }
+    }
+
+    // 2. Literal `U+25CC`:
+    //    - 0 `NotDef` / `UnmappedGlyph` on `menk-gb2010` and `noto-1x`;
+    //    - still reports `VisibleFvs` on `utn57` and `baiti`.
+    let menk_gb2010 =
+        Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_menk_gb2010()).unwrap();
+    let baiti = Shaper::from_bytes(bytes, 0, &FontProfile::builtin_baiti()).unwrap();
+
+    for (name, shaper) in [("menk-gb2010", &menk_gb2010), ("noto-1x", &noto_1x)] {
+        let out = shaper.normalize_text("\u{25CC}").unwrap();
+        assert_eq!(out.value, "\u{25CC}", "{name}: U+25CC passthrough");
+        assert_eq!(out.diagnostics.notdef_count, 0, "{name}: U+25CC notdef");
+        assert_eq!(
+            out.diagnostics.unmapped_glyph_count, 0,
+            "{name}: U+25CC unmapped"
+        );
+        assert!(
+            out.diagnostics.is_clean(),
+            "{name}: U+25CC diagnostics: {:?}",
+            out.diagnostics
+        );
+    }
+
+    for (name, shaper) in [("utn57", &utn57), ("baiti", &baiti)] {
+        let out = shaper.normalize_text("\u{25CC}").unwrap();
+        assert_eq!(out.value, "\u{25CC}", "{name}: U+25CC passthrough");
+        assert_eq!(
+            out.diagnostics.visible_fvs_count, 1,
+            "{name}: U+25CC must still report VisibleFvs: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.diagnostics.notdef_count, 0, "{name}: U+25CC notdef");
+        assert_eq!(
+            out.diagnostics.unmapped_glyph_count, 0,
+            "{name}: U+25CC unmapped"
+        );
+    }
+
+    // 3. A `Control(Zwnj)` glyph must not suppress `Mvs` fallback for `U+180E` / `U+202F`.
+    let zwnj_fallback_ttf = build_synthetic_ttf(
+        "SyntheticZwnjFallback",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x180E, 0x202F],
+                has_ink: false,
+                post_name: Some("zwnj_control"),
+            },
+        ],
+    );
+    let mut zwnj_fallback_profile =
+        FontProfile::new("synthetic-zwnj-fallback", EncodingClass::Unicode);
+    zwnj_fallback_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new(
+            "Aa:isol", "A:init", "A:medi", "A:fina",
+        )),
+        control: String::new(),
+        glyph_names: vec!["uni1820".to_owned()],
+        codepoints: vec!["U+1820".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    zwnj_fallback_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Zwnj".to_owned(),
+        glyph_names: vec!["zwnj_control".to_owned()],
+        codepoints: vec!["U+180E".to_owned(), "U+202F".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let zwnj_fallback_shaper =
+        Shaper::from_bytes(zwnj_fallback_ttf, 0, &zwnj_fallback_profile).unwrap();
+    for input in ["ᠠ\u{180E}ᠠᠠ", "ᠠ\u{202F}ᠠᠠ"] {
+        let pos = zwnj_fallback_shaper.shape_positioned(input).unwrap();
+        assert!(
+            pos.value.iter().any(|u| u.unit == WrittenUnit::Mvs),
+            "Control(Zwnj) glyph must not suppress Mvs fallback for {input:?}: {:?}",
+            pos.value
+        );
+        assert!(
+            pos.diagnostics.is_clean(),
+            "unexpected diagnostics for {input:?}: {:?}",
+            pos.diagnostics
+        );
+    }
+
+    // 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on
+    //    `EncodingClass::Z52` even if mapped in the font/profile, and are excluded from
+    //    `generate_draft_profile_with_encoding(..., Some(EncodingClass::Z52))`.
+    let z52_hole_cps = [0x1869u32, 0x1879, 0x1886, 0x18A9];
+    let z52_ttf = build_synthetic_ttf(
+        "SyntheticZ52Scope",
+        &[
+            // Valid Z52 shapes
+            SyntheticGlyphSpec {
+                cps: &[0x1865],
+                has_ink: true,
+                post_name: Some("z52_a_init"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x186A],
+                has_ink: true,
+                post_name: Some("z52_a_medi"),
+            },
+            // Overloaded Z52 punctuation (`U+184F..=U+1863`)
+            SyntheticGlyphSpec {
+                cps: &[0x184F],
+                has_ink: true,
+                post_name: Some("z52_punct_dot"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1852],
+                has_ink: true,
+                post_name: Some("z52_punct_excl"),
+            },
+            // Sparse Z52 holes inside `0x1865..=0x18AA`
+            SyntheticGlyphSpec {
+                cps: &[0x1869],
+                has_ink: true,
+                post_name: Some("hole_1869"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1879],
+                has_ink: true,
+                post_name: Some("hole_1879"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1886],
+                has_ink: true,
+                post_name: Some("hole_1886"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x18A9],
+                has_ink: true,
+                post_name: Some("hole_18A9"),
+            },
+            // Out-of-scope Hudum & PUA codepoints
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("hudum_1820"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x184E],
+                has_ink: true,
+                post_name: Some("todo_184E"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0xE264],
+                has_ink: true,
+                post_name: Some("pua_E264"),
+            },
+        ],
+    );
+
+    let mut z52_profile = FontProfile::new("synthetic-z52-scope", EncodingClass::Z52);
+    z52_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("A:isol")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: z52_hole_cps
+            .iter()
+            .map(|cp| format!("U+{cp:04X}"))
+            .collect(),
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: "mapped Z52 holes that must still be rejected as OutOfScope".to_owned(),
+    });
+    let z52_shaper = Shaper::from_bytes(z52_ttf.clone(), 0, &z52_profile).unwrap();
+
+    for cp in z52_hole_cps {
+        let ch = char::from_u32(cp).unwrap();
+        let input = ch.to_string();
+        let out = z52_shaper.normalize_text(&input).unwrap();
+        assert_eq!(out.value, input, "Z52 hole U+{cp:04X} passthrough");
+        assert_eq!(
+            out.diagnostics.notdef_count, 1,
+            "Z52 hole U+{cp:04X} must report NotDef"
+        );
+        assert_eq!(
+            out.diagnostics.issues,
+            vec![DiagnosticIssue::NotDef {
+                cluster: 0,
+                codepoint: cp,
+            }]
+        );
+    }
+
+    let draft_z52 = generate_draft_profile_with_encoding(
+        &z52_ttf,
+        0,
+        Some("synthetic-z52"),
+        Some(EncodingClass::Z52),
+    )
+    .unwrap();
+    let draft_rules_by_cp: std::collections::HashMap<&str, &RuleKind> = draft_z52
+        .rules
+        .iter()
+        .flat_map(|r| r.codepoints.iter().map(move |cp| (cp.as_str(), &r.kind)))
+        .collect();
+
+    assert_eq!(draft_rules_by_cp.get("U+1865"), Some(&&RuleKind::Units));
+    assert_eq!(draft_rules_by_cp.get("U+186A"), Some(&&RuleKind::Units));
+    assert_eq!(
+        draft_rules_by_cp.get("U+184F"),
+        Some(&&RuleKind::Passthrough),
+        "Z52 overloaded punctuation U+184F must export as Passthrough"
+    );
+    assert_eq!(
+        draft_rules_by_cp.get("U+1852"),
+        Some(&&RuleKind::Passthrough),
+        "Z52 overloaded punctuation U+1852 must export as Passthrough"
+    );
+    for excluded in [
+        "U+1869", "U+1879", "U+1886", "U+18A9", "U+1820", "U+184E", "U+E264",
+    ] {
+        assert!(
+            !draft_rules_by_cp.contains_key(excluded),
+            "Z52 draft profile must exclude runtime-rejected {excluded}: {:?}",
+            draft_rules_by_cp
+        );
+    }
+}
