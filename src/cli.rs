@@ -72,8 +72,6 @@ OPTIONS / 选项:
                                注册候选：标签=字体路径[:配置]，或免字体内置 'menk-pua' / 'zcode' / 'z52'（可带 '标签=' 前缀）
       --corpus                 Evaluate line-by-line across an entire file/dictionary (corpus voting mode)
                                启用整本词典/多行语料批量投票模式（逐行累计错码率锁定唯一胜出字体）
-      --include-latin-mapped   Include 1990s ASCII-mapped fonts (Danzan/HuaGuang) in auto-detection
-                               允许占用英文 ASCII 码位的 90 年代老字体参与盲测（默认关闭以防误判英文）
       --json                   Emit machine-readable JSON report / 输出结构化 JSON 报告
   -i, --input <FILE>           Read input text/corpus from file / 从文件读取待检测文本或语料
   -h, --help                   Show help for 'detect' / 显示本命令帮助
@@ -90,8 +88,8 @@ OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (or pass as first positional arg) / 字体路径
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
       --id <ID>            Profile identifier (e.g. 'menk-gb2023', 'oyun-gb2023', 'menk-pua') / 配置 ID
-      --encoding <CLASS>   Override encoding class: auto | unicode | pua | z52 | latin_mapped (default: auto)
-                           指定编码流派类别：auto（自动推断）| unicode | pua | z52 | latin_mapped（默认 auto）
+      --encoding <CLASS>   Override encoding class: auto | unicode | pua | z52 (default: auto)
+                           指定编码流派类别：auto（自动推断）| unicode | pua | z52（默认 auto）
   -o, --output <FILE>      Output path for *.profile.json / 生成的 JSON 配置文件保存路径
       --html <FILE>        Optional local HTML/SVG visual calibration page path (do NOT commit to git!)
                            可选：生成本地离线 HTML/SVG 竖排字形人工标定网页（含轮廓预览，切勿提交公开仓库！）
@@ -389,7 +387,6 @@ fn emit_diag_warnings(diag: &Diagnostics, stderr: &mut dyn Write) {
 fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> Result<(), String> {
     let mut pool_specs: Vec<String> = Vec::new();
     let mut corpus_mode = false;
-    let mut include_latin_mapped = false;
     let mut json_mode = false;
     let mut input_file: Option<String> = None;
     let mut positional_text: Option<String> = None;
@@ -406,7 +403,6 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
                 pool_specs.push(next_arg(args, i, "--pool")?);
             }
             "--corpus" => corpus_mode = true,
-            "--include-latin-mapped" => include_latin_mapped = true,
             "--json" => json_mode = true,
             "-i" | "--input" => {
                 i += 1;
@@ -428,7 +424,6 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
     }
 
     let mut pool = ShaperPool::new();
-    pool.set_include_latin_mapped(include_latin_mapped);
 
     for spec in &pool_specs {
         if is_builtin_menk_pua_spec(spec) {
@@ -860,9 +855,8 @@ fn parse_encoding_flag(val: &str) -> Result<Option<EncodingClass>, String> {
         "unicode" => Ok(Some(EncodingClass::Unicode)),
         "pua" => Ok(Some(EncodingClass::Pua)),
         "z52" => Ok(Some(EncodingClass::Z52)),
-        "latin_mapped" | "latin-mapped" => Ok(Some(EncodingClass::LatinMapped)),
         other => Err(format!(
-            "unsupported --encoding '{other}' (expected auto|unicode|pua|z52|latin_mapped) / 不支持的编码流派 '{other}'"
+            "unsupported --encoding '{other}' (expected auto|unicode|pua|z52) / 不支持的编码流派 '{other}'"
         )),
     }
 }

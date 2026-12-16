@@ -14,13 +14,13 @@ English | [简体中文](./README.zh-CN.md)
 
 ## Why `mongol-font-shaper`?
 
-Traditional Mongolian (Hudum) digital texts span more than three decades of competing standards and vendor font conventions—**Unicode UTN #57**, **GB/T 25914-2023**, **GB/T 25914-2010**, **Menksoft (v1.x / v2.0)**, **Oyun (v1.x / v2.002+)**, **Delehi (v1.x / v3.0)**, **Microsoft Mongolian Baiti**, **Menk-PUA (`U+E234..`)**, **ZvvnMod PUA (`U+E000..`)**, **Z52 (`U+1877..` + PUA)**, and 1990s **ASCII-mapped fonts**.
+Traditional Mongolian (Hudum) digital texts span more than three decades of competing standards and vendor font conventions—**Unicode UTN #57**, **GB/T 25914-2023**, **GB/T 25914-2010**, **Menksoft (v1.x / v2.0)**, **Oyun (v1.x / v2.002+)**, **Delehi (v1.x / v3.0)**, **Microsoft Mongolian Baiti**, **Menk-PUA (`U+E234..`)**, **ZvvnMod PUA (`U+E000..`)**, and **Z52 (`U+1877..` + PUA)**.
 
 The **same Unicode codepoint sequence** often renders completely different visual shapes across fonts (for example, `U+202F + ᠶᠢᠨ` `-yin`, `U+202F + ᠤᠨ` `-un`, `U+182D` feminine `GA` before consonants, or `FVS1..FVS3` assignments). Only the **actual font file used by the author** knows what visual shape was truly intended on screen.
 
 `mongol-font-shaper` solves this cleanly in pure Rust:
 
-1. **Arbitrary External Font Shaping (`Shaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52/ASCII fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
+1. **Arbitrary External Font Shaping (`Shaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52 fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
 2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.0` with `default-features = false`):
    - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.0`;
    - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
@@ -35,7 +35,7 @@ The **same Unicode codepoint sequence** often renders completely different visua
 Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun ship 20–90 stylistically different weights and calligraphic fonts sharing the exact same glyph naming and `GSUB` architecture), `mongol-font-shaper` uses **portable family-level `*.profile.json` files** that resolve glyph IDs (`GID`) dynamically in four priority tiers:
 
 1. **`glyph_names`** — Matches `post` / `CFF` glyph names (e.g. `uni1820.A.isol`, `u1820.A.isol`, `U1820_ISOL`, `a_1.isol`) across all weights of a vendor family.
-2. **`codepoints`** — Resolves `cmap` entries directly (`U+E234..` Menk-PUA, `U+E000..` ZvvnMod, `U+1877..` Z52, or legacy ASCII).
+2. **`codepoints`** — Resolves `cmap` entries directly (`U+E234..` Menk-PUA, `U+E000..` ZvvnMod, or `U+1877..` Z52).
 3. **`probes` (`ShapingProbe`)** — Shapes canonical miniature Mongolian contexts at load time and matches `(cluster, end_cluster)` spans, binding **100% of contextual glyphs even on nameless `post v3.0` `.otf` / `.ttf` fonts** (such as Noto OTF, `DraftNew-Regular.otf`, and Microsoft `Mongolian Baiti`).
 4. **`gid` + `overrides`** — Optional fallback GID or per-font PostScript-name override for rare single-font quirks.
 

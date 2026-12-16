@@ -5,7 +5,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Diagnostics, Error};
-use crate::profile::EncodingClass;
 use crate::shaper::Shaper;
 
 /// Resolution status when evaluating a single input string against a [`ShaperPool`].
@@ -118,7 +117,6 @@ struct PoolEntry {
 #[derive(Default)]
 pub struct ShaperPool {
     entries: Vec<PoolEntry>,
-    include_latin_mapped: bool,
 }
 
 impl ShaperPool {
@@ -126,14 +124,6 @@ impl ShaperPool {
     /// 创建一个空的 [`ShaperPool`]。
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Control whether `EncodingClass::LatinMapped` fonts (Danzan / HuaGuang ASCII-mapped) participate
-    /// in automatic detection (`false` by default so ordinary English words are not misread as Danzan).
-    ///
-    /// 设置是否允许 `LatinMapped`（占用英文 ASCII 键盘码位的 Danzan/华光等老字体）参与自动盲测（默认关闭以防误判英文）。
-    pub fn set_include_latin_mapped(&mut self, include: bool) {
-        self.include_latin_mapped = include;
     }
 
     /// Register a [`Shaper`] under a human-readable `label`.
@@ -189,11 +179,6 @@ impl ShaperPool {
     pub fn detect_text(&self, text: &str) -> Result<SingleDetectionResult, Error> {
         let mut candidates = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
-            if !self.include_latin_mapped
-                && entry.shaper.encoding_class() == EncodingClass::LatinMapped
-            {
-                continue;
-            }
             let out = entry.shaper.normalize_text(text)?;
             candidates.push(CandidateEvaluation {
                 label: entry.label.clone(),
@@ -273,15 +258,8 @@ impl ShaperPool {
     where
         I: IntoIterator<Item = &'a str>,
     {
-        let active: Vec<&PoolEntry> = self
+        let mut ranks: Vec<CorpusCandidateRank> = self
             .entries
-            .iter()
-            .filter(|e| {
-                self.include_latin_mapped || e.shaper.encoding_class() != EncodingClass::LatinMapped
-            })
-            .collect();
-
-        let mut ranks: Vec<CorpusCandidateRank> = active
             .iter()
             .map(|e| CorpusCandidateRank {
                 label: e.label.clone(),
@@ -301,7 +279,7 @@ impl ShaperPool {
                 continue;
             }
             total_lines += 1;
-            for (idx, entry) in active.iter().enumerate() {
+            for (idx, entry) in self.entries.iter().enumerate() {
                 let out = entry.shaper.evaluate_fast(trimmed)?;
                 let rank = &mut ranks[idx];
                 if out.diagnostics.is_clean() {

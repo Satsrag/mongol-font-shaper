@@ -3,10 +3,10 @@
 //! 与引擎无关的塑形管线后半段：token、run 构建器，以及 run 收尾流程。
 //!
 //! Engines only turn input into [`Token`]s and feed them to a [`RunBuilder`]. Everything after
-//! that — merging controls, cutting sub-chains, picking positional units, validating, cleaning up
-//! `Mvs` — lives here, once. [`write_run`] reads top to bottom as the whole finishing procedure.
+//! that — cutting sub-chains, picking positional units, validating, cleaning up `Mvs` — lives
+//! here, once. [`write_run`] reads top to bottom as the whole finishing procedure.
 //!
-//! 引擎只负责把输入变成 [`Token`] 并交给 [`RunBuilder`]；其后的合并控制符、切子链、按位置取 units、
+//! 引擎只负责把输入变成 [`Token`] 并交给 [`RunBuilder`]；其后的切子链、按位置取 units、
 //! 校验、清理 `Mvs` 全部只在此处写一遍，[`write_run`] 从上到下即是完整的收尾流程。
 
 use std::fmt;
@@ -121,11 +121,13 @@ impl Token<'_> {
     }
 
     fn is_nirugu(&self) -> bool {
-        self.is_control(Control::Nirugu)
-    }
-
-    fn is_control(&self, wanted: Control) -> bool {
-        matches!(self, Self::Control { control, .. } if *control == wanted)
+        matches!(
+            self,
+            Self::Control {
+                control: Control::Nirugu,
+                ..
+            }
+        )
     }
 }
 
@@ -332,13 +334,12 @@ impl<'a> RunBuilder<'a> {
 
 /// Turn the tokens of one run into positioned units.
 ///
-/// 1. merge redundant controls;
-/// 2. controls are written as they are; each stretch of letters is cut into sub-chains;
-/// 3. per sub-chain: decide whether it joins its neighbours, pick units by position, report
+/// 1. controls are written as they are; each stretch of letters is cut into sub-chains;
+/// 2. per sub-chain: decide whether it joins its neighbours, pick units by position, report
 ///    defects, validate, write;
-/// 4. drop `Mvs` that would be redundant or dangling.
+/// 3. drop `Mvs` that would be redundant or dangling.
 ///
-/// 把一个 run 的 token 变成带位置的 units：合并控制符 → 控制符照写、连续字母切成子链 →
+/// 把一个 run 的 token 变成带位置的 units：控制符照写、连续字母切成子链 →
 /// 每条子链判断左右是否相连、按位置取 units、报告缺陷、校验、写出 → 清理多余或悬空的 `Mvs`。
 pub(super) fn write_run(
     tokens: &[Token<'_>],
@@ -346,7 +347,6 @@ pub(super) fn write_run(
     chars: &[char],
     report: &mut Report,
 ) -> Vec<PositionedWrittenUnit> {
-    let tokens = merge_controls(tokens);
     let mut written: Vec<(usize, PositionedWrittenUnit)> = Vec::new();
 
     let mut i = 0;
@@ -369,47 +369,13 @@ pub(super) fn write_run(
                     }
                     i += 1;
                 }
-                let chain = Chain::new(&tokens, chain_start..i, &bounds, chars);
+                let chain = Chain::new(tokens, chain_start..i, &bounds, chars);
                 write_chain(&chain, &mut written, report);
             }
         }
     }
 
     drop_stray_mvs(&written, report)
-}
-
-/// Collapse consecutive `Mvs`/`Zwnj` and drop a `Zwnj` that touches an `Mvs`.
-/// 合并连续的 `Mvs`/`Zwnj`，并消除紧邻 `Mvs` 的 `Zwnj`。
-fn merge_controls<'a>(tokens: &[Token<'a>]) -> Vec<Token<'a>> {
-    let mut merged: Vec<Token<'a>> = Vec::with_capacity(tokens.len());
-    for &token in tokens {
-        match token {
-            Token::Control {
-                control: Control::Mvs,
-                ..
-            } => {
-                if merged.last().is_some_and(|t| t.is_control(Control::Zwnj)) {
-                    merged.pop();
-                }
-                if !merged.last().is_some_and(|t| t.is_control(Control::Mvs)) {
-                    merged.push(token);
-                }
-            }
-            Token::Control {
-                control: Control::Zwnj,
-                ..
-            } => {
-                let after_mvs_or_zwnj = merged
-                    .last()
-                    .is_some_and(|t| t.is_control(Control::Mvs) || t.is_control(Control::Zwnj));
-                if !after_mvs_or_zwnj {
-                    merged.push(token);
-                }
-            }
-            _ => merged.push(token),
-        }
-    }
-    merged
 }
 
 /// A sub-chain: letters that are written as one joined sequence, and whether it joins the text
@@ -587,12 +553,12 @@ pub(super) fn is_init_only(unit: WrittenUnit) -> bool {
     matches!(unit, WrittenUnit::Zr | WrittenUnit::Cr)
 }
 
-/// Remove `Mvs` that `mongol-norm` must never see: one before a detached `Aa:isol` or before a
-/// medial/final form is redundant (dropped); one at the end of the run or before a control is
-/// dangling (dropped and reported).
+/// Remove `Mvs` that `mongol-norm` must never see: one before a detached `Aa:isol`, before another
+/// `Mvs`, or before a medial/final form is redundant (dropped); one at the end of the run or before
+/// another control (`Nirugu`) is dangling (dropped and reported).
 ///
-/// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol` 或词中/词尾形的是多余的（直接丢弃）；
-/// 位于 run 末尾或后接控制符的是悬空的（丢弃并报告）。
+/// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol`、另一个 `Mvs` 或词中/词尾形的是多余的
+/// （直接丢弃）；位于 run 末尾或后接其他控制符（`Nirugu`）的是悬空的（丢弃并报告）。
 fn drop_stray_mvs(
     written: &[(usize, PositionedWrittenUnit)],
     report: &mut Report,
@@ -607,6 +573,10 @@ fn drop_stray_mvs(
             Some(PositionedWrittenUnit {
                 unit: WrittenUnit::Aa,
                 position: UnitPosition::Isol,
+            })
+            | Some(PositionedWrittenUnit {
+                unit: WrittenUnit::Mvs,
+                ..
             })
             | Some(PositionedWrittenUnit {
                 position: UnitPosition::Medi | UnitPosition::Fina,
