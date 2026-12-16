@@ -245,7 +245,7 @@ impl Shaper {
             return Ok(Vec::new());
         }
         match &self.engine {
-            Engine::Font(cf) => font::glyph_records(cf, &chars),
+            Engine::Font(cf) => font::glyph_records(cf, self.encoding_class, &chars),
             Engine::MenkPua => Ok(builtin::menk_glyph_records(&chars)),
             Engine::ZCode => Ok(builtin::zcode_glyph_records(&chars)),
         }

@@ -16,26 +16,89 @@ pub const fn is_menk_pua_nirugu(ch: char) -> bool {
 }
 
 /// Returns `true` when `ch` is the Menksoft PUA narrow non-breaking suffix space (`U+E263`,
-/// `≡ U+202F` NNBSP / `Mvs` suffix separator: emits `Control::Mvs` before Mongolian letters and
-/// normalizes to `U+202F` otherwise).
+/// `≡ U+202F` NNBSP / `Mvs` suffix separator: stripped when acting as a punctuation side-bearing
+/// gap, emits `Control::Mvs` before Mongolian letters, and normalizes to `U+202F` otherwise).
 ///
 /// 判断 `ch` 是否为蒙科立私用区窄不断行后缀空格（`U+E263`，对应 `U+202F` NNBSP / `Mvs` 后缀分隔符：
-/// 后接蒙文字母时发出 `Control::Mvs`，其余位置统一转为 `U+202F`）。
+/// 作为标点侧距空隙时剥离，后接蒙文字母时发出 `Control::Mvs`，其余位置统一转为 `U+202F`）。
 pub const fn is_menk_pua_nnbsp(ch: char) -> bool {
     ch == '\u{E263}'
 }
 
-/// Returns `true` when `ch` is a Menksoft PUA punctuation, ornamental Birga, vertical digit (`0..9`),
-/// or vertical bracket/symbol (`U+E234..=U+E23D` or `U+E23F..=U+E261`). Note that `U+E23E` is
-/// Menk PUA Nirugu, `U+E263` is Menk PUA NNBSP (`Control::Mvs` before Mongolian letters, `U+202F`
-/// otherwise), and `U+E262` is an unassigned hole in the MenkShape table (triggering `NotDef`).
+/// Translate one of the 45 Menksoft PUA non-letter codepoints (`U+E234..=U+E23D` or
+/// `U+E23F..=U+E261`) to its standard UTN #57 / Unicode character.
 ///
-/// 判断 `ch` 是否属于蒙科立私用区标点、花体起首符、竖排蒙古文数字或竖排括号符号
-/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）。注意 `U+E23E` 为蒙科立私用区延音符 Nirugu，
-/// `U+E263` 为蒙科立私用区窄不断行后缀空格（后接蒙文字母时按 `Control::Mvs` 处理，其余转为 `U+202F`），
-/// `U+E262` 在 MenkShape 码表中为空洞（触发 `NotDef`）。
+/// Note that `U+E23E` is Menk PUA Nirugu (handled by [`is_menk_pua_nirugu`]), `U+E262` is an
+/// unmapped hole (returns `None` -> `NotDef`), and `U+E263` is Menk PUA NNBSP (handled by
+/// [`is_menk_pua_nnbsp`]).
+///
+/// 将蒙科立私用区的 45 个非字母码位（`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）映射为标准
+/// UTN #57 / Unicode 字符。注意 `U+E23E` 为延音符 Nirugu（由 [`is_menk_pua_nirugu`] 处理），
+/// `U+E262` 为空洞（返回 `None` -> `NotDef`），`U+E263` 为窄不断行空格（由 [`is_menk_pua_nnbsp`] 处理）。
+pub const fn menk_pua_punctuation(ch: char) -> Option<char> {
+    match ch {
+        // 0xE234..=0xE23D: 10 Mongolian punctuation marks (U+1800..=U+1809)
+        '\u{E234}' => Some('\u{1800}'), // '' -> ᠀ BIRGA
+        '\u{E235}' => Some('\u{1801}'), // '' -> ᠁ ELLIPSIS
+        '\u{E236}' => Some('\u{1802}'), // '' -> ᠂ COMMA
+        '\u{E237}' => Some('\u{1803}'), // '' -> ᠃ FULL STOP
+        '\u{E238}' => Some('\u{1804}'), // '' -> ᠄ COLON
+        '\u{E239}' => Some('\u{1805}'), // '' -> ᠅ FOUR DOTS
+        '\u{E23A}' => Some('\u{1806}'), // '' -> ᠆ TODO SOFT HYPHEN
+        '\u{E23B}' => Some('\u{1807}'), // '' -> ᠇ SIBE SYLLABLE BOUNDARY MARKER
+        '\u{E23C}' => Some('\u{1808}'), // '' -> ᠈ MANCHU COMMA
+        '\u{E23D}' => Some('\u{1809}'), // '' -> ᠉ MANCHU FULL STOP
+        // 0xE23F..=0xE242: 4 ornamental Birgas in Mongolian Supplement (U+11660..=U+11663)
+        '\u{E23F}' => Some('\u{11660}'), // '' -> 𑙠 BIRGA WITH ORNAMENT
+        '\u{E240}' => Some('\u{11661}'), // '' -> 𑙡 ROTATED BIRGA
+        '\u{E241}' => Some('\u{11662}'), // '' -> 𑙢 DOUBLE BIRGA WITH ORNAMENT
+        '\u{E242}' => Some('\u{11663}'), // '' -> 𑙣 TRIPLE BIRGA WITH ORNAMENT
+        // 0xE243: middle dot
+        '\u{E243}' => Some('\u{00B7}'), // '' -> · MIDDLE DOT
+        // 0xE244..=0xE24D: 10 Mongolian digits (U+1810..=U+1819)
+        '\u{E244}' => Some('\u{1810}'), // '' -> ᠐ DIGIT ZERO
+        '\u{E245}' => Some('\u{1811}'), // '' -> ᠑ DIGIT ONE
+        '\u{E246}' => Some('\u{1812}'), // '' -> ᠒ DIGIT TWO
+        '\u{E247}' => Some('\u{1813}'), // '' -> ᠓ DIGIT THREE
+        '\u{E248}' => Some('\u{1814}'), // '' -> ᠔ DIGIT FOUR
+        '\u{E249}' => Some('\u{1815}'), // '' -> ᠕ DIGIT FIVE
+        '\u{E24A}' => Some('\u{1816}'), // '' -> ᠖ DIGIT SIX
+        '\u{E24B}' => Some('\u{1817}'), // '' -> ᠗ DIGIT SEVEN
+        '\u{E24C}' => Some('\u{1818}'), // '' -> ᠘ DIGIT EIGHT
+        '\u{E24D}' => Some('\u{1819}'), // '' -> ᠙ DIGIT NINE
+        // 0xE24E..=0xE261: 20 shared punctuation / brackets / symbols (matching ZCode 0x1850..=0x1863)
+        '\u{E24E}' => Some('\u{2048}'), // '' -> ⁈ QUESTION EXCLAMATION MARK
+        '\u{E24F}' => Some('\u{2049}'), // '' -> ⁉ EXCLAMATION QUESTION MARK
+        '\u{E250}' => Some('!'),        // '' -> ! EXCLAMATION MARK
+        '\u{E251}' => Some('?'),        // '' -> ? QUESTION MARK
+        '\u{E252}' => Some(';'),        // '' -> ; SEMICOLON
+        '\u{E253}' => Some('('),        // '' -> ( LEFT PARENTHESIS
+        '\u{E254}' => Some(')'),        // '' -> ) RIGHT PARENTHESIS
+        '\u{E255}' => Some('\u{3008}'), // '' -> 〈 LEFT ANGLE BRACKET
+        '\u{E256}' => Some('\u{3009}'), // '' -> 〉 RIGHT ANGLE BRACKET
+        '\u{E257}' => Some('\u{3014}'), // '' -> 〔 LEFT TORTOISE SHELL BRACKET
+        '\u{E258}' => Some('\u{3015}'), // '' -> 〕 RIGHT TORTOISE SHELL BRACKET
+        '\u{E259}' => Some('\u{300A}'), // '' -> 《 LEFT DOUBLE ANGLE BRACKET
+        '\u{E25A}' => Some('\u{300B}'), // '' -> 》 RIGHT DOUBLE ANGLE BRACKET
+        '\u{E25B}' => Some('\u{300E}'), // '' -> 『 LEFT WHITE CORNER BRACKET
+        '\u{E25C}' => Some('\u{300F}'), // '' -> 』 RIGHT WHITE CORNER BRACKET
+        '\u{E25D}' => Some(','),        // '' -> , COMMA
+        '\u{E25E}' => Some('\u{00D7}'), // '' -> × MULTIPLICATION SIGN
+        '\u{E25F}' => Some('\u{203B}'), // '' -> ※ REFERENCE MARK
+        '\u{E260}' => Some('-'),        // '' -> - HYPHEN-MINUS
+        '\u{E261}' => Some('|'),        // '' -> | VERTICAL LINE
+        _ => None,
+    }
+}
+
+/// Returns `true` when `ch` is one of the 45 Menksoft PUA non-letter codepoints mapped by
+/// [`menk_pua_punctuation`] (`U+E234..=U+E23D` or `U+E23F..=U+E261`: punctuation, ornamental Birga,
+/// Mongolian digits `0..9`, and vertical brackets/symbols).
+///
+/// 判断 `ch` 是否属于 [`menk_pua_punctuation`] 所映射的 45 个蒙科立私用区非字母码位
+/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`：标点、花体起首符、蒙古文数字及竖排括号符号）。
 pub const fn is_menk_pua_passthrough(ch: char) -> bool {
-    matches!(ch as u32, 0xE234..=0xE23D | 0xE23F..=0xE261)
+    menk_pua_punctuation(ch).is_some()
 }
 
 /// Single-character Menk glyph shape (`44` distinct shapes in `U+E264..=U+E34F`).
