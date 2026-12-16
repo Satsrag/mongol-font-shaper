@@ -4,26 +4,22 @@
 //!
 //! Both engines read one char at a time and decide only two things: what kind of char it is, and
 //! whether a letter joins the previous letter. The latter becomes the letter's `starts_subchain`
-//! flag; the shared run pipeline does the rest. The public word converters
-//! ([`menk_word_units`], [`zcode_word_units`]) run the very same tokenizers.
+//! flag; the shared run pipeline does the rest.
 //!
 //! 两个引擎逐字符读取，只判断两件事：字符属于哪一类、字母是否与前一个字母相连。后者记为字母的
-//! `starts_subchain` 标志，其余全部交给共用的 run 流程。公开的整词转换函数
-//! （[`menk_word_units`]、[`zcode_word_units`]）使用同一套分词。
+//! `starts_subchain` 标志，其余全部交给共用的 run 流程。
 
 use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
 
 use super::font::is_safe_external_passthrough;
-use super::run::{
-    slot_position, write_run, Control, Defect, Letter, Report, RunBuilder, Slots, Token,
-};
+use super::run::{slot_position, Control, Defect, Letter, RunBuilder, Slots, Token};
 use super::ShapedGlyphRecord;
 use crate::menk_pua::{
     is_menk_char_only_fina, is_menk_char_only_init, is_menk_pua_nirugu, is_menk_pua_nnbsp,
-    is_menk_pua_passthrough, menk_char_shapes, MenkShape, MenkShapeError,
+    is_menk_pua_passthrough, menk_char_shapes, MenkShape,
 };
 use crate::profile::{CompiledGlyph, EncodingClass};
-use crate::zcode::{is_zcode_nirugu, zcode_punctuation, ZCodeShape, ZCodeShapeError};
+use crate::zcode::{is_zcode_nirugu, zcode_punctuation, ZCodeShape};
 
 const POSITIONS: [Position; 4] = [
     Position::Isol,
@@ -127,24 +123,6 @@ pub(super) fn tokenize_menk(chars: &[char], builder: &mut RunBuilder<'_>) {
         }
         prev = None;
     }
-}
-
-/// Units of a Menk PUA word (every char must be a Menk letter), without diagnostics.
-/// 孟克词串的 units（每个字符都必须是孟克字母），不产生诊断。
-pub(crate) fn menk_word_units(word: &str) -> Result<Vec<PositionedWrittenUnit>, MenkShapeError> {
-    let chars: Vec<char> = word.chars().collect();
-    let mut tokens = Vec::with_capacity(chars.len());
-    let mut prev = None;
-    for (index, &character) in chars.iter().enumerate() {
-        let shapes = menk_char_shapes(character).ok_or(MenkShapeError { index, character })?;
-        push_menk_char(&mut tokens, &mut prev, index, character, shapes);
-    }
-    Ok(write_run(
-        &tokens,
-        0..chars.len(),
-        &chars,
-        &mut Report::new(false),
-    ))
 }
 
 pub(super) fn menk_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
@@ -268,29 +246,6 @@ pub(super) fn tokenize_zcode(chars: &[char], builder: &mut RunBuilder<'_>) {
         }
         prev = None;
     }
-}
-
-/// Units of a ZCode word (every char must be a ZCode letter or Nirugu), without diagnostics.
-/// ZCode 词串的 units（每个字符都必须是 ZCode 字母或 Nirugu），不产生诊断。
-pub(crate) fn zcode_word_units(word: &str) -> Result<Vec<PositionedWrittenUnit>, ZCodeShapeError> {
-    let chars: Vec<char> = word.chars().collect();
-    let mut tokens = Vec::with_capacity(chars.len());
-    let mut prev = None;
-    for (index, &character) in chars.iter().enumerate() {
-        match ZCodeShape::from_char(character).ok_or(ZCodeShapeError { index, character })? {
-            ZCodeShape::Nirugu => {
-                tokens.push(control(index, Control::Nirugu));
-                prev = None;
-            }
-            shape => push_zcode_letter(&mut tokens, &mut prev, index, shape),
-        }
-    }
-    Ok(write_run(
-        &tokens,
-        0..chars.len(),
-        &chars,
-        &mut Report::new(false),
-    ))
 }
 
 pub(super) fn zcode_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {

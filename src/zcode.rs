@@ -9,36 +9,9 @@
 //! shapes), ZCode (`Z52`) has **zero duplicate glyph codepoints** — each of the 52 glyph codepoints
 //! maps 1-to-1 to its own atomic [`ZCodeShape`] variant.
 
-use std::error::Error as StdError;
 use std::fmt;
 
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
-
-/// Error returned when an input character is outside the 52-codepoint ZCode glyph inventory
-/// (`U+1865..=U+18AA` sparse).
-///
-/// 当输入字符不在 52 个 ZCode 字形码位范围内时返回的错误。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ZCodeShapeError {
-    /// Character index (0-based in `.chars()`) where the unsupported character occurred.
-    /// 非法字符所在的字符下标（按 `.chars()` 从 0 计数）。
-    pub index: usize,
-    /// The unsupported character.
-    /// 不受支持的字符。
-    pub character: char,
-}
-
-impl fmt::Display for ZCodeShapeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "unsupported ZCode character U+{:04X} at char index {}",
-            self.character as u32, self.index
-        )
-    }
-}
-
-impl StdError for ZCodeShapeError {}
 
 /// Translate one of the 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) to its
 /// standard Unicode punctuation character.
@@ -806,32 +779,4 @@ impl fmt::Display for ZCodeShape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
     }
-}
-
-/// Extract the [`ZCodeShape`] sequence of a ZCode (`Z52`) word (`U+1865..=U+18AA` sparse).
-///
-/// 提取 ZCode（`Z52`）词串对应的 [`ZCodeShape`] 原子字形序列。
-pub fn zcode_shapes(word: &str) -> Result<Vec<ZCodeShape>, ZCodeShapeError> {
-    let mut out = Vec::with_capacity(word.len());
-    for (index, character) in word.chars().enumerate() {
-        let shape = ZCodeShape::from_char(character).ok_or(ZCodeShapeError { index, character })?;
-        out.push(shape);
-    }
-    Ok(out)
-}
-
-/// Convert a ZCode (`Z52`) word (`U+1865..=U+18AA` sparse) directly into UTN #57
-/// [`PositionedWrittenUnit`]s without any font binary or JSON profile.
-///
-/// 将 ZCode（`Z52`）词串直接转换为 UTN #57 [`PositionedWrittenUnit`] 序列：
-/// 1. [`ZCodeShape::Tail`] (`U+1866`): fuses with a preceding `O` (`Ue:fina`), `I` (`I:fina`), or
-///    open-stem consonant (`T/D/Ch/J/W/C/Z/Hr/Rh -> *:fina`) and flushes the sub-chain;
-/// 2. [`ZCodeShape::is_only_init`]: flushes any preceding sub-chain before a strictly initial glyph;
-/// 3. [`ZCodeShape::Aa`] (`'ᡨ'`, `U+1868`): detaches after any of the 26 `only_fina` / `bow`
-///    shapes ([`ZCodeShape::splits_before_aa`]) as Chachlag `Aa:isol`, otherwise joins onto any
-///    of the 26 open-spine shapes (`!splits_before_aa()`) as cursive `Aa:fina`;
-/// 4. [`ZCodeShape::is_only_fina`]: flushes the current sub-chain after a strictly final glyph;
-/// 5. [`ZCodeShape::Nirugu`] (`U+186E`): emits `Nirugu` control while keeping adjacent spans joined.
-pub fn zcode_word_to_utn57(word: &str) -> Result<Vec<PositionedWrittenUnit>, ZCodeShapeError> {
-    crate::shaper::zcode_word_units(word)
 }

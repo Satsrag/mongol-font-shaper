@@ -11,12 +11,11 @@ use std::io::Cursor;
 
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
-    generate_draft_profile_with_encoding, inspect_font, menk_pua, menk_word_to_utn57,
-    profile::CompiledGlyph, render_calibration_html, utn57_shaper, zcode, zcode_punctuation,
-    zcode_word_to_utn57, CalibrationServer, DetectionStatus, DiagnosticIssue, EncodingClass,
-    FontProfile, GidBucket, GlyphRuleSpec, KLetter, MenkShape, PositionalForms,
-    PositionedWrittenUnit, RuleKind, Shaper, ShaperPool, UnitPosition, WrittenUnit, Z52Shape,
-    ZCodeShape,
+    generate_draft_profile_with_encoding, inspect_font, menk_pua, profile::CompiledGlyph,
+    render_calibration_html, utn57_shaper, zcode_punctuation, CalibrationServer, DetectionStatus,
+    DiagnosticIssue, EncodingClass, FontProfile, GidBucket, GlyphRuleSpec, MenkShape,
+    PositionalForms, PositionedWrittenUnit, RuleKind, Shaper, ShaperPool, UnitPosition,
+    WrittenUnit, Z52Shape, ZCodeShape,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -2807,17 +2806,16 @@ const fn utn(unit: WrittenUnit, pos: UnitPosition) -> PositionedWrittenUnit {
 }
 
 /// Verify all 44 `MenkShape` variants and all 236 Menk PUA codepoints (`U+E264..=U+E34F`),
-/// confirming `39` `only_init`, `48` `only_fina`, shape/Latin/letter helpers, `mongol-norm 0.5.0`
-/// normalization, and 100% parity between `menk_word_to_utn57` and `Shaper::builtin_menk_pua()`.
+/// confirming `39` `only_init`, `48` `only_fina`, `mongol-norm 0.5.0` normalization, and
+/// clean shaping through `Shaper::builtin_menk_pua()`.
 ///
 /// 校验全部 44 种 `MenkShape` 基础字形与全部 236 个蒙科立码位（`U+E264..=U+E34F`）的一致性、
 /// 首尾约束计数（`39` `only_init`、`48` `only_fina`）、`mongol-norm 0.5.0` 可归一化性，以及
-/// `menk_word_to_utn57` 与 `Shaper::builtin_menk_pua()` 的 100% 输出一致性。
+/// `Shaper::builtin_menk_pua()` 的完整塑形表现。
 #[test]
 fn all_236_menk_codepoints_and_44_shapes_are_consistent() {
     assert_eq!(MenkShape::ALL.len(), 44);
     for &shape in MenkShape::ALL {
-        assert_eq!(MenkShape::from_shape_char(shape.shape_char()), Some(shape));
         assert!(!shape.name().is_empty());
     }
 
@@ -2828,14 +2826,8 @@ fn all_236_menk_codepoints_and_44_shapes_are_consistent() {
 
     for cp in 0xE264..=0xE34F {
         let ch = char::from_u32(cp).unwrap();
-        let pua_shape = menk_pua::get_char_shape(ch);
-        assert_eq!(
-            menk_pua::parse_menk_shapes(&pua_shape).unwrap(),
-            menk_pua::menk_char_shapes(ch).unwrap()
-        );
-        assert!(menk_pua::menk_char_latin(ch).is_some());
-        assert!(menk_pua::menk_char_letter(ch, KLetter::Ka).is_some());
-        assert!(menk_pua::menk_char_letter(ch, KLetter::Kha).is_some());
+        let shapes = menk_pua::menk_char_shapes(ch).unwrap();
+        assert!(!shapes.is_empty(), "U+{cp:04X} mapped to empty shapes");
 
         let only_init = menk_pua::is_menk_char_only_init(ch);
         let only_fina = menk_pua::is_menk_char_only_fina(ch);
@@ -2852,37 +2844,24 @@ fn all_236_menk_codepoints_and_44_shapes_are_consistent() {
             (false, true) => format!("\u{E267}{ch}"),
             (false, false) => format!("\u{E267}{ch}\u{E268}"),
         };
-        let units = menk_word_to_utn57(&sample).unwrap();
-        ref_shaper
-            .normalize_positioned_written_units(&units)
-            .unwrap_or_else(|err| panic!("U+{cp:04X} failed normalization: {err}"));
-
         let shaped = menk_shaper.shape_positioned(&sample).unwrap();
         assert!(
             shaped.diagnostics.is_clean(),
             "U+{cp:04X} sample had diagnostics: {:?}",
             shaped.diagnostics
         );
-        assert_eq!(shaped.value, units);
+        ref_shaper
+            .normalize_positioned_written_units(&shaped.value)
+            .unwrap_or_else(|err| panic!("U+{cp:04X} failed normalization: {err}"));
     }
 
     assert_eq!(init_count, 39);
     assert_eq!(fina_count, 48);
 
-    // Verify `get_standard_latin` and `get_standard_letters_with_k`.
-    assert_eq!(
-        menk_pua::get_standard_latin("\u{E2F1}\u{E289}\u{E2BD}\u{E2E9}\u{E289}\u{E2F9}").unwrap(),
-        "moŋgol"
-    );
-    assert_eq!(
-        menk_pua::get_standard_letters("\u{E333}\u{E26B}").unwrap(),
-        "ᠺᠠ"
-    );
-    assert_eq!(
-        menk_pua::get_standard_letters_with_k("\u{E333}\u{E26B}", KLetter::Kha).unwrap(),
-        "ᠻᠠ"
-    );
-    assert!(menk_word_to_utn57("ᠮ").is_err());
+    // Out-of-inventory standard Mongolian codepoint triggers `NotDef`.
+    let notdef = menk_shaper.shape_positioned("ᠮ").unwrap();
+    assert_eq!(notdef.diagnostics.notdef_count, 1);
+    assert!(notdef.value.is_empty());
 }
 
 /// Test dynamic `MenkShape::Aa` joining vs Chachlag detachment (`U+E269`, `U+E26A`, `U+E274`),
@@ -2979,7 +2958,6 @@ fn menk_pua_dynamic_aa_and_subchain_splitting() {
     ];
 
     for (word, expected) in cases {
-        assert_eq!(menk_word_to_utn57(word).unwrap(), *expected);
         let pos = shaper.shape_positioned(word).unwrap();
         assert!(pos.diagnostics.is_clean(), "{:?}", pos.diagnostics);
         assert_eq!(pos.value, *expected);
@@ -2987,14 +2965,25 @@ fn menk_pua_dynamic_aa_and_subchain_splitting() {
     }
 
     // Interchangeable bow/belly pairs join identically as `medi`.
-    assert_eq!(
-        menk_word_to_utn57("\u{E271}\u{E2ED}\u{E2AC}\u{E2B5}").unwrap(),
-        menk_word_to_utn57("\u{E271}\u{E27B}\u{E291}\u{E2B5}").unwrap(),
-    );
-    assert_eq!(
-        menk_word_to_utn57("\u{E271}\u{E325}\u{E289}\u{E2B5}").unwrap(),
-        menk_word_to_utn57("\u{E271}\u{E337}\u{E2AC}\u{E2B5}").unwrap(),
-    );
+    let pair1_a = shaper
+        .shape_positioned("\u{E271}\u{E2ED}\u{E2AC}\u{E2B5}")
+        .unwrap();
+    let pair1_b = shaper
+        .shape_positioned("\u{E271}\u{E27B}\u{E291}\u{E2B5}")
+        .unwrap();
+    assert!(pair1_a.diagnostics.is_clean());
+    assert!(pair1_b.diagnostics.is_clean());
+    assert_eq!(pair1_a.value, pair1_b.value);
+
+    let pair2_a = shaper
+        .shape_positioned("\u{E271}\u{E325}\u{E289}\u{E2B5}")
+        .unwrap();
+    let pair2_b = shaper
+        .shape_positioned("\u{E271}\u{E337}\u{E2AC}\u{E2B5}")
+        .unwrap();
+    assert!(pair2_a.diagnostics.is_clean());
+    assert!(pair2_b.diagnostics.is_clean());
+    assert_eq!(pair2_a.value, pair2_b.value);
 }
 
 /// Test `Shaper::builtin_menk_pua()` (zero font file, zero JSON profile), `ShaperPool::push_menk_pua`,
@@ -3423,11 +3412,10 @@ fn all_52_zcode_codepoints_are_bijective_and_named() {
         );
     }
 
-    // `zcode_word_to_utn57` returns a structured `ZCodeShapeError` on invalid input.
-    let err = zcode_word_to_utn57("\u{1865}\u{1820}").unwrap_err();
-    assert_eq!(err.index, 1);
-    assert_eq!(err.character, '\u{1820}');
-    assert!(err.to_string().contains("U+1820"));
+    // Out-of-inventory standard Mongolian character emits `NotDef` via `Shaper::builtin_zcode()`.
+    let zcode_shaper = Shaper::builtin_zcode();
+    let invalid = zcode_shaper.shape_positioned("\u{1865}\u{1820}").unwrap();
+    assert_eq!(invalid.diagnostics.notdef_count, 1);
 
     // All 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) map cleanly inside `zcode`.
     let z52_punct = "\u{184F}\u{1850}\u{1851}\u{1852}\u{1853}\u{1854}\u{1855}\u{1856}\u{1857}\u{1858}\u{1859}\u{185A}\u{185B}\u{185C}\u{185D}\u{185E}\u{185F}\u{1860}\u{1861}\u{1862}\u{1863}";
@@ -3438,7 +3426,6 @@ fn all_52_zcode_codepoints_are_bijective_and_named() {
         .collect();
     assert_eq!(mapped, expected_punct);
 
-    let zcode_shaper = Shaper::builtin_zcode();
     let norm = zcode_shaper.normalize_text(z52_punct).unwrap();
     assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
     assert_eq!(norm.value, expected_punct);
@@ -3560,16 +3547,17 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     ];
 
     for &(zcode_word, expected_pos) in cases {
-        let direct = zcode_word_to_utn57(zcode_word).unwrap();
-        assert_eq!(fmt_pos(&direct), expected_pos, "direct: {zcode_word:?}");
-
         let via_shaper = shaper.shape_positioned(zcode_word).unwrap();
         assert!(
             via_shaper.diagnostics.is_clean(),
             "unexpected diagnostics for {zcode_word:?}: {:?}",
             via_shaper.diagnostics
         );
-        assert_eq!(via_shaper.value, direct);
+        assert_eq!(
+            fmt_pos(&via_shaper.value),
+            expected_pos,
+            "shaper: {zcode_word:?}"
+        );
 
         // Must normalize cleanly under `mongol-norm 0.5.0` with zero errors!
         let norm = shaper.normalize_text(zcode_word).unwrap();
@@ -3624,12 +3612,18 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         );
     }
 
-    // Verify `zcode_word_to_utn57` and `Shaper::builtin_zcode` agree even on malformed
-    // `<splits_before_aa> + Nirugu + Aa` inputs.
-    for malformed in ["\u{1870}\u{186E}\u{1868}", "\u{1873}\u{186E}\u{1868}"] {
-        let direct = zcode_word_to_utn57(malformed).unwrap();
+    // Verify `Shaper::builtin_zcode` handles malformed `<splits_before_aa> + Nirugu + Aa` inputs
+    // deterministically (Nirugu bridges the sub-chain break so `Aa` takes `Aa:fina`).
+    for (malformed, expected_pos) in [
+        ("\u{1870}\u{186E}\u{1868}", "N:fina Nirugu Aa:fina"),
+        ("\u{1873}\u{186E}\u{1868}", "B:init Nirugu Aa:fina"),
+    ] {
         let via_shaper = shaper.shape_positioned(malformed).unwrap();
-        assert_eq!(via_shaper.value, direct, "malformed={malformed:?}");
+        assert_eq!(
+            fmt_pos(&via_shaper.value),
+            expected_pos,
+            "malformed={malformed:?}"
+        );
     }
 
     // Explicit NNBSP (`U+202F`) before `Aa` deduplicates cleanly without `RedundantChachlagMvs`,
@@ -3769,9 +3763,10 @@ fn zcode_52_char_aa_chachlag_vs_cursive_partition() {
             cursive_count += 1;
         }
 
-        // Verify actual `zcode_word_to_utn57(&format!("{ch}\u{1868}"))` output for every shape!
+        // Verify actual `Shaper::builtin_zcode().shape_positioned(&format!("{ch}\u{1868}"))` output for every shape!
+        let zcode_shaper = Shaper::builtin_zcode();
         let pair = format!("{ch}\u{1868}");
-        let units = zcode_word_to_utn57(&pair).unwrap();
+        let units = zcode_shaper.shape_positioned(&pair).unwrap().value;
         let last_aa = units.last().copied().unwrap();
         let expected_aa = if shape.splits_before_aa() {
             PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
@@ -3815,9 +3810,12 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     assert!(z_norm.diagnostics.is_clean(), "{:?}", z_norm.diagnostics);
     assert_eq!(z_norm.value, m_norm.value);
 
-    // `zcode_shapes` returns exact 1-to-1 `ZCodeShape` sequence.
+    // `ZCodeShape::from_char` maps each codepoint 1-to-1 to its `ZCodeShape`.
     assert_eq!(
-        zcode::zcode_shapes(zcode_monggol).unwrap(),
+        zcode_monggol
+            .chars()
+            .map(|c| ZCodeShape::from_char(c).unwrap())
+            .collect::<Vec<_>>(),
         vec![
             ZCodeShape::M_INIT,
             ZCodeShape::O,
