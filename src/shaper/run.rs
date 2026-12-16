@@ -129,6 +129,16 @@ impl Token<'_> {
             }
         )
     }
+
+    fn is_mvs(&self) -> bool {
+        matches!(
+            self,
+            Self::Control {
+                control: Control::Mvs,
+                ..
+            }
+        )
+    }
 }
 
 /// Position of a letter from whether it joins its left and right neighbour.
@@ -291,71 +301,28 @@ impl<'a> RunBuilder<'a> {
         let keep_len = run
             .tokens
             .iter()
-            .rposition(|t| {
-                matches!(
-                    t,
-                    Token::Letter(_)
-                        | Token::Control {
-                            control: Control::Nirugu,
-                            ..
-                        }
-                )
-            })
+            .rposition(|t| matches!(t, Token::Letter(_)) || t.is_nirugu())
             .map_or(0, |i| i + 1);
         let tail = &run.tokens[keep_len..];
-        let trailing_mvs = tail
-            .iter()
-            .filter(|t| {
-                matches!(
-                    t,
-                    Token::Control {
-                        control: Control::Mvs,
-                        ..
-                    }
-                )
-            })
-            .count();
+        let trailing_mvs = tail.iter().filter(|t| t.is_mvs()).count();
 
-        if trailing_mvs == 0 {
-            let units = write_run(
-                &run.tokens,
-                run.start..run.end,
-                self.chars,
-                &mut self.report,
-            );
+        let (tokens, end) = if trailing_mvs == 0 {
+            (&run.tokens[..], run.end)
+        } else {
+            (&run.tokens[..keep_len], tail[0].cluster())
+        };
+        if !tokens.is_empty() || end > run.start {
+            let units = write_run(tokens, run.start..end, self.chars, &mut self.report);
             self.report.diagnostics.shaped_unit_count += units.len();
             if units.is_empty() {
-                self.push_passthrough(run.start..run.end);
+                self.push_passthrough(run.start..end);
             } else {
                 self.segments.push(Segment::Run(ShapedRun {
                     start: run.start,
-                    end: run.end,
+                    end,
                     units,
                 }));
             }
-            return;
-        }
-
-        let head_end = tail[0].cluster();
-        if keep_len > 0 {
-            let units = write_run(
-                &run.tokens[..keep_len],
-                run.start..head_end,
-                self.chars,
-                &mut self.report,
-            );
-            self.report.diagnostics.shaped_unit_count += units.len();
-            if units.is_empty() {
-                self.push_passthrough(run.start..head_end);
-            } else {
-                self.segments.push(Segment::Run(ShapedRun {
-                    start: run.start,
-                    end: head_end,
-                    units,
-                }));
-            }
-        } else if head_end > run.start {
-            self.push_passthrough(run.start..head_end);
         }
         for _ in 0..trailing_mvs {
             self.push_text("\u{202F}");
