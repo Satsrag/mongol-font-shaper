@@ -79,16 +79,25 @@ pub const fn is_menk_pua_nirugu(ch: char) -> bool {
     ch == '\u{E23E}'
 }
 
-/// Returns `true` when `ch` is a Menksoft PUA punctuation, ornamental Birga, vertical digit (`0..9`),
-/// vertical bracket/symbol (`U+E234..=U+E23D` or `U+E23F..=U+E261`), or Menk PUA non-breaking space
-/// (`U+E263`). Note that `U+E262` is an unassigned hole in the MenkShape table and returns `false`
-/// (triggering `NotDef`).
+/// Returns `true` when `ch` is the Menksoft PUA narrow non-breaking suffix space (`U+E263`,
+/// `≡ U+202F` NNBSP / `Mvs` suffix separator).
 ///
-/// 判断 `ch` 是否属于蒙科立私用区标点、花体起首符、竖排蒙古文数字、竖排括号符号
-/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）或蒙科立私用区专属不断行空格（`U+E263`）。
-/// 注意 `U+E262` 在 MenkShape 码表中为空洞，返回 `false`（触发 `NotDef`）。
+/// 判断 `ch` 是否为蒙科立私用区窄不断行后缀空格（`U+E263`，对应 `U+202F` NNBSP / `Mvs` 后缀分隔符）。
+pub const fn is_menk_pua_nnbsp(ch: char) -> bool {
+    ch == '\u{E263}'
+}
+
+/// Returns `true` when `ch` is a Menksoft PUA punctuation, ornamental Birga, vertical digit (`0..9`),
+/// or vertical bracket/symbol (`U+E234..=U+E23D` or `U+E23F..=U+E261`). Note that `U+E23E` is
+/// Menk PUA Nirugu, `U+E263` is Menk PUA NNBSP (`Mvs` suffix separator inside runs), and `U+E262`
+/// is an unassigned hole in the MenkShape table (triggering `NotDef`).
+///
+/// 判断 `ch` 是否属于蒙科立私用区标点、花体起首符、竖排蒙古文数字或竖排括号符号
+/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）。注意 `U+E23E` 为蒙科立私用区延音符 Nirugu，
+/// `U+E263` 为蒙科立私用区窄不断行后缀空格（在 run 内按 `Mvs` 处理），`U+E262` 在 MenkShape
+/// 码表中为空洞（触发 `NotDef`）。
 pub const fn is_menk_pua_passthrough(ch: char) -> bool {
-    matches!(ch as u32, 0xE234..=0xE23D | 0xE23F..=0xE261 | 0xE263)
+    matches!(ch as u32, 0xE234..=0xE23D | 0xE23F..=0xE261)
 }
 
 /// Single-character Menk glyph shape (`44` distinct shapes in `U+E264..=U+E34F`).

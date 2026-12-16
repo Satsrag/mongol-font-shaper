@@ -3944,18 +3944,17 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
 
 /// Strictly verify `Engine::MenkPua` codepoint boundaries across `shape_glyphs`, `shape_positioned`,
 /// and `normalize_text`:
-/// - Allowed: `U+E23E` (PUA Nirugu), `U+E263` (PUA NBSP), `U+E234..=U+E23D`, `U+E23F..=U+E261`.
+/// - Allowed: `U+E23E` (PUA Nirugu), `U+E263` (PUA NNBSP / MVS), `U+E234..=U+E23D`, `U+E23F..=U+E261`.
 /// - Rejected (`NotDef`): `U+180A`, `U+180E`, `U+202F`, `U+200C`, `U+200D`, `U+FEFF`, `U+E262`.
 #[test]
 fn builtin_menk_pua_strict_codepoint_boundaries() {
     let shaper = Shaper::builtin_menk_pua();
 
-    // 1. Valid Menk PUA passthrough codepoints (`U+E234..=U+E23D`, `U+E23F..=U+E261`, `U+E263`).
-    let mut allowed_passthrough: Vec<char> = (0xE234u32..=0xE23D)
+    // 1. Valid Menk PUA passthrough codepoints (`U+E234..=U+E23D`, `U+E23F..=U+E261`).
+    let allowed_passthrough: Vec<char> = (0xE234u32..=0xE23D)
         .chain(0xE23Fu32..=0xE261)
         .map(|cp| char::from_u32(cp).unwrap())
         .collect();
-    allowed_passthrough.push('\u{E263}');
 
     for ch in allowed_passthrough {
         assert!(
@@ -3992,9 +3991,57 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
         assert_eq!(norm.value, s);
     }
 
-    // `U+E23E` (Menk PUA Nirugu) is clean both standalone and inside a Menk PUA word.
+    // `U+E23E` (Menk PUA Nirugu) and `U+E263` (Menk PUA NNBSP) are NOT plain passthrough.
     assert!(!menk_pua::is_menk_pua_passthrough('\u{E23E}'));
     assert!(!menk_pua::is_menk_pua_passthrough('\u{E262}'));
+    assert!(!menk_pua::is_menk_pua_passthrough('\u{E263}'));
+    assert!(menk_pua::is_menk_pua_nnbsp('\u{E263}'));
+    assert!(!menk_pua::is_menk_pua_nnbsp('\u{E262}'));
+
+    // `U+E263` reports `Mvs` in `shape_glyphs`, and passes through cleanly outside intra-run letter contexts.
+    let e263_glyphs = shaper.shape_glyphs("\u{E263}").unwrap();
+    assert_eq!(e263_glyphs.len(), 1);
+    assert_eq!(e263_glyphs[0].glyph_name, Some("Mvs".to_owned()));
+    assert_eq!(
+        e263_glyphs[0].entry,
+        CompiledGlyph::Control(WrittenUnit::Mvs)
+    );
+
+    let menk_monggol = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}";
+    let passthrough_e263_cases = [
+        "\u{E263}".to_owned(),
+        format!("\u{E263}{menk_monggol}"),
+        format!("\u{E234}\u{E263}{menk_monggol}"),
+        format!("\u{E234}{menk_monggol}\u{E263}2026\u{E237}"),
+        format!("{menk_monggol}\u{E263}"),
+    ];
+    for case in passthrough_e263_cases {
+        let pos = shaper.shape_positioned(&case).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "{case:?}: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            !pos.value.contains(&PositionedWrittenUnit::new(
+                WrittenUnit::Mvs,
+                UnitPosition::Control
+            )),
+            "passthrough U+E263 in {case:?} must not emit Mvs: {:?}",
+            pos.value
+        );
+        let norm = shaper.normalize_text(&case).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "{case:?}: {:?}",
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.contains('\u{E263}'),
+            "passthrough U+E263 in {case:?} must remain verbatim: {:?}",
+            norm.value
+        );
+    }
     for nirugu_case in ["\u{E23E}", "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E268}"] {
         let glyphs = shaper.shape_glyphs(nirugu_case).unwrap();
         assert!(
@@ -4818,4 +4865,296 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
             draft_rules_by_cp
         );
     }
+}
+
+/// Verify Menksoft PUA `U+E263` (NNBSP) maps to `Mvs` inside runs directly before Menk letters,
+/// deduplicates cleanly before detached `Aa:isol`, and has full parity between `Engine::MenkPua`
+/// and font-backed `EncodingClass::Pua` (while leaving non-Menk PUA profiles that explicitly map
+/// `U+E263` to `CompiledGlyph::Units` untouched).
+#[test]
+fn menk_pua_e263_nnbsp_maps_to_mvs_builtin_and_font_pua() {
+    let builtin = Shaper::builtin_menk_pua();
+    let ref_shaper = utn57_shaper();
+
+    // 1. Built-in `Engine::MenkPua`: `Stem + \u{E263} + Suffix` shapes as a single run with `Mvs`,
+    //    normalizes with UTN #57 `U+180E` and zero raw `\u{E263}`, and round-trips through UTN #57.
+    let suffix_cases = [
+        // ᠮᠣᠩᠭᠣᠯ ᠢ (`U+E27B` = isolated/final suffix `-i` -> `I:isol`)
+        (
+            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}\u{E27B}",
+            "M+O+A+G+N+N+O+L+Mvs+I",
+            "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{180E}ᠢ\u{180B}",
+        ),
+        // ᠮᠣᠩᠭᠣᠯ ᠤᠨ (`U+E289 U+E2B5` = suffix `-un` -> `O:init + A:fina`)
+        (
+            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}\u{E289}\u{E2B5}",
+            "M+O+A+G+N+N+O+L+Mvs+O+A",
+            "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{180E}ᠤ\u{180B}ᠠ\u{180C}",
+        ),
+    ];
+
+    for (pua_in, expected_units_str, expected_norm) in suffix_cases {
+        let pos = builtin.shape_positioned(pua_in).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "{pua_in:?}: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            pos.value.contains(&PositionedWrittenUnit::new(
+                WrittenUnit::Mvs,
+                UnitPosition::Control
+            )),
+            "expected Mvs in positioned units for {pua_in:?}: {:?}",
+            pos.value
+        );
+
+        let units_str = builtin.shape_units_str(pua_in).unwrap();
+        assert!(
+            units_str.diagnostics.is_clean(),
+            "{:?}",
+            units_str.diagnostics
+        );
+        assert_eq!(units_str.value, expected_units_str);
+
+        let norm = builtin.normalize_text(pua_in).unwrap();
+        assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+        assert_eq!(norm.value, expected_norm);
+        assert!(
+            !norm.value.contains('\u{E263}'),
+            "normalized text must not leak raw U+E263: {:?}",
+            norm.value
+        );
+        assert_eq!(
+            ref_shaper.shape(&norm.value).unwrap(),
+            builtin.shape_units(pua_in).unwrap().value
+        );
+    }
+
+    // 2. `Stem + \u{E263} + detached Aa` (`ᠠᠨᠠ`): `drop_stray_mvs` deduplicates explicit `Mvs`
+    //    before `Aa:isol` cleanly with zero diagnostics.
+    let chachlag_in = "\u{E271}\u{E26C}\u{E2B6}\u{E263}\u{E26A}";
+    let chachlag_units = builtin.shape_units_str(chachlag_in).unwrap();
+    assert!(
+        chachlag_units.diagnostics.is_clean(),
+        "{:?}",
+        chachlag_units.diagnostics
+    );
+    assert_eq!(chachlag_units.value, "A+A+N+Mvs+Aa");
+
+    let chachlag_norm = builtin.normalize_text(chachlag_in).unwrap();
+    assert!(
+        chachlag_norm.diagnostics.is_clean(),
+        "{:?}",
+        chachlag_norm.diagnostics
+    );
+    assert_eq!(chachlag_norm.value, "ᠠ\u{180B}ᠠᠨ\u{180B}\u{180E}ᠠ");
+    assert_eq!(
+        chachlag_norm.value,
+        builtin
+            .normalize_text("\u{E271}\u{E26C}\u{E2B6}\u{E26A}")
+            .unwrap()
+            .value
+    );
+    assert_eq!(
+        ref_shaper.shape(&chachlag_norm.value).unwrap(),
+        builtin.shape_units(chachlag_in).unwrap().value
+    );
+
+    // 3. Font-backed `EncodingClass::Pua` parity on `U+E263`:
+    //    a) `U+E263` mapped to a zero-ink Passthrough glyph in a Menk PUA font;
+    //    b) `U+E263` absent from font `cmap` (`.notdef` GID 0) still acts cleanly as `Mvs` / passthrough;
+    //    c) non-Menk PUA profile explicitly mapping `U+E263` to `CompiledGlyph::Units` keeps its units.
+    let menk_pua_letters: &[(u32, &str, &str)] = &[
+        (0xE2F1, "menk_m_init", "M:init"),
+        (0xE291, "menk_o_medi", "O:medi"),
+        (0xE2BD, "menk_ng_medi", "A:medi G:medi"),
+        (0xE2D9, "menk_g_medi", "N:medi N:medi"),
+        (0xE2F9, "menk_l_fina", "L:fina"),
+        (0xE27B, "menk_i_isol", "I:isol"),
+        (0xE289, "menk_o_init", "O:init"),
+        (0xE2B5, "menk_a_fina", "A:fina"),
+        (0xE271, "menk_e_init", "A:init"),
+        (0xE26C, "menk_a_medi", "A:medi"),
+        (0xE2B6, "menk_n_fina", "N:fina"),
+    ];
+
+    let mut letter_specs: Vec<SyntheticGlyphSpec<'_>> = menk_pua_letters
+        .iter()
+        .map(|(cp, name, _)| SyntheticGlyphSpec {
+            cps: std::slice::from_ref(cp),
+            has_ink: true,
+            post_name: Some(name),
+        })
+        .collect();
+    // Detached `Aa` (`U+E26A`) with isol=Aa:isol, fina=Aa:fina
+    letter_specs.push(SyntheticGlyphSpec {
+        cps: &[0xE26A],
+        has_ink: true,
+        post_name: Some("menk_aa"),
+    });
+    // Birga (`U+E234`) passthrough
+    letter_specs.push(SyntheticGlyphSpec {
+        cps: &[0xE234],
+        has_ink: true,
+        post_name: Some("menk_birga"),
+    });
+    let ttf_without_e263 = build_synthetic_ttf("SyntheticMenkPuaNoE263", &letter_specs);
+
+    letter_specs.push(SyntheticGlyphSpec {
+        cps: &[0xE263],
+        has_ink: false,
+        post_name: Some("menk_nnbsp"),
+    });
+    let ttf_with_e263 = build_synthetic_ttf("SyntheticMenkPuaE263", &letter_specs);
+
+    let mut pua_profile = FontProfile::new("synthetic-menk-pua-e263", EncodingClass::Pua);
+    for &(cp, _, unit) in menk_pua_letters {
+        pua_profile.rules.push(GlyphRuleSpec {
+            kind: RuleKind::Units,
+            forms: Some(PositionalForms::uniform(unit)),
+            control: String::new(),
+            glyph_names: Vec::new(),
+            codepoints: vec![format!("U+{cp:04X}")],
+            probes: Vec::new(),
+            gid: None,
+            review: false,
+            note: String::new(),
+        });
+    }
+    pua_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms {
+            isol: "Aa:isol".to_owned(),
+            init: "Aa:fina".to_owned(),
+            medi: "Aa:fina".to_owned(),
+            fina: "Aa:fina".to_owned(),
+        }),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E26A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    pua_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Passthrough,
+        forms: None,
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E234".to_owned(), "U+E263".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+
+    for (label, ttf) in [
+        ("with-e263-cmap", &ttf_with_e263),
+        ("without-e263-cmap", &ttf_without_e263),
+    ] {
+        let font_shaper = Shaper::from_bytes(ttf.clone(), 0, &pua_profile).unwrap();
+
+        for (pua_in, expected_units_str, expected_norm) in suffix_cases {
+            let u = font_shaper.shape_units_str(pua_in).unwrap();
+            assert!(
+                u.diagnostics.is_clean(),
+                "{label} {pua_in:?}: {:?}",
+                u.diagnostics
+            );
+            assert_eq!(u.value, expected_units_str, "{label} {pua_in:?}");
+
+            let n = font_shaper.normalize_text(pua_in).unwrap();
+            assert!(
+                n.diagnostics.is_clean(),
+                "{label} {pua_in:?}: {:?}",
+                n.diagnostics
+            );
+            assert_eq!(n.value, expected_norm, "{label} {pua_in:?}");
+            assert_eq!(
+                n.value,
+                builtin.normalize_text(pua_in).unwrap().value,
+                "{label} parity with builtin for {pua_in:?}"
+            );
+        }
+
+        let chachlag_u = font_shaper.shape_units_str(chachlag_in).unwrap();
+        assert!(
+            chachlag_u.diagnostics.is_clean(),
+            "{label}: {:?}",
+            chachlag_u.diagnostics
+        );
+        assert_eq!(chachlag_u.value, "A+A+N+Mvs+Aa");
+        assert_eq!(
+            font_shaper.normalize_text(chachlag_in).unwrap().value,
+            chachlag_norm.value
+        );
+
+        for passthrough_case in [
+            "\u{E263}",
+            "\u{E263}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}",
+            "\u{E234}\u{E263}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}",
+            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026",
+            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}",
+        ] {
+            let n = font_shaper.normalize_text(passthrough_case).unwrap();
+            assert!(
+                n.diagnostics.is_clean(),
+                "{label} {passthrough_case:?}: {:?}",
+                n.diagnostics
+            );
+            assert_eq!(
+                n.value,
+                builtin.normalize_text(passthrough_case).unwrap().value,
+                "{label} passthrough parity for {passthrough_case:?}"
+            );
+        }
+    }
+
+    // Explicit `CompiledGlyph::Units` mapping on `U+E263` (e.g. non-Menk PUA font) must win.
+    let mut custom_pua_profile = FontProfile::new("synthetic-custom-pua-e263", EncodingClass::Pua);
+    custom_pua_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("A:init")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E271".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    custom_pua_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("A:medi")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E263".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    custom_pua_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("A:fina")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E2B5".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let custom_shaper = Shaper::from_bytes(ttf_with_e263, 0, &custom_pua_profile).unwrap();
+    let custom_out = custom_shaper
+        .shape_units_str("\u{E271}\u{E263}\u{E2B5}")
+        .unwrap();
+    assert!(
+        custom_out.diagnostics.is_clean(),
+        "{:?}",
+        custom_out.diagnostics
+    );
+    assert_eq!(custom_out.value, "A+A+A");
 }

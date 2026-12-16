@@ -239,6 +239,32 @@ fn shape_group<'a>(
         return;
     }
 
+    // On PUA, `U+E263` (Menksoft PUA NNBSP) acts as `Mvs` inside a run directly before a Menk
+    // letter, and passes through verbatim without `.notdef` or `UnmappedGlyph` otherwise (unless
+    // the font profile explicitly maps its glyph to `CompiledGlyph::Units`, e.g. non-Menk PUA).
+    if encoding == EncodingClass::Pua
+        && text == ['\u{E263}']
+        && !group.glyphs.iter().any(|&(gid, _)| {
+            matches!(
+                cf.table.get(gid as usize),
+                Some(CompiledGlyph::Units { .. })
+            )
+        })
+    {
+        let before_letter = chars
+            .get(group.end)
+            .is_some_and(|&next| crate::menk_pua::menk_char_shapes(next).is_some());
+        if was_in_run && before_letter {
+            builder.tokens(range).push(Token::Control {
+                cluster: group.start,
+                control: Control::Mvs,
+            });
+        } else {
+            builder.passthrough(range);
+        }
+        return;
+    }
+
     // Inside a Unicode run, `U+180E` / `U+202F` / `ZWNJ` still separate letters even if the font
     // produced a silent/passthrough glyph or merged `MVS + A` into one letter glyph. Only emit the
     // fallback control when `group.glyphs` did not already emit a leading `Mvs` / `Zwnj`.
