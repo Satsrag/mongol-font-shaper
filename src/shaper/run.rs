@@ -129,6 +129,16 @@ impl Token<'_> {
             }
         )
     }
+
+    fn is_mvs(&self) -> bool {
+        matches!(
+            self,
+            Self::Control {
+                control: Control::Mvs,
+                ..
+            }
+        )
+    }
 }
 
 /// Position of a letter from whether it joins its left and right neighbour.
@@ -288,21 +298,34 @@ impl<'a> RunBuilder<'a> {
         let Some(run) = self.run.take() else {
             return;
         };
-        let units = write_run(
-            &run.tokens,
-            run.start..run.end,
-            self.chars,
-            &mut self.report,
-        );
-        self.report.diagnostics.shaped_unit_count += units.len();
-        if units.is_empty() {
-            self.push_passthrough(run.start..run.end);
+        let keep_len = run
+            .tokens
+            .iter()
+            .rposition(|t| matches!(t, Token::Letter(_)) || t.is_nirugu())
+            .map_or(0, |i| i + 1);
+        let tail = &run.tokens[keep_len..];
+        let trailing_mvs = tail.iter().filter(|t| t.is_mvs()).count();
+
+        let (tokens, end) = if trailing_mvs == 0 {
+            (&run.tokens[..], run.end)
         } else {
-            self.segments.push(Segment::Run(ShapedRun {
-                start: run.start,
-                end: run.end,
-                units,
-            }));
+            (&run.tokens[..keep_len], tail[0].cluster())
+        };
+        if !tokens.is_empty() || end > run.start {
+            let units = write_run(tokens, run.start..end, self.chars, &mut self.report);
+            self.report.diagnostics.shaped_unit_count += units.len();
+            if units.is_empty() {
+                self.push_passthrough(run.start..end);
+            } else {
+                self.segments.push(Segment::Run(ShapedRun {
+                    start: run.start,
+                    end,
+                    units,
+                }));
+            }
+        }
+        for _ in 0..trailing_mvs {
+            self.push_text("\u{202F}");
         }
     }
 
@@ -554,11 +577,14 @@ pub(super) fn is_init_only(unit: WrittenUnit) -> bool {
 }
 
 /// Remove `Mvs` that `mongol-norm` must never see: one before a detached `Aa:isol`, before another
-/// `Mvs`, or before a medial/final form is redundant (dropped); one at the end of the run or before
-/// another control (`Nirugu`) is dangling (dropped and reported).
+/// `Mvs`, or before a medial/final form is redundant (dropped); an interior `Mvs` before another
+/// control (`Nirugu`) or any remaining run-end `Mvs` is dangling (dropped and reported). Note that
+/// run-trailing `Mvs` tokens without a following Mongolian letter are detached as `U+202F` in
+/// [`RunBuilder::flush`] before `write_run` is called.
 ///
 /// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol`、另一个 `Mvs` 或词中/词尾形的是多余的
-/// （直接丢弃）；位于 run 末尾或后接其他控制符（`Nirugu`）的是悬空的（丢弃并报告）。
+/// （直接丢弃）；run 内部后接其他控制符（`Nirugu`）或残余的末尾 `Mvs` 是悬空的（丢弃并报告）。
+/// 注：run 末尾无后续蒙文字母的 `Mvs` 已在 [`RunBuilder::flush`] 中统一拆出为 `U+202F`。
 fn drop_stray_mvs(
     written: &[(usize, PositionedWrittenUnit)],
     report: &mut Report,

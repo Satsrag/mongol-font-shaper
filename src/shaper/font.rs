@@ -222,30 +222,40 @@ fn shape_group<'a>(
     let was_in_run = builder.in_run();
     let first = text[0];
 
-    // On Z52, `U+202F` acts as `Mvs` only inside a run directly before a Z52 letter; otherwise it
-    // passes through verbatim without `.notdef` (matching `Engine::ZCode` even on fonts lacking `U+202F`).
-    if encoding == EncodingClass::Z52 && text == ['\u{202F}'] {
-        let before_letter = chars
-            .get(group.end)
-            .is_some_and(|&next| ZCodeShape::from_char(next).is_some());
-        if was_in_run && before_letter {
-            builder.tokens(range).push(Token::Control {
-                cluster: group.start,
-                control: Control::Mvs,
-            });
-        } else {
-            builder.passthrough(range);
-        }
+    // On Z52 (`U+202F`) and Menk PUA (`U+E263`, unless explicitly mapped to `Units`), unconditionally
+    // emit `Control::Mvs` without `.notdef` / `UnmappedGlyph`; `RunBuilder::flush` detaches any
+    // trailing `Mvs` not followed by a Mongolian letter as `U+202F`.
+    let is_narrow_space_mvs = (encoding == EncodingClass::Z52 && text == ['\u{202F}'])
+        || (encoding == EncodingClass::Pua
+            && text == ['\u{E263}']
+            && !group.glyphs.iter().any(|&(gid, _)| {
+                matches!(
+                    cf.table.get(gid as usize),
+                    Some(CompiledGlyph::Units { .. })
+                )
+            }));
+    if is_narrow_space_mvs {
+        builder.tokens(range).push(Token::Control {
+            cluster: group.start,
+            control: Control::Mvs,
+        });
         return;
     }
 
-    // Inside a Unicode run, `U+180E` / `U+202F` / `ZWNJ` still separate letters even if the font
-    // produced a silent/passthrough glyph or merged `MVS + A` into one letter glyph. Only emit the
-    // fallback control when `group.glyphs` did not already emit a leading `Mvs` / `Zwnj`.
-    let fallback_control = (encoding == EncodingClass::Unicode && was_in_run)
+    // On Unicode, `U+180E` / `U+202F` (when in a run or mapped in `cmap`) and `ZWNJ` (in a run)
+    // still emit their control even if the font produced a silent/passthrough glyph or merged
+    // `MVS + A` into one letter glyph. Only emit the fallback control when `group.glyphs` did not
+    // already emit a leading `Mvs` / `Zwnj`.
+    let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
+        matches!(
+            cf.table.get(gid as usize).unwrap_or(&NOT_DEF),
+            CompiledGlyph::NotDef
+        )
+    });
+    let fallback_control = (encoding == EncodingClass::Unicode)
         .then_some(match first {
-            '\u{180E}' | '\u{202F}' => Some(Control::Mvs),
-            '\u{200C}' => Some(Control::Zwnj),
+            '\u{180E}' | '\u{202F}' if was_in_run || !has_notdef => Some(Control::Mvs),
+            '\u{200C}' if was_in_run => Some(Control::Zwnj),
             _ => None,
         })
         .flatten();
