@@ -39,6 +39,7 @@ pub mod pool;
 pub mod profile;
 pub mod shaper;
 
+#[doc(inline)]
 pub use shaper::{menk_pua, zcode};
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
