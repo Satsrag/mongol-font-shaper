@@ -891,9 +891,11 @@ impl BuiltinTable for MenkPua {
         ch: char,
         shapes: Self::Letters,
     ) {
-        for (i, &shape) in shapes.iter().enumerate() {
+        if is_menk_char_only_init(ch) {
+            self.prev = None;
+        }
+        for &shape in shapes {
             let opens_chain = self.prev.is_none()
-                || (i == 0 && is_menk_char_only_init(ch))
                 || (shape == MenkShape::Aa
                     && matches!(self.prev, Some(MenkShape::G | MenkShape::B | MenkShape::K)));
             let slots = single_slots(|pos| shape.to_utn57(pos));
