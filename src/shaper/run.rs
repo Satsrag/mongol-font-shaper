@@ -227,19 +227,18 @@ pub(super) enum Run {
     },
 }
 
-struct OpenMongolianRun<'a> {
-    start: usize,
-    end: usize,
-    tokens: Vec<Token<'a>>,
-}
-
 /// Collects tokens of the current Mongolian run and closes it when the text leaves Mongolian.
 /// 收集当前蒙文 run 的 token，并在文本离开蒙文时收尾。
 pub(super) struct RunBuilder<'a> {
     chars: &'a [char],
     runs: Vec<Run>,
     report: Report,
-    open: Option<OpenMongolianRun<'a>>,
+    /// Source char range of the pending Mongolian run (`Some` even when `tokens` is empty, e.g.
+    /// a leading `ZWJ` added via `extend_silently`). `flush` always clears `tokens` when taking it.
+    /// 待收尾蒙文 run 的源字符范围（即便 `tokens` 为空也为 `Some`，例如通过 `extend_silently`
+    /// 并入的前导 `ZWJ`）。`flush` 取出该范围时总会清空 `tokens`。
+    range: Option<Range<usize>>,
+    tokens: Vec<Token<'a>>,
 }
 
 impl<'a> RunBuilder<'a> {
@@ -248,12 +247,13 @@ impl<'a> RunBuilder<'a> {
             chars,
             runs: Vec::new(),
             report: Report::new(keep_detail),
-            open: None,
+            range: None,
+            tokens: Vec::new(),
         }
     }
 
     pub(super) fn in_mongolian(&self) -> bool {
-        self.open.is_some()
+        self.range.is_some()
     }
 
     pub(super) fn report(&mut self) -> &mut Report {
@@ -261,20 +261,18 @@ impl<'a> RunBuilder<'a> {
     }
 
     pub(super) fn last_token(&self) -> Option<&Token<'a>> {
-        self.open.as_ref().and_then(|run| run.tokens.last())
+        self.tokens.last()
     }
 
     /// Token list of the current Mongolian run (opened if needed), whose source text now reaches
     /// `chars[range]`.
     /// 当前蒙文 run 的 token 列表（必要时新开），其原文延伸到 `chars[range]`。
     pub(super) fn tokens(&mut self, range: Range<usize>) -> &mut Vec<Token<'a>> {
-        let run = self.open.get_or_insert_with(|| OpenMongolianRun {
-            start: range.start,
-            end: range.end,
-            tokens: Vec::new(),
-        });
-        run.end = range.end;
-        &mut run.tokens
+        match &mut self.range {
+            Some(current) => current.end = range.end,
+            None => self.range = Some(range),
+        }
+        &mut self.tokens
     }
 
     /// Keep `chars[range]` inside the current Mongolian run without producing tokens (silent joiners).
@@ -311,35 +309,36 @@ impl<'a> RunBuilder<'a> {
     }
 
     pub(super) fn flush(&mut self) {
-        let Some(run) = self.open.take() else {
+        let Some(range) = self.range.take() else {
             return;
         };
-        let keep_len = run
+        let keep_len = self
             .tokens
             .iter()
             .rposition(|t| matches!(t, Token::Letter(_)) || t.is_nirugu())
             .map_or(0, |i| i + 1);
-        let tail = &run.tokens[keep_len..];
+        let tail = &self.tokens[keep_len..];
         let trailing_mvs = tail.iter().filter(|t| t.is_mvs()).count();
 
         let (tokens, end) = if trailing_mvs == 0 {
-            (&run.tokens[..], run.end)
+            (&self.tokens[..], range.end)
         } else {
-            (&run.tokens[..keep_len], tail[0].cluster())
+            (&self.tokens[..keep_len], tail[0].cluster())
         };
-        if !tokens.is_empty() || end > run.start {
-            let units = write_mongolian_run(tokens, run.start..end, self.chars, &mut self.report);
+        if !tokens.is_empty() || end > range.start {
+            let units = write_mongolian_run(tokens, range.start..end, self.chars, &mut self.report);
             self.report.diagnostics.shaped_unit_count += units.len();
             if units.is_empty() {
-                self.push_passthrough(run.start..end);
+                self.push_passthrough(range.start..end);
             } else {
                 self.runs.push(Run::Mongolian {
-                    start: run.start,
+                    start: range.start,
                     end,
                     units,
                 });
             }
         }
+        self.tokens.clear();
         for _ in 0..trailing_mvs {
             self.push_text("\u{202F}");
         }
