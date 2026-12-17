@@ -41,95 +41,6 @@ fn control<'a>(cluster: usize, control: Control) -> Token<'a> {
     Token::Control { cluster, control }
 }
 
-// ============================================================================
-// Shared punctuation translation & side-bearing gap stripping (Menk PUA / Z52)
-// 共用标点映射与侧距窄空格剥离（蒙科立私用区 / Z52）
-// ============================================================================
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GapSide {
-    Before,
-    After,
-    Both,
-}
-
-const fn gap_side(ch: char, encoding: EncodingClass) -> Option<GapSide> {
-    match encoding {
-        EncodingClass::Pua => match ch {
-            '\u{E235}'..='\u{E239}' // ᠁ ᠂ ᠃ ᠄ ᠅
-            | '\u{E23C}'..='\u{E23D}' // ᠈ ᠉
-            | '\u{E24E}'..='\u{E253}' // ⁈ ⁉ ! ? ; (
-            | '\u{E255}' // 〈
-            | '\u{E257}' // 〔
-            | '\u{E259}' // 《
-            | '\u{E25B}' // 『
-            | '\u{E25D}' => Some(GapSide::Before), // ,
-            '\u{E254}' // )
-            | '\u{E256}' // 〉
-            | '\u{E258}' // 〕
-            | '\u{E25A}' // 》
-            | '\u{E25C}' => Some(GapSide::After), // 』
-            '\u{E243}' => Some(GapSide::Both), // ·
-            _ => None,
-        },
-        EncodingClass::Z52 => match ch {
-            '\u{1850}'..='\u{1855}' // ⁈ ⁉ ! ? ; (
-            | '\u{1857}' // 〈
-            | '\u{1859}' // 〔
-            | '\u{185B}' // 《
-            | '\u{185D}' // 『
-            | '\u{185F}' => Some(GapSide::Before), // ,
-            '\u{1856}' // )
-            | '\u{1858}' // 〉
-            | '\u{185A}' // 〕
-            | '\u{185C}' // 》
-            | '\u{185E}' => Some(GapSide::After), // 』
-            '\u{184F}' => Some(GapSide::Both), // ·
-            _ => None,
-        },
-        EncodingClass::Unicode => None,
-    }
-}
-
-fn is_native_letter(ch: char, encoding: EncodingClass) -> bool {
-    match encoding {
-        EncodingClass::Pua => menk_char_shapes(ch).is_some(),
-        EncodingClass::Z52 => !is_zcode_nirugu(ch) && ZCodeShape::from_char(ch).is_some(),
-        EncodingClass::Unicode => false,
-    }
-}
-
-/// Returns `true` when `chars[idx]` is a single punctuation side-bearing narrow space (`U+E263` in
-/// Menk PUA, `U+202F` in ZCode / Z52) that should be stripped without shifting character indices.
-///
-/// Exception (Option 2): after the 5 closing brackets (`) 〉 〕 》 』`, `GapSide::After`), if the
-/// narrow space is immediately followed by a native Mongolian letter of that encoding, keep it as
-/// `Control::Mvs` so bracketed suffixes like `《ᠮᠣᠩᠭᠣᠯ》 + gap + ᠤᠨ` preserve `\u{180E}`.
-///
-/// 判断 `chars[idx]` 是否为应原位剥离（不改变字符下标）的标点侧距窄空格（蒙科立 PUA 中的
-/// `U+E263`，ZCode / Z52 中的 `U+202F`）。例外：紧跟 5 个右括号（`) 〉 〕 》 』`）且后接
-/// 本编码原生蒙文字母时保留为 `Control::Mvs`，以免丢弃格后缀分隔符 `\u{180E}`。
-pub(super) fn is_punctuation_gap(chars: &[char], idx: usize, encoding: EncodingClass) -> bool {
-    let expected_space = match encoding {
-        EncodingClass::Pua => '\u{E263}',
-        EncodingClass::Z52 => '\u{202F}',
-        EncodingClass::Unicode => return false,
-    };
-    if chars.get(idx) != Some(&expected_space) {
-        return false;
-    }
-    let prev = idx
-        .checked_sub(1)
-        .and_then(|i| gap_side(chars[i], encoding));
-    let next_ch = chars.get(idx + 1).copied();
-    let next = next_ch.and_then(|c| gap_side(c, encoding));
-
-    matches!(next, Some(GapSide::Before | GapSide::Both))
-        || matches!(prev, Some(GapSide::Both))
-        || (matches!(prev, Some(GapSide::After))
-            && !next_ch.is_some_and(|c| is_native_letter(c, encoding)))
-}
-
 /// Translate an encoding-specific punctuation / non-letter codepoint to standard Unicode.
 /// 将特定编码的标点/非字母码位还原为标准 Unicode 字符。
 pub(super) const fn mapped_punctuation(ch: char, encoding: EncodingClass) -> Option<char> {
@@ -148,9 +59,8 @@ enum MenkChar {
     /// One or more letter shapes.
     Letters(&'static [MenkShape]),
     Nirugu,
-    /// `U+E263`: stripped when acting as a punctuation side-bearing gap; otherwise emits
-    /// `Control::Mvs` (any trailing `Mvs` without a following Mongolian letter is detached as
-    /// `U+202F` by `RunBuilder::flush`).
+    /// `U+E263`: emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter
+    /// is detached as `U+202F` by `RunBuilder::flush`.
     Nnbsp,
     /// One of the 45 Menk PUA non-letter codepoints, written out as its standard Unicode char.
     Punctuation(char),
@@ -221,9 +131,6 @@ pub(super) fn tokenize_menk(chars: &[char], builder: &mut RunBuilder<'_>) {
                 continue;
             }
             MenkChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
-            MenkChar::Nnbsp if is_punctuation_gap(chars, idx, EncodingClass::Pua) => {
-                builder.flush();
-            }
             MenkChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
             MenkChar::Punctuation(mapped) => builder.passthrough_char(mapped),
             MenkChar::Passthrough => builder.passthrough_char(ch),
@@ -234,7 +141,7 @@ pub(super) fn tokenize_menk(chars: &[char], builder: &mut RunBuilder<'_>) {
 }
 
 pub(super) fn menk_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
-    glyph_records(chars, |chars, idx| match classify_menk(chars[idx]) {
+    glyph_records(chars, |ch| match classify_menk(ch) {
         MenkChar::Letters(shapes) => {
             let name = shapes
                 .iter()
@@ -248,9 +155,6 @@ pub(super) fn menk_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
             Some("Nirugu".to_owned()),
             CompiledGlyph::Control(WrittenUnit::Nirugu),
         ),
-        MenkChar::Nnbsp if is_punctuation_gap(chars, idx, EncodingClass::Pua) => {
-            (None, CompiledGlyph::Passthrough)
-        }
         MenkChar::Nnbsp => (
             Some("Mvs".to_owned()),
             CompiledGlyph::Control(WrittenUnit::Mvs),
@@ -350,9 +254,6 @@ pub(super) fn tokenize_zcode(chars: &[char], builder: &mut RunBuilder<'_>) {
                 continue;
             }
             ZCodeChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
-            ZCodeChar::Nnbsp if is_punctuation_gap(chars, idx, EncodingClass::Z52) => {
-                builder.flush();
-            }
             ZCodeChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
             ZCodeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
             ZCodeChar::Passthrough => builder.passthrough_char(ch),
@@ -363,7 +264,7 @@ pub(super) fn tokenize_zcode(chars: &[char], builder: &mut RunBuilder<'_>) {
 }
 
 pub(super) fn zcode_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
-    glyph_records(chars, |chars, idx| match classify_zcode(chars[idx]) {
+    glyph_records(chars, |ch| match classify_zcode(ch) {
         ZCodeChar::Nirugu => (
             Some("Nirugu".to_owned()),
             CompiledGlyph::Control(WrittenUnit::Nirugu),
@@ -372,9 +273,6 @@ pub(super) fn zcode_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
             Some(shape.name().to_owned()),
             compiled_units(&[zcode_slots(shape)]),
         ),
-        ZCodeChar::Nnbsp if is_punctuation_gap(chars, idx, EncodingClass::Z52) => {
-            (None, CompiledGlyph::Passthrough)
-        }
         ZCodeChar::Nnbsp => (
             Some("Mvs".to_owned()),
             CompiledGlyph::Control(WrittenUnit::Mvs),
@@ -390,13 +288,13 @@ pub(super) fn zcode_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
 
 fn glyph_records(
     chars: &[char],
-    describe: fn(&[char], usize) -> (Option<String>, CompiledGlyph),
+    describe: fn(char) -> (Option<String>, CompiledGlyph),
 ) -> Vec<ShapedGlyphRecord> {
     chars
         .iter()
         .enumerate()
         .map(|(idx, &ch)| {
-            let (glyph_name, entry) = describe(chars, idx);
+            let (glyph_name, entry) = describe(ch);
             ShapedGlyphRecord {
                 glyph_id: u16::try_from(ch as u32).unwrap_or(0),
                 glyph_name,

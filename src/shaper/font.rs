@@ -17,7 +17,7 @@ use harfrust::{
 };
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
-use super::builtin::{is_punctuation_gap, mapped_punctuation};
+use super::builtin::mapped_punctuation;
 use super::run::{Control, Letter, RunBuilder, Slots, Token};
 use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
@@ -70,40 +70,30 @@ fn run_harfrust(cf: &CompiledFont, chars: &[char]) -> Result<Vec<(u16, u32)>, Er
 
 pub(super) fn glyph_records(
     cf: &CompiledFont,
-    encoding: EncodingClass,
     chars: &[char],
 ) -> Result<Vec<ShapedGlyphRecord>, Error> {
-    let glyphs = run_harfrust(cf, chars)?;
-    let groups = group_by_cluster(&glyphs, chars.len());
-    let mut out = Vec::with_capacity(glyphs.len());
-    for group in groups {
-        let single_char_gap =
-            group.end == group.start + 1 && is_punctuation_gap(chars, group.start, encoding);
-        for &(gid, _) in group.glyphs {
-            let idx = group.start;
+    Ok(run_harfrust(cf, chars)?
+        .into_iter()
+        .map(|(gid, cluster)| {
+            let idx = (cluster as usize).min(chars.len() - 1);
             let glyph_name = cf
                 .font
                 .glyph_name(read_fonts::types::GlyphId::new(u32::from(gid)))
                 .filter(|n| !n.is_synthesized())
                 .map(|n| n.as_str().to_owned());
-            let mut entry = cf
-                .table
-                .get(gid as usize)
-                .cloned()
-                .unwrap_or(CompiledGlyph::NotDef);
-            if single_char_gap && !matches!(entry, CompiledGlyph::Units { .. }) {
-                entry = CompiledGlyph::Passthrough;
-            }
-            out.push(ShapedGlyphRecord {
+            ShapedGlyphRecord {
                 glyph_id: gid,
                 glyph_name,
                 cluster: idx,
                 ch: chars[idx],
-                entry,
-            });
-        }
-    }
-    Ok(out)
+                entry: cf
+                    .table
+                    .get(gid as usize)
+                    .cloned()
+                    .unwrap_or(CompiledGlyph::NotDef),
+            }
+        })
+        .collect())
 }
 
 pub(super) fn tokenize<'a>(
@@ -233,10 +223,9 @@ fn shape_group<'a>(
     let was_in_run = builder.in_run();
     let first = text[0];
 
-    // On Z52 (`U+202F`) and Menk PUA (`U+E263`, unless explicitly mapped to `Units`), strip
-    // punctuation side-bearing gaps via `builder.flush()` and otherwise emit `Control::Mvs`
-    // without `.notdef` / `UnmappedGlyph`; `RunBuilder::flush` detaches any trailing `Mvs` not
-    // followed by a Mongolian letter as `U+202F`.
+    // On Z52 (`U+202F`) and Menk PUA (`U+E263`, unless explicitly mapped to `Units`), unconditionally
+    // emit `Control::Mvs` without `.notdef` / `UnmappedGlyph`; `RunBuilder::flush` detaches any
+    // trailing `Mvs` not followed by a Mongolian letter as `U+202F`.
     let is_narrow_space_mvs = (encoding == EncodingClass::Z52 && text == ['\u{202F}'])
         || (encoding == EncodingClass::Pua
             && text == ['\u{E263}']
@@ -247,14 +236,10 @@ fn shape_group<'a>(
                 )
             }));
     if is_narrow_space_mvs {
-        if is_punctuation_gap(chars, group.start, encoding) {
-            builder.flush();
-        } else {
-            builder.tokens(range).push(Token::Control {
-                cluster: group.start,
-                control: Control::Mvs,
-            });
-        }
+        builder.tokens(range).push(Token::Control {
+            cluster: group.start,
+            control: Control::Mvs,
+        });
         return;
     }
 

@@ -53,8 +53,8 @@
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
 | `delehi-gb2010` | `profiles/delehi-gb2010.profile.json` | `unicode` | 741 | 内置、人工逐条核验（`FontProfile::builtin_delehi_gb2010()`）—— 适配德力海 GB/T 25914-2010 系列字体（已基于 `Mongolian White` v1.1 / v1.2.0 OpenType `GSUB` 与 Apple `AAT/morx` 及无字形名 `post v3.0` `Mongolian Art` v1.00 核验） |
 | `oyun-gb2010` | `profiles/oyun-gb2010.profile.json` | `unicode` | 643 | 内置、人工逐条核验（`FontProfile::builtin_oyun_gb2010()`）—— 适配奥云 GB/T 25914-2010 系列字体（已基于 `Oyun Qagan Tig` v1.020 核验） |
-| `menk-pua` | 纯 Rust 代码直转（`src/menk_pua.rs`，免字体、免 JSON） | `pua` | 284 码位（`44` `MenkShape` + `45` 标点/数字） | 内置免字体塑形器（`Shaper::builtin_menk_pua()`）—— 蒙科立私用区 `U+E234..=U+E34F`（45 个非字母码位全量转标准 Unicode 并剥离标点侧距 `U+E263` 窄空格；移植自 [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)） |
-| `zcode`（`z52`） | 纯 Rust 代码直转（`src/zcode.rs`，免字体、免 JSON） | `z52` | 73 码位（`52` `ZCodeShape` + `21` 标点） | 内置免字体塑形器（`Shaper::builtin_zcode()`）—— 1 对 1 ZCode/Z52 `U+1865..=U+18AA` 及 21 标点 `U+184F..=U+1863`（自动剥离标点侧距 `U+202F` 窄空格） |
+| `menk-pua` | 纯 Rust 代码直转（`src/menk_pua.rs`，免字体、免 JSON） | `pua` | 284 码位（`44` `MenkShape` + `45` 标点/数字） | 内置免字体塑形器（`Shaper::builtin_menk_pua()`）—— 蒙科立私用区 `U+E234..=U+E34F`（45 个非字母码位全量 1:1 映射为标准 Unicode；移植自 [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)） |
+| `zcode`（`z52`） | 纯 Rust 代码直转（`src/zcode.rs`，免字体、免 JSON） | `z52` | 73 码位（`52` `ZCodeShape` + `21` 标点） | 内置免字体塑形器（`Shaper::builtin_zcode()`）—— 1 对 1 ZCode/Z52 `U+1865..=U+18AA` 及 21 标点 `U+184F..=U+1863` |
 
 内置 JSON 配置可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 加载；`menk-pua` 与 `zcode`（`z52`）则直接通过 `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`、`ShaperPool::push_menk_pua` / `ShaperPool::push_zcode` 或 CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **零字体文件、零 JSON 配置**运行。
 
