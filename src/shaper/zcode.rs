@@ -13,6 +13,10 @@ use std::fmt;
 
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
+use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
+use super::run::{Defect, Letter, Slots, Token};
+use crate::profile::CompiledGlyph;
+
 /// Translate one of the 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) to its
 /// standard Unicode punctuation character.
 ///
@@ -778,5 +782,75 @@ impl ZCodeShape {
 impl fmt::Display for ZCodeShape {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name())
+    }
+}
+
+/// Stateful [`BuiltinTable`] engine for ZCode / Z52.
+/// ZCode / Z52 内置 [`BuiltinTable`] 引擎。
+#[derive(Default)]
+pub(super) struct ZCode {
+    prev: Option<ZCodeShape>,
+}
+
+impl BuiltinTable for ZCode {
+    type Letters = ZCodeShape;
+
+    fn classify(ch: char) -> Option<NativeChar<Self::Letters>> {
+        if is_zcode_nirugu(ch) {
+            Some(NativeChar::Nirugu)
+        } else if let Some(shape) = ZCodeShape::from_char(ch) {
+            Some(NativeChar::Letters(shape))
+        } else if ch == '\u{202F}' {
+            Some(NativeChar::Nnbsp)
+        } else {
+            zcode_punctuation(ch).map(NativeChar::Punctuation)
+        }
+    }
+
+    /// Append one ZCode letter. `self.prev` is the last shape of the sub-chain being built (`None`
+    /// when no sub-chain is open).
+    ///
+    /// - `Tail` fuses with a combinable `prev` into one fixed unit (`O + Tail -> Ue:fina`, ...)
+    ///   and closes the sub-chain; with nothing to fuse with it is kept as a letter carrying a
+    ///   [`Defect::StrayZCodeTail`], and also closes the sub-chain.
+    /// - Any other shape starts a new sub-chain when none is open, when it is `only_init`, or when
+    ///   it is an `Aa` after a shape that [`ZCodeShape::splits_before_aa`].
+    fn push_letters(
+        &mut self,
+        tokens: &mut Vec<Token<'_>>,
+        cluster: usize,
+        _ch: char,
+        shape: Self::Letters,
+    ) {
+        if shape == ZCodeShape::Tail {
+            let fused = self.prev.and_then(ZCodeShape::combine_with_tail);
+            match (fused, tokens.last_mut()) {
+                (Some(unit), Some(Token::Letter(last))) => last.slots = Slots::Single([unit; 4]),
+                _ => tokens.push(Token::Letter(Letter {
+                    cluster,
+                    slots: single_slots(|pos| shape.to_utn57(pos)),
+                    starts_subchain: self.prev.is_none(),
+                    defect: Some(Defect::StrayZCodeTail),
+                })),
+            }
+            self.prev = None;
+            return;
+        }
+
+        let opens_chain = self.prev.is_none()
+            || shape.is_only_init()
+            || (shape == ZCodeShape::Aa && self.prev.is_some_and(ZCodeShape::splits_before_aa));
+        let slots = single_slots(|pos| shape.to_utn57(pos));
+        tokens.push(letter(cluster, slots, opens_chain));
+        self.prev = (!shape.is_only_fina()).then_some(shape);
+    }
+
+    fn describe_letters(shape: Self::Letters) -> (String, CompiledGlyph) {
+        let slots = single_slots(|pos| shape.to_utn57(pos));
+        (shape.name().to_owned(), compiled_units(&[slots]))
+    }
+
+    fn reset(&mut self) {
+        self.prev = None;
     }
 }

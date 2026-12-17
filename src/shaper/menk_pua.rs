@@ -8,6 +8,10 @@
 
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
+use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
+use super::run::Token;
+use crate::profile::CompiledGlyph;
+
 /// Returns `true` when `ch` is the Menksoft PUA Nirugu character (`U+E23E`, `≡ U+180A ᠊`).
 ///
 /// 判断 `ch` 是否为蒙科立私用区延音符 Nirugu（`U+E23E`，对应 `U+180A ᠊`）。
@@ -850,4 +854,69 @@ pub const fn is_menk_char_only_fina(ch: char) -> bool {
         | '' // U+E346 (ħ)
         | '' // U+E34A (ř)
     )
+}
+
+/// Stateful [`BuiltinTable`] engine for Menksoft PUA.
+/// 蒙科立私用区内置 [`BuiltinTable`] 引擎。
+#[derive(Default)]
+pub(super) struct MenkPua {
+    prev: Option<MenkShape>,
+}
+
+impl BuiltinTable for MenkPua {
+    type Letters = &'static [MenkShape];
+
+    fn classify(ch: char) -> Option<NativeChar<Self::Letters>> {
+        if let Some(shapes) = menk_char_shapes(ch) {
+            Some(NativeChar::Letters(shapes))
+        } else if is_menk_pua_nirugu(ch) {
+            Some(NativeChar::Nirugu)
+        } else if is_menk_pua_nnbsp(ch) {
+            Some(NativeChar::Nnbsp)
+        } else {
+            menk_pua_punctuation(ch).map(NativeChar::Punctuation)
+        }
+    }
+
+    /// Append the letters of one Menk char. `self.prev` is the last shape of the sub-chain being
+    /// built (`None` when no sub-chain is open). A shape starts a new sub-chain when:
+    /// - no sub-chain is open (the previous char was `only_fina`, a control, or there is none);
+    /// - its char is `only_init`;
+    /// - it is an `Aa` that does not follow an open `A` / `I` / `O`.
+    fn push_letters(
+        &mut self,
+        tokens: &mut Vec<Token<'_>>,
+        cluster: usize,
+        ch: char,
+        shapes: Self::Letters,
+    ) {
+        for (i, &shape) in shapes.iter().enumerate() {
+            let opens_chain = self.prev.is_none()
+                || (i == 0 && is_menk_char_only_init(ch))
+                || (shape == MenkShape::Aa
+                    && !matches!(
+                        self.prev,
+                        Some(MenkShape::A_INIT | MenkShape::A_MEDI | MenkShape::I | MenkShape::O)
+                    ));
+            let slots = single_slots(|pos| shape.to_utn57(pos));
+            tokens.push(letter(cluster, slots, opens_chain));
+            self.prev = Some(shape);
+        }
+        if is_menk_char_only_fina(ch) {
+            self.prev = None;
+        }
+    }
+
+    fn describe_letters(shapes: Self::Letters) -> (String, CompiledGlyph) {
+        let names: Vec<_> = shapes.iter().map(|s| s.name()).collect();
+        let letters: Vec<_> = shapes
+            .iter()
+            .map(|&s| single_slots(|pos| s.to_utn57(pos)))
+            .collect();
+        (names.join("+"), compiled_units(&letters))
+    }
+
+    fn reset(&mut self) {
+        self.prev = None;
+    }
 }
