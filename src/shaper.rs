@@ -44,9 +44,12 @@ use mongol_norm::{Locale, PositionedWrittenUnit, Shaper as Utn57Shaper, WrittenU
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DiagnosticIssue, Diagnostics, Error};
+use crate::menk_pua::menk_pua_punctuation;
 use crate::profile::{
     compile_profile_for_font, extract_font_identity_name, CompiledGlyph, EncodingClass, FontProfile,
 };
+use crate::zcode::zcode_punctuation;
+use builtin::Builtin;
 use font::CompiledFont;
 use run::{RunBuilder, Segment, ShapedRun};
 
@@ -246,8 +249,8 @@ impl Shaper {
         }
         match &self.engine {
             Engine::Font(cf) => font::glyph_records(cf, &chars),
-            Engine::MenkPua => Ok(builtin::menk_glyph_records(&chars)),
-            Engine::ZCode => Ok(builtin::zcode_glyph_records(&chars)),
+            Engine::MenkPua => Ok(self.builtin_glyph_records(&Builtin::menk(), &chars)),
+            Engine::ZCode => Ok(self.builtin_glyph_records(&Builtin::zcode(), &chars)),
         }
     }
 
@@ -365,10 +368,76 @@ impl Shaper {
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
             Engine::Font(cf) => font::tokenize(cf, self.encoding_class, chars, &mut builder)?,
-            Engine::MenkPua => builtin::tokenize_menk(chars, &mut builder),
-            Engine::ZCode => builtin::tokenize_zcode(chars, &mut builder),
+            Engine::MenkPua => self.tokenize_builtin(Builtin::menk(), chars, &mut builder),
+            Engine::ZCode => self.tokenize_builtin(Builtin::zcode(), chars, &mut builder),
         }
         Ok(builder.finish())
+    }
+
+    fn tokenize_builtin(&self, mut engine: Builtin, chars: &[char], builder: &mut RunBuilder<'_>) {
+        for (idx, &ch) in chars.iter().enumerate() {
+            if !engine.step(idx, ch, builder) {
+                if is_safe_external_passthrough(ch, self.encoding_class) {
+                    builder.passthrough_char(ch);
+                } else {
+                    builder.not_def(idx, ch);
+                }
+            }
+        }
+    }
+
+    fn builtin_glyph_records(&self, engine: &Builtin, chars: &[char]) -> Vec<ShapedGlyphRecord> {
+        chars
+            .iter()
+            .enumerate()
+            .map(|(idx, &ch)| {
+                let (glyph_name, entry) = engine.describe(ch).unwrap_or_else(|| {
+                    let entry = if is_safe_external_passthrough(ch, self.encoding_class) {
+                        CompiledGlyph::Passthrough
+                    } else {
+                        CompiledGlyph::NotDef
+                    };
+                    (None, entry)
+                });
+                ShapedGlyphRecord {
+                    glyph_id: u16::try_from(ch as u32).unwrap_or(0),
+                    glyph_name,
+                    cluster: idx,
+                    ch,
+                    entry,
+                }
+            })
+            .collect()
+    }
+}
+
+/// Returns `true` when `ch` is clearly outside the active Mongolian encoding's code space.
+/// 判断字符 `ch` 是否明确属于当前蒙文编码字形空间之外的常规透传字符。
+pub(super) fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
+    let cp = ch as u32;
+    if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
+        return true;
+    }
+    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`),
+    // plus `U+1807` on Z52 (which passes through all `U+1800..=U+1809`).
+    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819)
+        || (encoding == EncodingClass::Z52 && cp == 0x1807)
+    {
+        return true;
+    }
+    !matches!(
+        cp,
+        0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF | 0xFEFF
+    )
+}
+
+/// Translate an encoding-specific punctuation / non-letter codepoint to standard Unicode.
+/// 将特定编码的标点/非字母码位还原为标准 Unicode 字符。
+pub(super) const fn mapped_punctuation(ch: char, encoding: EncodingClass) -> Option<char> {
+    match encoding {
+        EncodingClass::Pua => menk_pua_punctuation(ch),
+        EncodingClass::Z52 => zcode_punctuation(ch),
+        EncodingClass::Unicode => None,
     }
 }
 

@@ -17,9 +17,8 @@ use harfrust::{
 };
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
-use super::builtin::mapped_punctuation;
 use super::run::{Control, Letter, RunBuilder, Slots, Token};
-use super::ShapedGlyphRecord;
+use super::{is_safe_external_passthrough, mapped_punctuation, ShapedGlyphRecord};
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::{CompiledGlyph, EncodingClass};
 use crate::zcode::{is_zcode_punctuation, ZCodeShape};
@@ -379,26 +378,6 @@ fn glyph_issue(
 
 fn is_ignorable_mongolian_control(ch: char) -> bool {
     matches!(ch as u32, 0x180B..=0x180F | 0x200C | 0x200D | 0xFEFF)
-}
-
-/// Returns `true` when `ch` is clearly outside the active Mongolian encoding's code space.
-/// 判断字符 `ch` 是否明确属于当前蒙文编码字形空间之外的常规透传字符。
-pub(super) fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
-    let cp = ch as u32;
-    if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
-        return true;
-    }
-    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`),
-    // plus `U+1807` on Z52 (which passes through all `U+1800..=U+1809`).
-    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819)
-        || (encoding == EncodingClass::Z52 && cp == 0x1807)
-    {
-        return true;
-    }
-    !matches!(
-        cp,
-        0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF | 0xFEFF
-    )
 }
 
 // ----------------------------------------------------------------------------
