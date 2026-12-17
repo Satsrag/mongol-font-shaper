@@ -35,11 +35,11 @@
 pub mod cli;
 pub mod error;
 pub mod init_map;
-pub mod menk_pua;
 pub mod pool;
 pub mod profile;
 pub mod shaper;
-pub mod zcode;
+
+pub use shaper::{menk_pua, zcode};
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
 pub use init_map::{

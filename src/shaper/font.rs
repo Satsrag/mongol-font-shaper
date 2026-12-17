@@ -18,10 +18,10 @@ use harfrust::{
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
 use super::run::{Control, Letter, RunBuilder, Slots, Token};
+use super::zcode::{is_zcode_punctuation, ZCodeShape};
 use super::{is_safe_external_passthrough, mapped_punctuation, ShapedGlyphRecord};
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::{CompiledGlyph, EncodingClass};
-use crate::zcode::{is_zcode_punctuation, ZCodeShape};
 
 pub(super) struct CompiledFont {
     pub font: Font,

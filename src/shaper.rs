@@ -6,7 +6,7 @@
 //!
 //! # Pipeline / 管线
 //!
-//! 1. **Tokenize** (`font.rs` / `builtin.rs`): each `Engine` splits the input into passthrough
+//! 1. **Tokenize** (`font.rs` / `builtin.rs` + `menk_pua.rs`, `zcode.rs`): each `Engine` splits the input into passthrough
 //!    text and Mongolian *runs* made of tokens — letters (four positional unit lists, a
 //!    "starts a new sub-chain" flag, an optional inherent defect) and controls (`Mvs`, `Nirugu`,
 //!    `Zwnj`). Engines know nothing about positions or validation.
@@ -16,7 +16,7 @@
 //! 3. **Emit** (this file): each output method walks the segments once directly, emitting
 //!    positioned units, canonical units, or normalized UTN #57 text.
 //!
-//! 管线：① 分词（`font.rs` / `builtin.rs`）：各引擎（`Engine`）把输入切成透传文本与由 token 组成的蒙文 run，
+//! 管线：① 分词（`font.rs` / `builtin.rs` + `menk_pua.rs`、`zcode.rs`）：各引擎（`Engine`）把输入切成透传文本与由 token 组成的蒙文 run，
 //! 字母带四个位置的 units、“开始新子链”标志与可选的固有缺陷，控制符只有 `Mvs`、`Nirugu`、`Zwnj`，
 //! 引擎不涉及位置与校验。② run 收尾（`run.rs` 的 `write_run`）：切子链 → 判断左右是否相连
 //! （相邻 `Nirugu` 或夹着 `ZWJ`）→ 按位置取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`。
@@ -34,7 +34,9 @@
 
 mod builtin;
 mod font;
+pub mod menk_pua;
 mod run;
+pub mod zcode;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -44,14 +46,14 @@ use mongol_norm::{Locale, PositionedWrittenUnit, Shaper as Utn57Shaper, WrittenU
 use serde::{Deserialize, Serialize};
 
 use crate::error::{DiagnosticIssue, Diagnostics, Error};
-use crate::menk_pua::menk_pua_punctuation;
 use crate::profile::{
     compile_profile_for_font, extract_font_identity_name, CompiledGlyph, EncodingClass, FontProfile,
 };
-use crate::zcode::zcode_punctuation;
-use builtin::Builtin;
+use builtin::BuiltinTable;
 use font::CompiledFont;
+use menk_pua::menk_pua_punctuation;
 use run::{RunBuilder, Segment, ShapedRun};
+use zcode::zcode_punctuation;
 
 pub(crate) use font::mongolian_buffer;
 
@@ -249,8 +251,8 @@ impl Shaper {
         }
         match &self.engine {
             Engine::Font(cf) => font::glyph_records(cf, &chars),
-            Engine::MenkPua => Ok(self.builtin_glyph_records(&Builtin::menk(), &chars)),
-            Engine::ZCode => Ok(self.builtin_glyph_records(&Builtin::zcode(), &chars)),
+            Engine::MenkPua => Ok(self.builtin_glyph_records::<menk_pua::MenkPua>(&chars)),
+            Engine::ZCode => Ok(self.builtin_glyph_records::<zcode::ZCode>(&chars)),
         }
     }
 
@@ -368,15 +370,16 @@ impl Shaper {
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
             Engine::Font(cf) => font::tokenize(cf, self.encoding_class, chars, &mut builder)?,
-            Engine::MenkPua => self.tokenize_builtin(Builtin::menk(), chars, &mut builder),
-            Engine::ZCode => self.tokenize_builtin(Builtin::zcode(), chars, &mut builder),
+            Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
+            Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
         }
         Ok(builder.finish())
     }
 
-    fn tokenize_builtin(&self, mut engine: Builtin, chars: &[char], builder: &mut RunBuilder<'_>) {
+    fn tokenize_builtin<B: BuiltinTable>(&self, chars: &[char], builder: &mut RunBuilder<'_>) {
+        let mut table = B::default();
         for (idx, &ch) in chars.iter().enumerate() {
-            if !engine.step(idx, ch, builder) {
+            if !table.step(idx, ch, builder) {
                 if is_safe_external_passthrough(ch, self.encoding_class) {
                     builder.passthrough_char(ch);
                 } else {
@@ -386,12 +389,12 @@ impl Shaper {
         }
     }
 
-    fn builtin_glyph_records(&self, engine: &Builtin, chars: &[char]) -> Vec<ShapedGlyphRecord> {
+    fn builtin_glyph_records<B: BuiltinTable>(&self, chars: &[char]) -> Vec<ShapedGlyphRecord> {
         chars
             .iter()
             .enumerate()
             .map(|(idx, &ch)| {
-                let (glyph_name, entry) = engine.describe(ch).unwrap_or_else(|| {
+                let (glyph_name, entry) = B::describe(ch).unwrap_or_else(|| {
                     let entry = if is_safe_external_passthrough(ch, self.encoding_class) {
                         CompiledGlyph::Passthrough
                     } else {
