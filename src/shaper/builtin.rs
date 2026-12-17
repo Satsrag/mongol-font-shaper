@@ -16,7 +16,7 @@ use super::run::{slot_position, Control, Defect, Letter, RunBuilder, Slots, Toke
 use super::ShapedGlyphRecord;
 use crate::menk_pua::{
     is_menk_char_only_fina, is_menk_char_only_init, is_menk_pua_nirugu, is_menk_pua_nnbsp,
-    is_menk_pua_passthrough, menk_char_shapes, MenkShape,
+    menk_char_shapes, menk_pua_punctuation, MenkShape,
 };
 use crate::profile::{CompiledGlyph, EncodingClass};
 use crate::zcode::{is_zcode_nirugu, zcode_punctuation, ZCodeShape};
@@ -41,6 +41,16 @@ fn control<'a>(cluster: usize, control: Control) -> Token<'a> {
     Token::Control { cluster, control }
 }
 
+/// Translate an encoding-specific punctuation / non-letter codepoint to standard Unicode.
+/// 将特定编码的标点/非字母码位还原为标准 Unicode 字符。
+pub(super) const fn mapped_punctuation(ch: char, encoding: EncodingClass) -> Option<char> {
+    match encoding {
+        EncodingClass::Pua => menk_pua_punctuation(ch),
+        EncodingClass::Z52 => zcode_punctuation(ch),
+        EncodingClass::Unicode => None,
+    }
+}
+
 // ============================================================================
 // Menksoft PUA
 // ============================================================================
@@ -52,6 +62,8 @@ enum MenkChar {
     /// `U+E263`: emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter
     /// is detached as `U+202F` by `RunBuilder::flush`.
     Nnbsp,
+    /// One of the 45 Menk PUA non-letter codepoints, written out as its standard Unicode char.
+    Punctuation(char),
     Passthrough,
     NotDef,
 }
@@ -63,7 +75,9 @@ fn classify_menk(ch: char) -> MenkChar {
         MenkChar::Nirugu
     } else if is_menk_pua_nnbsp(ch) {
         MenkChar::Nnbsp
-    } else if is_menk_pua_passthrough(ch) || is_safe_external_passthrough(ch, EncodingClass::Pua) {
+    } else if let Some(mapped) = menk_pua_punctuation(ch) {
+        MenkChar::Punctuation(mapped)
+    } else if is_safe_external_passthrough(ch, EncodingClass::Pua) {
         MenkChar::Passthrough
     } else {
         MenkChar::NotDef
@@ -118,6 +132,7 @@ pub(super) fn tokenize_menk(chars: &[char], builder: &mut RunBuilder<'_>) {
             }
             MenkChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
             MenkChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
+            MenkChar::Punctuation(mapped) => builder.passthrough_char(mapped),
             MenkChar::Passthrough => builder.passthrough_char(ch),
             MenkChar::NotDef => builder.not_def(idx, ch),
         }
@@ -144,7 +159,7 @@ pub(super) fn menk_glyph_records(chars: &[char]) -> Vec<ShapedGlyphRecord> {
             Some("Mvs".to_owned()),
             CompiledGlyph::Control(WrittenUnit::Mvs),
         ),
-        MenkChar::Passthrough => (None, CompiledGlyph::Passthrough),
+        MenkChar::Punctuation(_) | MenkChar::Passthrough => (None, CompiledGlyph::Passthrough),
         MenkChar::NotDef => (None, CompiledGlyph::NotDef),
     })
 }

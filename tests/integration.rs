@@ -3017,8 +3017,8 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         ), // ᠪᠡ᠊ᠷ᠊ᠮᠠᠨ᠋ᠣ (PUA Nirugu U+E23E)
         (
             "\u{E234}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026\u{E237}",
-            "\u{E234}M+O+A+G+N+N+O+L\u{202F}2026\u{E237}",
-        ), // PUA Birga + PUA NNBSP (-> U+202F before digits) + ASCII digits + PUA Full Stop
+            "\u{1800}M+O+A+G+N+N+O+L\u{202F}2026\u{1803}",
+        ), // PUA Birga (-> U+1800) + PUA NNBSP (-> U+202F before digits) + ASCII digits + PUA Full Stop (-> U+1803)
     ];
 
     for (pua_in, expected_units_str) in test_cases {
@@ -3995,7 +3995,8 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
             ch as u32,
             norm.diagnostics
         );
-        assert_eq!(norm.value, s);
+        let expected = menk_pua::menk_pua_punctuation(ch).unwrap().to_string();
+        assert_eq!(norm.value, expected);
     }
 
     // `U+E23E` (Menk PUA Nirugu) and `U+E263` (Menk PUA NNBSP) are NOT plain passthrough.
@@ -5340,9 +5341,9 @@ fn unified_narrow_space_mvs_across_all_engines() {
     let z52_font = Shaper::from_bytes(z52_ttf, 0, &z52_prof).unwrap();
 
     // 1. Post-bracket / post-digit / standalone suffix (`!in_run` before narrow space):
-    //    - Menk PUA: `︽ᠮᠣᠩᠭᠣᠯ︾\u{E263}ᠤᠨ` (`U+E247` / `U+E248` are PUA brackets)
+    //    - Menk PUA: `《ᠮᠣᠩᠭᠣᠯ》\u{E263}ᠤᠨ` (`U+E259` / `U+E25A` are PUA `《`/`》`)
     let menk_bracket =
-        "\u{E247}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E248}\u{E263}\u{E289}\u{E2B5}";
+        "\u{E259}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E25A}\u{E263}\u{E289}\u{E2B5}";
     let menk_bracket_norm = menk.normalize_text(menk_bracket).unwrap();
     assert!(
         menk_bracket_norm.diagnostics.is_clean(),
@@ -5351,7 +5352,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
     );
     assert_eq!(
         menk_bracket_norm.value,
-        "\u{E247}ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{E248}\u{180E}ᠤ\u{180B}ᠠ\u{180C}"
+        "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}ᠤ\u{180B}ᠠ\u{180C}"
     );
     assert!(!menk_bracket_norm.value.contains('\u{E263}'));
 
@@ -5507,4 +5508,453 @@ fn unified_narrow_space_mvs_across_all_engines() {
         zwj_norm.diagnostics
     );
     assert_eq!(zwj_norm.value, "ᠪ\u{202F}");
+}
+
+/// Verify all 45 Menk PUA non-letter mappings (`0xE234..=0xE23D`, `0xE23F..=0xE261`), confirming
+/// zero PUA codepoints remain in `normalize_text` and zero diagnostics are emitted, while `0xE262`
+/// remains `NotDef`.
+#[test]
+fn menk_pua_all_45_non_letter_mappings_and_hole() {
+    let shaper = Shaper::builtin_menk_pua();
+
+    let expected_table: &[(char, char)] = &[
+        // 0xE234..=0xE23D: 10 Mongolian punctuation marks
+        ('\u{E234}', '\u{1800}'), // ᠀
+        ('\u{E235}', '\u{1801}'), // ᠁
+        ('\u{E236}', '\u{1802}'), // ᠂
+        ('\u{E237}', '\u{1803}'), // ᠃
+        ('\u{E238}', '\u{1804}'), // ᠄
+        ('\u{E239}', '\u{1805}'), // ᠅
+        ('\u{E23A}', '\u{1806}'), // ᠆
+        ('\u{E23B}', '\u{1807}'), // ᠇
+        ('\u{E23C}', '\u{1808}'), // ᠈
+        ('\u{E23D}', '\u{1809}'), // ᠉
+        // 0xE23F..=0xE242: 4 ornamental Birgas
+        ('\u{E23F}', '\u{11660}'), // 𑙠
+        ('\u{E240}', '\u{11661}'), // 𑙡
+        ('\u{E241}', '\u{11662}'), // 𑙢
+        ('\u{E242}', '\u{11663}'), // 𑙣
+        // 0xE243: middle dot
+        ('\u{E243}', '\u{00B7}'), // ·
+        // 0xE244..=0xE24D: 10 Mongolian digits
+        ('\u{E244}', '\u{1810}'), // ᠐
+        ('\u{E245}', '\u{1811}'), // ᠑
+        ('\u{E246}', '\u{1812}'), // ᠒
+        ('\u{E247}', '\u{1813}'), // ᠓
+        ('\u{E248}', '\u{1814}'), // ᠔
+        ('\u{E249}', '\u{1815}'), // ᠕
+        ('\u{E24A}', '\u{1816}'), // ᠖
+        ('\u{E24B}', '\u{1817}'), // ᠗
+        ('\u{E24C}', '\u{1818}'), // ᠘
+        ('\u{E24D}', '\u{1819}'), // ᠙
+        // 0xE24E..=0xE261: 20 shared punctuation / brackets / symbols
+        ('\u{E24E}', '\u{2048}'), // ⁈
+        ('\u{E24F}', '\u{2049}'), // ⁉
+        ('\u{E250}', '!'),
+        ('\u{E251}', '?'),
+        ('\u{E252}', ';'),
+        ('\u{E253}', '('),
+        ('\u{E254}', ')'),
+        ('\u{E255}', '\u{3008}'), // 〈
+        ('\u{E256}', '\u{3009}'), // 〉
+        ('\u{E257}', '\u{3014}'), // 〔
+        ('\u{E258}', '\u{3015}'), // 〕
+        ('\u{E259}', '\u{300A}'), // 《
+        ('\u{E25A}', '\u{300B}'), // 》
+        ('\u{E25B}', '\u{300E}'), // 『
+        ('\u{E25C}', '\u{300F}'), // 』
+        ('\u{E25D}', ','),
+        ('\u{E25E}', '\u{00D7}'), // ×
+        ('\u{E25F}', '\u{203B}'), // ※
+        ('\u{E260}', '-'),
+        ('\u{E261}', '|'),
+    ];
+    assert_eq!(expected_table.len(), 45);
+
+    let all_in: String = expected_table.iter().map(|&(pua, _)| pua).collect();
+    let all_expected: String = expected_table.iter().map(|&(_, std_ch)| std_ch).collect();
+
+    for &(pua, std_ch) in expected_table {
+        assert_eq!(
+            mongol_font_shaper::menk_pua_punctuation(pua),
+            Some(std_ch),
+            "U+{:04X}",
+            pua as u32
+        );
+        assert!(menk_pua::is_menk_pua_passthrough(pua));
+    }
+
+    let norm = shaper.normalize_text(&all_in).unwrap();
+    assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
+    assert_eq!(norm.value, all_expected);
+    assert!(
+        !norm
+            .value
+            .chars()
+            .any(|c| matches!(c as u32, 0xE000..=0xF8FF)),
+        "PUA codepoints leaked into normalized text: {:?}",
+        norm.value
+    );
+
+    // `0xE262` is an unmapped hole -> `None` and `NotDef`.
+    assert_eq!(mongol_font_shaper::menk_pua_punctuation('\u{E262}'), None);
+    let hole = shaper.normalize_text("\u{E262}").unwrap();
+    assert_eq!(hole.diagnostics.notdef_count, 1);
+}
+
+/// Verify that Menk PUA (`U+E263`), ZCode (`U+202F`), and ASCII space (`U+0020`) adjacent to
+/// punctuation are never stripped (strict 1:1 punctuation mapping), `shape_glyphs` reports
+/// `Control(Mvs)` vs `Passthrough` accurately, and font-backed `Pua`/`Z52` match built-ins 1:1.
+#[test]
+fn menk_pua_and_zcode_punctuation_preserves_spaces_and_font_parity() {
+    let menk = Shaper::builtin_menk_pua();
+    let zcode = Shaper::builtin_zcode();
+
+    let menk_word = "\u{E271}\u{E2B6}"; // ᠠᠨ
+    let norm_menk_word = menk.normalize_text(menk_word).unwrap().value;
+    let zcode_word = "\u{186D}\u{1870}"; // ᠣᠨ
+    let norm_zcode_word = zcode.normalize_text(zcode_word).unwrap().value;
+
+    // 1. Menk PUA: `U+E263` and `U+0020` next to punctuation are NOT stripped.
+    //    `U+E263` -> `\u{180E}` before Mongolian letters and `\u{202F}` otherwise; `U+0020` -> `' '`.
+    let menk_cases = [
+        (
+            format!("{menk_word}\u{E263}\u{E236}"),
+            format!("{norm_menk_word}\u{202F}᠂"),
+        ),
+        (
+            format!("{menk_word} \u{E236}"),
+            format!("{norm_menk_word} ᠂"),
+        ),
+        (
+            format!("{menk_word}\u{E263}\u{E243}\u{E263}{menk_word}"),
+            format!("{norm_menk_word}\u{202F}·\u{180E}{norm_menk_word}"),
+        ),
+        (
+            format!("{menk_word} \u{E243} {menk_word}"),
+            format!("{norm_menk_word} · {norm_menk_word}"),
+        ),
+        (
+            format!("{menk_word}\u{E263}\u{E259}{menk_word}\u{E25A}\u{E263}2026"),
+            format!("{norm_menk_word}\u{202F}《{norm_menk_word}》\u{202F}2026"),
+        ),
+        (
+            format!("\u{E259}{menk_word}\u{E25A}\u{E263}\u{E236}"),
+            format!("《{norm_menk_word}》\u{202F}᠂"),
+        ),
+        (
+            format!("\u{E259}{menk_word}\u{E25A}\u{E263}"),
+            format!("《{norm_menk_word}》\u{202F}"),
+        ),
+        (
+            format!("\u{E259}{menk_word}\u{E25A}\u{E263}{menk_word}"),
+            format!("《{norm_menk_word}》\u{180E}{norm_menk_word}"),
+        ),
+        (
+            format!("\u{E259}{menk_word}\u{E25A} 2026"),
+            format!("《{norm_menk_word}》 2026"),
+        ),
+    ];
+    for (input, expected) in &menk_cases {
+        let out = menk.normalize_text(input).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(&out.value, expected, "{input:?}");
+    }
+
+    // 2. ZCode: `U+202F` and `U+0020` next to punctuation are NOT stripped.
+    let zcode_cases = [
+        (
+            format!("{zcode_word}\u{202F}\u{1852}"),
+            format!("{norm_zcode_word}\u{202F}!"),
+        ),
+        (
+            format!("{zcode_word} \u{1852}"),
+            format!("{norm_zcode_word} !"),
+        ),
+        (
+            format!("{zcode_word}\u{202F}\u{184F}\u{202F}{zcode_word}"),
+            format!("{norm_zcode_word}\u{202F}·\u{180E}{norm_zcode_word}"),
+        ),
+        (
+            format!("{zcode_word} \u{184F} {zcode_word}"),
+            format!("{norm_zcode_word} · {norm_zcode_word}"),
+        ),
+        (
+            format!("{zcode_word}\u{202F}\u{185B}{zcode_word}\u{185C}\u{202F}2026"),
+            format!("{norm_zcode_word}\u{202F}《{norm_zcode_word}》\u{202F}2026"),
+        ),
+        (
+            format!("\u{185B}{zcode_word}\u{185C}\u{202F}\u{1852}"),
+            format!("《{norm_zcode_word}》\u{202F}!"),
+        ),
+        (
+            format!("\u{185B}{zcode_word}\u{185C}\u{202F}"),
+            format!("《{norm_zcode_word}》\u{202F}"),
+        ),
+        (
+            format!("\u{185B}{zcode_word}\u{185C}\u{202F}{zcode_word}"),
+            format!("《{norm_zcode_word}》\u{180E}{norm_zcode_word}"),
+        ),
+        (
+            format!("\u{185B}{zcode_word}\u{185C} 2026"),
+            format!("《{norm_zcode_word}》 2026"),
+        ),
+    ];
+    for (input, expected) in &zcode_cases {
+        let out = zcode.normalize_text(input).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(&out.value, expected, "{input:?}");
+    }
+
+    // 3. `shape_glyphs`: `U+E263`/`U+202F` next to punctuation stays `Control(Mvs)`; mapped
+    //    punctuation and `U+0020` report `Passthrough`.
+    let menk_glyphs = menk.shape_glyphs("\u{E271}\u{E263}\u{E236} ").unwrap();
+    assert_eq!(
+        menk_glyphs[1].entry,
+        CompiledGlyph::Control(WrittenUnit::Mvs)
+    );
+    assert_eq!(menk_glyphs[2].entry, CompiledGlyph::Passthrough);
+    assert_eq!(menk_glyphs[3].entry, CompiledGlyph::Passthrough);
+
+    let zcode_glyphs = zcode.shape_glyphs("\u{186D}\u{202F}\u{1852} ").unwrap();
+    assert_eq!(
+        zcode_glyphs[1].entry,
+        CompiledGlyph::Control(WrittenUnit::Mvs)
+    );
+    assert_eq!(zcode_glyphs[2].entry, CompiledGlyph::Passthrough);
+    assert_eq!(zcode_glyphs[3].entry, CompiledGlyph::Passthrough);
+
+    // 4. Font-backed `EncodingClass::Pua` and `EncodingClass::Z52` parity with built-in shapers.
+    let pua_ttf = build_synthetic_ttf(
+        "SyntheticMenkPuaPunctParity",
+        &[
+            SyntheticGlyphSpec {
+                post_name: Some("uE271"),
+                cps: &[0xE271],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("uE2B6"),
+                cps: &[0xE2B6],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("uE236"),
+                cps: &[0xE236],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("uE243"),
+                cps: &[0xE243],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("uE259"),
+                cps: &[0xE259],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("uE25A"),
+                cps: &[0xE25A],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("uE263"),
+                cps: &[0xE263],
+                has_ink: false,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("space"),
+                cps: &[0x0020],
+                has_ink: false,
+            },
+        ],
+    );
+    let mut pua_prof = FontProfile::new("synthetic-pua-punct", EncodingClass::Pua);
+    pua_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("A:init")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E271".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    pua_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("N:fina")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E2B6".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    pua_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Passthrough,
+        forms: None,
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec![
+            "U+E236".to_owned(),
+            "U+E243".to_owned(),
+            "U+E259".to_owned(),
+            "U+E25A".to_owned(),
+        ],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    pua_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Mvs".to_owned(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+E263".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let pua_font = Shaper::from_bytes(pua_ttf, 0, &pua_prof).unwrap();
+    for (sample, _) in &menk_cases {
+        assert_eq!(
+            pua_font.normalize_text(sample).unwrap(),
+            menk.normalize_text(sample).unwrap(),
+            "font-backed PUA parity for {sample:?}"
+        );
+    }
+    let pua_font_glyphs = pua_font.shape_glyphs("\u{E271}\u{E263}\u{E236} ").unwrap();
+    assert_eq!(
+        pua_font_glyphs[1].entry,
+        CompiledGlyph::Control(WrittenUnit::Mvs)
+    );
+    assert_eq!(pua_font_glyphs[2].entry, CompiledGlyph::Passthrough);
+
+    let z52_ttf = build_synthetic_ttf(
+        "SyntheticZ52PunctParity",
+        &[
+            SyntheticGlyphSpec {
+                post_name: Some("u186D"),
+                cps: &[0x186D],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("u1870"),
+                cps: &[0x1870],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("u184F"),
+                cps: &[0x184F],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("u1852"),
+                cps: &[0x1852],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("u185B"),
+                cps: &[0x185B],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("u185C"),
+                cps: &[0x185C],
+                has_ink: true,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("u202F"),
+                cps: &[0x202F],
+                has_ink: false,
+            },
+            SyntheticGlyphSpec {
+                post_name: Some("space"),
+                cps: &[0x0020],
+                has_ink: false,
+            },
+        ],
+    );
+    let mut z52_prof = FontProfile::new("synthetic-z52-punct", EncodingClass::Z52);
+    z52_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms {
+            isol: "O:isol".to_owned(),
+            init: "O:init".to_owned(),
+            medi: "O:medi".to_owned(),
+            fina: "O:fina".to_owned(),
+        }),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+186D".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    z52_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("N:fina")),
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+1870".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    z52_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Passthrough,
+        forms: None,
+        control: String::new(),
+        glyph_names: Vec::new(),
+        codepoints: vec![
+            "U+184F".to_owned(),
+            "U+1852".to_owned(),
+            "U+185B".to_owned(),
+            "U+185C".to_owned(),
+        ],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    z52_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Mvs".to_owned(),
+        glyph_names: Vec::new(),
+        codepoints: vec!["U+202F".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let z52_font = Shaper::from_bytes(z52_ttf, 0, &z52_prof).unwrap();
+    for (sample, _) in &zcode_cases {
+        assert_eq!(
+            z52_font.normalize_text(sample).unwrap(),
+            zcode.normalize_text(sample).unwrap(),
+            "font-backed Z52 parity for {sample:?}"
+        );
+    }
+    let z52_font_glyphs = z52_font.shape_glyphs("\u{186D}\u{202F}\u{1852} ").unwrap();
+    assert_eq!(
+        z52_font_glyphs[1].entry,
+        CompiledGlyph::Control(WrittenUnit::Mvs)
+    );
+    assert_eq!(z52_font_glyphs[2].entry, CompiledGlyph::Passthrough);
 }

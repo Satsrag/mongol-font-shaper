@@ -47,7 +47,7 @@ pub use init_map::{
     render_calibration_html, CalibrationServer, FontGidAuditReport, FontInspectionReport,
     GidAuditEntry, GidBucket,
 };
-pub use menk_pua::MenkShape;
+pub use menk_pua::{menk_pua_punctuation, MenkShape};
 pub use mongol_norm::{PositionedWrittenUnit, Shaper as Utn57Shaper, UnitPosition, WrittenUnit};
 pub use pool::{
     CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, ShaperPool,

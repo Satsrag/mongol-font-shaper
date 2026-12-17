@@ -17,6 +17,7 @@ use harfrust::{
 };
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
+use super::builtin::mapped_punctuation;
 use super::run::{Control, Letter, RunBuilder, Slots, Token};
 use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
@@ -300,6 +301,11 @@ fn shape_group<'a>(
     } else if all_silent && (was_in_run || first == '\u{200D}') {
         // Only invisible glyphs: keep the chars in the run so a `ZWJ` still joins its neighbours.
         builder.extend_silently(range);
+    } else if let Some(mapped) = (!has_notdef && text.len() == 1)
+        .then(|| mapped_punctuation(first, encoding))
+        .flatten()
+    {
+        builder.passthrough_char(mapped);
     } else {
         builder.passthrough(range);
     }
