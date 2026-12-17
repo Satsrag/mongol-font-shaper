@@ -91,16 +91,6 @@ pub const fn menk_pua_punctuation(ch: char) -> Option<char> {
     }
 }
 
-/// Returns `true` when `ch` is one of the 45 Menksoft PUA non-letter codepoints mapped by
-/// [`menk_pua_punctuation`] (`U+E234..=U+E23D` or `U+E23F..=U+E261`: punctuation, ornamental Birga,
-/// Mongolian digits `0..9`, and vertical brackets/symbols).
-///
-/// 判断 `ch` 是否属于 [`menk_pua_punctuation`] 所映射的 45 个蒙科立私用区非字母码位
-/// （`U+E234..=U+E23D` 或 `U+E23F..=U+E261`：标点、花体起首符、蒙古文数字及竖排括号符号）。
-pub const fn is_menk_pua_passthrough(ch: char) -> bool {
-    menk_pua_punctuation(ch).is_some()
-}
-
 /// Single-character Menk glyph shape (`44` distinct shapes in `U+E264..=U+E34F`).
 ///
 /// 孟克编码单字符基础字形（共 `44` 种，位于 `U+E264..=U+E34F`）。

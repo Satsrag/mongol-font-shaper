@@ -3965,8 +3965,8 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
 
     for ch in allowed_passthrough {
         assert!(
-            menk_pua::is_menk_pua_passthrough(ch),
-            "expected U+{:04X} to be Menk PUA passthrough",
+            menk_pua::menk_pua_punctuation(ch).is_some(),
+            "expected U+{:04X} to be mapped by menk_pua_punctuation",
             ch as u32
         );
         let s = ch.to_string();
@@ -4000,9 +4000,9 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
     }
 
     // `U+E23E` (Menk PUA Nirugu) and `U+E263` (Menk PUA NNBSP) are NOT plain passthrough.
-    assert!(!menk_pua::is_menk_pua_passthrough('\u{E23E}'));
-    assert!(!menk_pua::is_menk_pua_passthrough('\u{E262}'));
-    assert!(!menk_pua::is_menk_pua_passthrough('\u{E263}'));
+    assert!(menk_pua::menk_pua_punctuation('\u{E23E}').is_none());
+    assert!(menk_pua::menk_pua_punctuation('\u{E262}').is_none());
+    assert!(menk_pua::menk_pua_punctuation('\u{E263}').is_none());
     assert!(menk_pua::is_menk_pua_nnbsp('\u{E263}'));
     assert!(!menk_pua::is_menk_pua_nnbsp('\u{E262}'));
 
@@ -5581,7 +5581,6 @@ fn menk_pua_all_45_non_letter_mappings_and_hole() {
             "U+{:04X}",
             pua as u32
         );
-        assert!(menk_pua::is_menk_pua_passthrough(pua));
     }
 
     let norm = shaper.normalize_text(&all_in).unwrap();
