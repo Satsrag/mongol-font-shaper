@@ -35,8 +35,14 @@ fn letter<'a>(cluster: usize, slots: Slots<'a>, starts_subchain: bool) -> Token<
     })
 }
 
-fn control<'a>(cluster: usize, control: Control) -> Token<'a> {
-    Token::Control { cluster, control }
+enum NativeChar<L> {
+    Letters(L),
+    Nirugu,
+    /// `U+E263` (Menk) / `U+202F` (ZCode): emits `Control::Mvs`; any trailing `Mvs` without a
+    /// following Mongolian letter is detached as `U+202F` by `RunBuilder::flush`.
+    Nnbsp,
+    /// Encoding-specific non-letter codepoint, written out as its standard Unicode char.
+    Punctuation(char),
 }
 
 /// Stateful cursor for a built-in zero-font code table.
@@ -60,42 +66,13 @@ impl Builtin {
     ///
     /// 若字符属于当前内置码表则消费之；对非本码表字符先重置当前子链状态（`prev = None`）再返回 `false`。
     pub(super) fn step(&mut self, idx: usize, ch: char, builder: &mut RunBuilder<'_>) -> bool {
-        let range = idx..idx + 1;
         match self {
-            Self::Menk(prev) => {
-                let Some(kind) = classify_menk(ch) else {
-                    *prev = None;
-                    return false;
-                };
-                match kind {
-                    MenkChar::Letters(shapes) => {
-                        push_menk_char(builder.tokens(range), prev, idx, ch, shapes);
-                        return true;
-                    }
-                    MenkChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
-                    MenkChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
-                    MenkChar::Punctuation(mapped) => builder.passthrough_char(mapped),
-                }
-                *prev = None;
-                true
-            }
-            Self::ZCode(prev) => {
-                let Some(kind) = classify_zcode(ch) else {
-                    *prev = None;
-                    return false;
-                };
-                match kind {
-                    ZCodeChar::Letter(shape) => {
-                        push_zcode_letter(builder.tokens(range), prev, idx, shape);
-                        return true;
-                    }
-                    ZCodeChar::Nirugu => builder.tokens(range).push(control(idx, Control::Nirugu)),
-                    ZCodeChar::Nnbsp => builder.tokens(range).push(control(idx, Control::Mvs)),
-                    ZCodeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
-                }
-                *prev = None;
-                true
-            }
+            Self::Menk(prev) => step_native(idx, classify_menk(ch), prev, builder, |t, p, s| {
+                push_menk_char(t, p, idx, ch, s);
+            }),
+            Self::ZCode(prev) => step_native(idx, classify_zcode(ch), prev, builder, |t, p, s| {
+                push_zcode_letter(t, p, idx, s);
+            }),
         }
     }
 
@@ -103,69 +80,81 @@ impl Builtin {
     /// 为 `shape_glyphs` 描述单个原生码表字符；非原生字符返回 `None`。
     pub(super) fn describe(&self, ch: char) -> Option<(Option<String>, CompiledGlyph)> {
         match self {
-            Self::Menk(_) => classify_menk(ch).map(|kind| match kind {
-                MenkChar::Letters(shapes) => {
-                    let name = shapes
-                        .iter()
-                        .map(|s| s.name())
-                        .collect::<Vec<_>>()
-                        .join("+");
-                    let letters: Vec<_> = shapes.iter().map(|&s| menk_slots(s)).collect();
-                    (Some(name), compiled_units(&letters))
-                }
-                MenkChar::Nirugu => (
-                    Some("Nirugu".to_owned()),
-                    CompiledGlyph::Control(WrittenUnit::Nirugu),
-                ),
-                MenkChar::Nnbsp => (
-                    Some("Mvs".to_owned()),
-                    CompiledGlyph::Control(WrittenUnit::Mvs),
-                ),
-                MenkChar::Punctuation(_) => (None, CompiledGlyph::Passthrough),
+            Self::Menk(_) => describe_native(classify_menk(ch), |shapes| {
+                let name: Vec<_> = shapes.iter().map(|s| s.name()).collect();
+                let letters: Vec<_> = shapes.iter().map(|&s| menk_slots(s)).collect();
+                (Some(name.join("+")), compiled_units(&letters))
             }),
-            Self::ZCode(_) => classify_zcode(ch).map(|kind| match kind {
-                ZCodeChar::Nirugu => (
-                    Some("Nirugu".to_owned()),
-                    CompiledGlyph::Control(WrittenUnit::Nirugu),
-                ),
-                ZCodeChar::Letter(shape) => (
+            Self::ZCode(_) => describe_native(classify_zcode(ch), |shape| {
+                (
                     Some(shape.name().to_owned()),
                     compiled_units(&[zcode_slots(shape)]),
-                ),
-                ZCodeChar::Nnbsp => (
-                    Some("Mvs".to_owned()),
-                    CompiledGlyph::Control(WrittenUnit::Mvs),
-                ),
-                ZCodeChar::Punctuation(_) => (None, CompiledGlyph::Passthrough),
+                )
             }),
         }
     }
 }
 
-// ============================================================================
-// Menksoft PUA
-// ============================================================================
-
-enum MenkChar {
-    /// One or more letter shapes.
-    Letters(&'static [MenkShape]),
-    Nirugu,
-    /// `U+E263`: emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter
-    /// is detached as `U+202F` by `RunBuilder::flush`.
-    Nnbsp,
-    /// One of the 45 Menk PUA non-letter codepoints, written out as its standard Unicode char.
-    Punctuation(char),
+fn step_native<S, L>(
+    idx: usize,
+    kind: Option<NativeChar<L>>,
+    prev: &mut Option<S>,
+    builder: &mut RunBuilder<'_>,
+    push_letters: impl FnOnce(&mut Vec<Token<'_>>, &mut Option<S>, L),
+) -> bool {
+    let Some(kind) = kind else {
+        *prev = None;
+        return false;
+    };
+    let range = idx..idx + 1;
+    match kind {
+        NativeChar::Letters(letters) => {
+            push_letters(builder.tokens(range), prev, letters);
+            return true;
+        }
+        NativeChar::Nirugu => builder.tokens(range).push(Token::Control {
+            cluster: idx,
+            control: Control::Nirugu,
+        }),
+        NativeChar::Nnbsp => builder.tokens(range).push(Token::Control {
+            cluster: idx,
+            control: Control::Mvs,
+        }),
+        NativeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
+    }
+    *prev = None;
+    true
 }
 
-fn classify_menk(ch: char) -> Option<MenkChar> {
+fn describe_native<L>(
+    kind: Option<NativeChar<L>>,
+    describe_letters: impl FnOnce(L) -> (Option<String>, CompiledGlyph),
+) -> Option<(Option<String>, CompiledGlyph)> {
+    kind.map(|kind| match kind {
+        NativeChar::Letters(letters) => describe_letters(letters),
+        NativeChar::Nirugu => (
+            Some("Nirugu".to_owned()),
+            CompiledGlyph::Control(WrittenUnit::Nirugu),
+        ),
+        NativeChar::Nnbsp => (
+            Some("Mvs".to_owned()),
+            CompiledGlyph::Control(WrittenUnit::Mvs),
+        ),
+        NativeChar::Punctuation(_) => (None, CompiledGlyph::Passthrough),
+    })
+}
+
+// --- Menksoft PUA ---
+
+fn classify_menk(ch: char) -> Option<NativeChar<&'static [MenkShape]>> {
     if let Some(shapes) = menk_char_shapes(ch) {
-        Some(MenkChar::Letters(shapes))
+        Some(NativeChar::Letters(shapes))
     } else if is_menk_pua_nirugu(ch) {
-        Some(MenkChar::Nirugu)
+        Some(NativeChar::Nirugu)
     } else if is_menk_pua_nnbsp(ch) {
-        Some(MenkChar::Nnbsp)
+        Some(NativeChar::Nnbsp)
     } else {
-        menk_pua_punctuation(ch).map(MenkChar::Punctuation)
+        menk_pua_punctuation(ch).map(NativeChar::Punctuation)
     }
 }
 
@@ -205,29 +194,17 @@ fn push_menk_char(
     }
 }
 
-// ============================================================================
-// ZCode / Z52
-// ============================================================================
+// --- ZCode / Z52 ---
 
-enum ZCodeChar {
-    Nirugu,
-    Letter(ZCodeShape),
-    /// `U+202F`: emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter
-    /// is detached as `U+202F` by `RunBuilder::flush`.
-    Nnbsp,
-    /// One of the 21 overloaded punctuation codepoints, written out as its standard character.
-    Punctuation(char),
-}
-
-fn classify_zcode(ch: char) -> Option<ZCodeChar> {
+fn classify_zcode(ch: char) -> Option<NativeChar<ZCodeShape>> {
     if is_zcode_nirugu(ch) {
-        Some(ZCodeChar::Nirugu)
+        Some(NativeChar::Nirugu)
     } else if let Some(shape) = ZCodeShape::from_char(ch) {
-        Some(ZCodeChar::Letter(shape))
+        Some(NativeChar::Letters(shape))
     } else if ch == '\u{202F}' {
-        Some(ZCodeChar::Nnbsp)
+        Some(NativeChar::Nnbsp)
     } else {
-        zcode_punctuation(ch).map(ZCodeChar::Punctuation)
+        zcode_punctuation(ch).map(NativeChar::Punctuation)
     }
 }
 
@@ -276,9 +253,7 @@ fn push_zcode_letter(
     *prev = (!shape.is_only_fina()).then_some(shape);
 }
 
-// ============================================================================
-// `shape_glyphs` helpers / 字形描述辅助
-// ============================================================================
+// --- `shape_glyphs` helpers / 字形描述辅助 ---
 
 /// The glyph of a char made of `letters`, as four positional slots: each letter takes the
 /// position it would have if the char alone were written at that slot.
