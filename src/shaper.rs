@@ -6,31 +6,46 @@
 //!
 //! # Pipeline / 管线
 //!
-//! 1. **Tokenize** (`font.rs` / `builtin.rs` + `menk_pua.rs`, `zcode.rs`): each `Engine` splits the input into passthrough
-//!    text and Mongolian *runs* made of tokens — letters (four positional unit lists, a
-//!    "starts a new sub-chain" flag, an optional inherent defect) and controls (`Mvs`, `Nirugu`,
-//!    `Zwnj`). Engines know nothing about positions or validation.
-//! 2. **Finish each run** (`run.rs`, `write_run`): cut letters into sub-chains
-//!    → decide whether each joins its neighbours (`Nirugu` next to it, or a `ZWJ` between) →
-//!    pick units by position → validate → write → drop redundant / dangling `Mvs`.
-//! 3. **Emit** (this file): each output method walks the segments once directly, emitting
-//!    positioned units, canonical units, or normalized UTN #57 text.
+//! 1. **Tokenize** (`font.rs` / `builtin.rs` + `menk_pua.rs`, `zcode.rs`): each `Engine` splits the
+//!    input into `Run`s — either `Run::Passthrough(String)` or an open Mongolian run
+//!    (`OpenMongolianRun`) of `Token`s: `Letter`s (four positional unit lists, a "starts a new
+//!    sub-chain" flag, an optional inherent defect) and `Control`s (`Mvs`, `Nirugu`, `Zwnj`).
+//!    Engines know nothing about positions or validation.
+//! 2. **Finish each Mongolian run** (`run.rs`, `write_mongolian_run`): cut uninterrupted `Letter`s
+//!    into joined `Chain`s → decide whether each joins its neighbours (`Nirugu` next to it, or a
+//!    `ZWJ` between) → pick units from each `Letter`'s four-position `Slots` table → validate →
+//!    write → drop redundant / dangling `Mvs`, yielding `Run::Mongolian { start, end, units }`.
+//! 3. **Emit** (this file): each output method walks `runs` once directly, emitting positioned
+//!    units, canonical units, or normalized UTN #57 text.
 //!
-//! 管线：① 分词（`font.rs` / `builtin.rs` + `menk_pua.rs`、`zcode.rs`）：各引擎（`Engine`）把输入切成透传文本与由 token 组成的蒙文 run，
-//! 字母带四个位置的 units、“开始新子链”标志与可选的固有缺陷，控制符只有 `Mvs`、`Nirugu`、`Zwnj`，
-//! 引擎不涉及位置与校验。② run 收尾（`run.rs` 的 `write_run`）：切子链 → 判断左右是否相连
-//! （相邻 `Nirugu` 或夹着 `ZWJ`）→ 按位置取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`。
-//! ③ 输出（本文件）：各公开输出方法直接单次遍历 segments，按需产出带位置 units、标准 units 或规范化文本。
+//! 管线：① 分词（`font.rs` / `builtin.rs` + `menk_pua.rs`、`zcode.rs`）：各引擎（`Engine`）把输入切成
+//! 一串 `Run`——要么是 `Run::Passthrough(String)`，要么是由 `Token` 组成的未收尾蒙文 run
+//! （`OpenMongolianRun`），其中 `Letter` 带四个位置的 units、“开始新子链”标志与可选的固有缺陷，
+//! `Control` 只有 `Mvs`、`Nirugu`、`Zwnj`，引擎不涉及位置与校验。② 蒙文 run 收尾（`run.rs` 的
+//! `write_mongolian_run`）：把连续 `Letter` 切成连写 `Chain` → 判断左右是否相连（相邻 `Nirugu` 或夹着
+//! `ZWJ`）→ 按位置查各 `Letter` 的四格 `Slots` 表取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`，
+//! 得到 `Run::Mongolian { start, end, units }`。③ 输出（本文件）：各公开输出方法直接单次遍历 `runs`，
+//! 按需产出带位置 units、标准 units 或规范化文本。
 //!
-//! Data hierarchy: input text is split into Mongolian and non-Mongolian `Segment`s → each
-//! contiguous Mongolian stretch is a `Run` → engines tokenize a `Run` into `Token`s
-//! (controls + `Letter`s) → finishing groups uninterrupted `Letter`s into joined `Chain`s →
-//! each `Letter`'s position in its `Chain` selects from its four-position `Slots` table to
-//! emit the final UTN #57 written units.
+//! Data hierarchy: input text is split into `Run`s where each `Run` is itself either
+//! `Run::Passthrough(String)` (spaces, punctuation including Mongolian `᠀–᠉` and mapped
+//! Menk/ZCode punctuation, digits including `᠐–᠙`, non-Mongolian text, detached trailing
+//! `U+202F`, or `NotDef`) or `Run::Mongolian { start, end, units }` (a contiguous Mongolian
+//! stretch not broken by spaces, digits, or punctuation — usually a single word, including any
+//! `MVS`/`NNBSP`/`U+E263`-joined suffix, `Nirugu`, and in Unicode fonts `FVS1–FVS4`/`ZWNJ`/`ZWJ`).
+//! Inside an `OpenMongolianRun`, engines emit `Token`s (`Control` + `Letter`) →
+//! `write_mongolian_run` groups uninterrupted `Letter`s into joined `Chain`s → each `Letter`'s
+//! position in its `Chain` selects from its four-position `Slots` table to finish `Run::Mongolian`
+//! UTN #57 written units → each output method walks `runs` once directly.
 //!
-//! 整段文本先按蒙文/非蒙文切成 `Segment` → 每段连续蒙文是一个 `Run` → 引擎把 `Run` 拆成一串
-//! `Token`（控制符 + `Letter`）→ 结算时把连续不断笔的 `Letter` 聚成一条条 `Chain` → 按每个
-//! `Letter` 在 `Chain` 里的位置去查它的 `Slots` 四格表，拿出最终的 UTN #57 字形单元。
+//! 数据层级：整段文本切分为一串 `Run`，每个 `Run` 本身要么是 `Run::Passthrough(String)`（空格、
+//! 标点含蒙文 `᠀–᠉` 及映射后的蒙科立/ZCode 标点、数字含 `᠐–᠙`、非蒙文文本、从词尾拆出的独立
+//! `U+202F` 或 `NotDef`），要么是 `Run::Mongolian { start, end, units }`（不被空格、数字或标点打断的
+//! 连续蒙文片段——通常对应单个词，含 `MVS`/`NNBSP`/`U+E263` 连接的后缀、`Nirugu`，以及 Unicode
+//! 字体中的 `FVS1–FVS4`/`ZWNJ`/`ZWJ`）。在 `OpenMongolianRun` 内，引擎产出 `Token`（`Control` +
+//! `Letter`）→ `write_mongolian_run` 将连续不断笔的 `Letter` 聚成连写 `Chain` → 按每个 `Letter` 在
+//! `Chain` 里的位置查其四格 `Slots` 表，生成 `Run::Mongolian` 的 UTN #57 字形单元 → 各输出方法直接
+//! 单次遍历 `runs`。
 
 mod builtin;
 mod font;
@@ -52,7 +67,7 @@ use crate::profile::{
 use builtin::BuiltinTable;
 use font::CompiledFont;
 use menk_pua::menk_pua_punctuation;
-use run::{RunBuilder, Segment, ShapedRun};
+use run::{Run, RunBuilder};
 use zcode::zcode_punctuation;
 
 pub(crate) use font::mongolian_buffer;
@@ -263,11 +278,14 @@ impl Shaper {
         text: &str,
     ) -> Result<ShapedOutput<Vec<PositionedWrittenUnit>>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (segments, diagnostics) = self.segments(&chars, true)?;
-        let value = segments
+        let (runs, diagnostics) = self.runs(&chars, true)?;
+        let value = runs
             .into_iter()
-            .filter_map(Segment::into_run)
-            .flat_map(|run| run.units)
+            .filter_map(|run| match run {
+                Run::Mongolian { units, .. } => Some(units),
+                Run::Passthrough(_) => None,
+            })
+            .flatten()
             .collect();
         Ok(ShapedOutput { value, diagnostics })
     }
@@ -276,11 +294,16 @@ impl Shaper {
     /// 输出格式 2：将输入文本塑形为标准 [`WrittenUnit`] 序列（与 `mongol-norm` 输出契约对齐）。
     pub fn shape_units(&self, text: &str) -> Result<ShapedOutput<Vec<WrittenUnit>>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (segments, mut diagnostics) = self.segments(&chars, true)?;
-        let value = segments
-            .into_iter()
-            .filter_map(Segment::into_run)
-            .flat_map(|run| canonical_run(&run, &mut diagnostics))
+        let (runs, mut diagnostics) = self.runs(&chars, true)?;
+        let value = runs
+            .iter()
+            .filter_map(|run| match run {
+                Run::Mongolian { start, units, .. } => {
+                    Some(canonical_mongolian_run(*start, units, &mut diagnostics))
+                }
+                Run::Passthrough(_) => None,
+            })
+            .flatten()
             .collect();
         Ok(ShapedOutput { value, diagnostics })
     }
@@ -289,13 +312,16 @@ impl Shaper {
     /// 便捷输出函数：将每个词段的 `WrittenUnit` 用 `+` 连接，多词之间保留透传片段。
     pub fn shape_units_str(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (segments, mut diagnostics) = self.segments(&chars, true)?;
+        let (runs, mut diagnostics) = self.runs(&chars, true)?;
         let mut value = String::with_capacity(text.len() * 2);
-        for segment in &segments {
-            match segment {
-                Segment::Passthrough(s) => value.push_str(s),
-                Segment::Run(run) => {
-                    for (i, unit) in canonical_run(run, &mut diagnostics).iter().enumerate() {
+        for run in &runs {
+            match run {
+                Run::Passthrough(s) => value.push_str(s),
+                Run::Mongolian { start, units, .. } => {
+                    for (i, unit) in canonical_mongolian_run(*start, units, &mut diagnostics)
+                        .iter()
+                        .enumerate()
+                    {
                         if i > 0 {
                             value.push('+');
                         }
@@ -323,16 +349,16 @@ impl Shaper {
 
     fn normalize(&self, text: &str, keep_detail: bool) -> Result<ShapedOutput<String>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (segments, mut diagnostics) = self.segments(&chars, keep_detail)?;
+        let (runs, mut diagnostics) = self.runs(&chars, keep_detail)?;
         let shaper = utn57_shaper();
         let mut value = String::with_capacity(text.len());
-        for segment in &segments {
-            match segment {
-                Segment::Passthrough(s) => value.push_str(s),
-                Segment::Run(run) => {
+        for run in &runs {
+            match run {
+                Run::Passthrough(s) => value.push_str(s),
+                Run::Mongolian { start, end, units } => {
                     match shaper
-                        .normalize_positioned_written_units(&run.units)
-                        .or_else(|_| shaper.normalize_written_units(&plain_units(&run.units)))
+                        .normalize_positioned_written_units(units)
+                        .or_else(|_| shaper.normalize_written_units(&plain_units(units)))
                     {
                         Ok(normalized) => value.push_str(&normalized),
                         Err(err) => {
@@ -343,12 +369,12 @@ impl Shaper {
                             };
                             diagnostics.push(
                                 DiagnosticIssue::NormalizationFallback {
-                                    cluster: run.start,
+                                    cluster: *start,
                                     detail,
                                 },
                                 keep_detail,
                             );
-                            value.extend(&chars[run.start..run.end]);
+                            value.extend(&chars[*start..*end]);
                         }
                     }
                 }
@@ -359,11 +385,7 @@ impl Shaper {
 
     /// Steps 1–2 of the pipeline: tokenize with the engine and finish each Mongolian run.
     /// 管线第 1–2 步：由引擎分词并完成每段蒙文 run 的收尾。
-    fn segments(
-        &self,
-        chars: &[char],
-        keep_detail: bool,
-    ) -> Result<(Vec<Segment>, Diagnostics), Error> {
+    fn runs(&self, chars: &[char], keep_detail: bool) -> Result<(Vec<Run>, Diagnostics), Error> {
         if chars.is_empty() {
             return Ok((Vec::new(), Diagnostics::default()));
         }
@@ -444,19 +466,23 @@ pub(super) const fn mapped_punctuation(ch: char, encoding: EncodingClass) -> Opt
     }
 }
 
-fn canonical_run(run: &ShapedRun, diagnostics: &mut Diagnostics) -> Vec<WrittenUnit> {
+fn canonical_mongolian_run(
+    start: usize,
+    units: &[PositionedWrittenUnit],
+    diagnostics: &mut Diagnostics,
+) -> Vec<WrittenUnit> {
     let shaper = utn57_shaper();
-    match shaper.canonical_positioned_units(&run.units) {
+    match shaper.canonical_positioned_units(units) {
         Ok(canonical) => canonical,
         Err(err) => {
             diagnostics.push(
                 DiagnosticIssue::NormalizationFallback {
-                    cluster: run.start,
+                    cluster: start,
                     detail: err.to_string(),
                 },
                 true,
             );
-            shaper.canonical_units(&plain_units(&run.units))
+            shaper.canonical_units(&plain_units(units))
         }
     }
 }

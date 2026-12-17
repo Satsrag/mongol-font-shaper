@@ -1,13 +1,14 @@
-//! Engine-independent half of the shaping pipeline: tokens, the run builder, and run finishing.
+//! Engine-independent half of the shaping pipeline: tokens, the run builder, and Mongolian run
+//! finishing.
 //!
-//! 与引擎无关的塑形管线后半段：token、run 构建器，以及 run 收尾流程。
+//! 与引擎无关的塑形管线后半段：token、run 构建器，以及蒙文 run 收尾流程。
 //!
 //! Engines only turn input into [`Token`]s and feed them to a [`RunBuilder`]. Everything after
 //! that — cutting sub-chains, picking positional units, validating, cleaning up `Mvs` — lives
-//! here, once. [`write_run`] reads top to bottom as the whole finishing procedure.
+//! here, once. [`write_mongolian_run`] reads top to bottom as the whole finishing procedure.
 //!
 //! 引擎只负责把输入变成 [`Token`] 并交给 [`RunBuilder`]；其后的切子链、按位置取 units、
-//! 校验、清理 `Mvs` 全部只在此处写一遍，[`write_run`] 从上到下即是完整的收尾流程。
+//! 校验、清理 `Mvs` 全部只在此处写一遍，[`write_mongolian_run`] 从上到下即是完整的收尾流程。
 
 use std::fmt;
 use std::ops::Range;
@@ -187,57 +188,72 @@ impl Report {
     }
 }
 
-/// One piece of the input: plain text that is passed through, or a shaped Mongolian run.
-/// 输入的一段：原样透传的文本，或已塑形的蒙文 run。
-pub(super) enum Segment {
+/// One run of the input text: either plain passthrough text emitted without shaping, or a shaped
+/// Mongolian run.
+///
+/// Unlike a HarfBuzz script segment, [`Run::Mongolian`] does **not** span spaces, digits, or
+/// punctuation — even Mongolian punctuation (`᠀–᠉` and mapped Menk/ZCode punctuation) and
+/// Mongolian digits (`᠐–᠙`) go to [`Run::Passthrough`]. It holds only Mongolian letters plus
+/// intra-word controls (`MVS`/`NNBSP`/`U+E263`, `Nirugu`, and in Unicode fonts `FVS1–FVS4`,
+/// `ZWNJ`, `ZWJ`, plus any in-scope silent glyph inside an already-open run), so it is usually a
+/// single word (including any narrow-space-joined suffix).
+///
+/// [`Run::Passthrough`] holds text emitted without shaping: spaces, punctuation, digits,
+/// non-Mongolian text, mapped punctuation, detached trailing `U+202F`, and `NotDef` characters.
+///
+/// 输入文本切分出的一段 `Run`：要么是原样透传的文本，要么是已塑形的蒙文 run。
+///
+/// 与 HarfBuzz 的 script segment 不同，[`Run::Mongolian`] **不**跨越空格、数字或标点——即便是
+/// 蒙文标点（`᠀–᠉` 及映射后的蒙科立/ZCode 标点）和蒙文数字（`᠐–᠙`）也归入 [`Run::Passthrough`]。
+/// 它只包含蒙文字母及词内控制符（`MVS`/`NNBSP`/`U+E263`、`Nirugu`，在 Unicode 字体中还包含
+/// `FVS1–FVS4`、`ZWNJ`、`ZWJ` 以及已开启的蒙文 run 内部的域内静默字形），因此通常对应单个词
+/// （含窄空格连接的后缀）。
+///
+/// [`Run::Passthrough`] 存放不经塑形直接输出的文本：空格、标点、数字、非蒙文文本、还原后的标点、
+/// 从词尾拆出的独立 `U+202F` 以及 `NotDef` 字符。
+pub(super) enum Run {
+    /// Text emitted without shaping (spaces, punctuation, digits, non-Mongolian text, mapped
+    /// punctuation, detached trailing `U+202F`, and `NotDef` chars).
+    /// 不经塑形直接输出的文本（空格、标点、数字、非蒙文、还原标点、拆出的末尾 `U+202F` 及 `NotDef`）。
     Passthrough(String),
-    Run(ShapedRun),
+    /// A shaped Mongolian run covering `chars[start..end]`.
+    /// 覆盖 `chars[start..end]` 的已塑形蒙文 run。
+    Mongolian {
+        /// Cluster (char index) where the Mongolian run starts; `chars[start..end]` is its source text.
+        /// 蒙文 run 起始 cluster（字符下标）；`chars[start..end]` 即其原文。
+        start: usize,
+        end: usize,
+        units: Vec<PositionedWrittenUnit>,
+    },
 }
 
-impl Segment {
-    pub(super) fn into_run(self) -> Option<ShapedRun> {
-        match self {
-            Self::Run(run) => Some(run),
-            Self::Passthrough(_) => None,
-        }
-    }
-}
-
-pub(super) struct ShapedRun {
-    /// Cluster (char index) where the run starts; `chars[start..end]` is its source text.
-    /// run 起始 cluster（字符下标）；`chars[start..end]` 即其原文。
-    pub start: usize,
-    pub end: usize,
-    pub units: Vec<PositionedWrittenUnit>,
-}
-
-struct Run<'a> {
+struct OpenMongolianRun<'a> {
     start: usize,
     end: usize,
     tokens: Vec<Token<'a>>,
 }
 
-/// Collects tokens of the current run and closes it when the text leaves Mongolian.
-/// 收集当前 run 的 token，并在文本离开蒙文时收尾。
+/// Collects tokens of the current Mongolian run and closes it when the text leaves Mongolian.
+/// 收集当前蒙文 run 的 token，并在文本离开蒙文时收尾。
 pub(super) struct RunBuilder<'a> {
     chars: &'a [char],
-    segments: Vec<Segment>,
+    runs: Vec<Run>,
     report: Report,
-    run: Option<Run<'a>>,
+    open: Option<OpenMongolianRun<'a>>,
 }
 
 impl<'a> RunBuilder<'a> {
     pub(super) fn new(chars: &'a [char], keep_detail: bool) -> Self {
         Self {
             chars,
-            segments: Vec::new(),
+            runs: Vec::new(),
             report: Report::new(keep_detail),
-            run: None,
+            open: None,
         }
     }
 
-    pub(super) fn in_run(&self) -> bool {
-        self.run.is_some()
+    pub(super) fn in_mongolian(&self) -> bool {
+        self.open.is_some()
     }
 
     pub(super) fn report(&mut self) -> &mut Report {
@@ -245,14 +261,14 @@ impl<'a> RunBuilder<'a> {
     }
 
     pub(super) fn last_token(&self) -> Option<&Token<'a>> {
-        self.run.as_ref().and_then(|run| run.tokens.last())
+        self.open.as_ref().and_then(|run| run.tokens.last())
     }
 
-    /// Token list of the current run (opened if needed), whose source text now reaches
+    /// Token list of the current Mongolian run (opened if needed), whose source text now reaches
     /// `chars[range]`.
-    /// 当前 run 的 token 列表（必要时新开），其原文延伸到 `chars[range]`。
+    /// 当前蒙文 run 的 token 列表（必要时新开），其原文延伸到 `chars[range]`。
     pub(super) fn tokens(&mut self, range: Range<usize>) -> &mut Vec<Token<'a>> {
-        let run = self.run.get_or_insert_with(|| Run {
+        let run = self.open.get_or_insert_with(|| OpenMongolianRun {
             start: range.start,
             end: range.end,
             tokens: Vec::new(),
@@ -261,29 +277,29 @@ impl<'a> RunBuilder<'a> {
         &mut run.tokens
     }
 
-    /// Keep `chars[range]` inside the current run without producing tokens (silent joiners).
-    /// 将 `chars[range]` 并入当前 run 但不产生 token（静默连接符）。
+    /// Keep `chars[range]` inside the current Mongolian run without producing tokens (silent joiners).
+    /// 将 `chars[range]` 并入当前蒙文 run 但不产生 token（静默连接符）。
     pub(super) fn extend_silently(&mut self, range: Range<usize>) {
         self.tokens(range);
     }
 
-    /// Close the current run and pass `chars[range]` through verbatim.
-    /// 结束当前 run，并将 `chars[range]` 原样透传。
+    /// Close the current Mongolian run and pass `chars[range]` through verbatim.
+    /// 结束当前蒙文 run，并将 `chars[range]` 原样透传。
     pub(super) fn passthrough(&mut self, range: Range<usize>) {
         self.flush();
         self.push_passthrough(range);
     }
 
-    /// Close the current run and pass `ch` through (it may differ from the input char).
-    /// 结束当前 run，并透传字符 `ch`（可与输入字符不同）。
+    /// Close the current Mongolian run and pass `ch` through (it may differ from the input char).
+    /// 结束当前蒙文 run，并透传字符 `ch`（可与输入字符不同）。
     pub(super) fn passthrough_char(&mut self, ch: char) {
         self.flush();
         let mut buf = [0u8; 4];
         self.push_text(ch.encode_utf8(&mut buf));
     }
 
-    /// Close the current run, report a `.notdef` at `cluster`, and pass `ch` through.
-    /// 结束当前 run，在 `cluster` 报 `.notdef` 并透传 `ch`。
+    /// Close the current Mongolian run, report a `.notdef` at `cluster`, and pass `ch` through.
+    /// 结束当前蒙文 run，在 `cluster` 报 `.notdef` 并透传 `ch`。
     pub(super) fn not_def(&mut self, cluster: usize, ch: char) {
         self.flush();
         self.report.push(DiagnosticIssue::NotDef {
@@ -295,7 +311,7 @@ impl<'a> RunBuilder<'a> {
     }
 
     pub(super) fn flush(&mut self) {
-        let Some(run) = self.run.take() else {
+        let Some(run) = self.open.take() else {
             return;
         };
         let keep_len = run
@@ -312,16 +328,16 @@ impl<'a> RunBuilder<'a> {
             (&run.tokens[..keep_len], tail[0].cluster())
         };
         if !tokens.is_empty() || end > run.start {
-            let units = write_run(tokens, run.start..end, self.chars, &mut self.report);
+            let units = write_mongolian_run(tokens, run.start..end, self.chars, &mut self.report);
             self.report.diagnostics.shaped_unit_count += units.len();
             if units.is_empty() {
                 self.push_passthrough(run.start..end);
             } else {
-                self.segments.push(Segment::Run(ShapedRun {
+                self.runs.push(Run::Mongolian {
                     start: run.start,
                     end,
                     units,
-                }));
+                });
             }
         }
         for _ in 0..trailing_mvs {
@@ -329,9 +345,9 @@ impl<'a> RunBuilder<'a> {
         }
     }
 
-    pub(super) fn finish(mut self) -> (Vec<Segment>, Diagnostics) {
+    pub(super) fn finish(mut self) -> (Vec<Run>, Diagnostics) {
         self.flush();
-        (self.segments, self.report.diagnostics)
+        (self.runs, self.report.diagnostics)
     }
 
     fn push_passthrough(&mut self, range: Range<usize>) {
@@ -343,28 +359,28 @@ impl<'a> RunBuilder<'a> {
         if text.is_empty() {
             return;
         }
-        if let Some(Segment::Passthrough(prev)) = self.segments.last_mut() {
+        if let Some(Run::Passthrough(prev)) = self.runs.last_mut() {
             prev.push_str(text);
         } else {
-            self.segments.push(Segment::Passthrough(text.to_owned()));
+            self.runs.push(Run::Passthrough(text.to_owned()));
         }
     }
 }
 
 // ============================================================================
-// Run finishing / run 收尾
+// Mongolian run finishing / 蒙文 run 收尾
 // ============================================================================
 
-/// Turn the tokens of one run into positioned units.
+/// Turn the tokens of one Mongolian run into positioned units.
 ///
 /// 1. controls are written as they are; each stretch of letters is cut into sub-chains;
 /// 2. per sub-chain: decide whether it joins its neighbours, pick units by position, report
 ///    defects, validate, write;
 /// 3. drop `Mvs` that would be redundant or dangling.
 ///
-/// 把一个 run 的 token 变成带位置的 units：控制符照写、连续字母切成子链 →
+/// 把一个蒙文 run 的 token 变成带位置的 units：控制符照写、连续字母切成子链 →
 /// 每条子链判断左右是否相连、按位置取 units、报告缺陷、校验、写出 → 清理多余或悬空的 `Mvs`。
-pub(super) fn write_run(
+pub(super) fn write_mongolian_run(
     tokens: &[Token<'_>],
     bounds: Range<usize>,
     chars: &[char],
@@ -413,11 +429,11 @@ struct Chain<'t, 'a> {
 impl<'t, 'a> Chain<'t, 'a> {
     /// A sub-chain joins a neighbour when that neighbour token is `Nirugu`, or when a `ZWJ`
     /// sits between them. The left ZWJ range includes the chain's first cluster, the right range
-    /// does not include the next token's cluster; at the run's edge the bound is the run's own
-    /// edge.
+    /// does not include the next token's cluster; at the Mongolian run's edge the bound is the
+    /// run's own edge.
     ///
     /// 与相邻 token 为 `Nirugu`，或二者之间夹着 `ZWJ`，即视为相连。左侧区间含本子链首字母的
-    /// cluster，右侧区间不含下一个 token 的 cluster；位于 run 边缘时以 run 的边缘为界。
+    /// cluster，右侧区间不含下一个 token 的 cluster；位于蒙文 run 边缘时以该 run 的边缘为界。
     fn new(
         tokens: &'t [Token<'a>],
         range: Range<usize>,
@@ -580,11 +596,11 @@ pub(super) fn is_init_only(unit: WrittenUnit) -> bool {
 /// `Mvs`, or before a medial/final form is redundant (dropped); an interior `Mvs` before another
 /// control (`Nirugu`) or any remaining run-end `Mvs` is dangling (dropped and reported). Note that
 /// run-trailing `Mvs` tokens without a following Mongolian letter are detached as `U+202F` in
-/// [`RunBuilder::flush`] before `write_run` is called.
+/// [`RunBuilder::flush`] before [`write_mongolian_run`] is called.
 ///
 /// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol`、另一个 `Mvs` 或词中/词尾形的是多余的
-/// （直接丢弃）；run 内部后接其他控制符（`Nirugu`）或残余的末尾 `Mvs` 是悬空的（丢弃并报告）。
-/// 注：run 末尾无后续蒙文字母的 `Mvs` 已在 [`RunBuilder::flush`] 中统一拆出为 `U+202F`。
+/// （直接丢弃）；蒙文 run 内部后接其他控制符（`Nirugu`）或残余的末尾 `Mvs` 是悬空的（丢弃并报告）。
+/// 注：蒙文 run 末尾无后续蒙文字母的 `Mvs` 已在 [`RunBuilder::flush`] 中统一拆出为 `U+202F`。
 fn drop_stray_mvs(
     written: &[(usize, PositionedWrittenUnit)],
     report: &mut Report,

@@ -5346,7 +5346,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
     let utn57 = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
 
     // A Unicode font profile whose `U+202F` is mapped to `Passthrough` (no `Control(Mvs)` rule),
-    // exercising `fallback_control` when `!was_in_run` (e.g. `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`).
+    // exercising `fallback_control` when `!was_in_mongolian` (e.g. `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`).
     let mut passthrough_202f_prof = FontProfile::builtin_utn57();
     for rule in &mut passthrough_202f_prof.rules {
         if rule.codepoints.iter().any(|cp| cp == "U+202F")
@@ -5460,7 +5460,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
     }
     let z52_font = Shaper::from_bytes(z52_ttf, 0, &z52_prof).unwrap();
 
-    // 1. Post-bracket / post-digit / standalone suffix (`!in_run` before narrow space):
+    // 1. Post-bracket / post-digit / standalone suffix (`!in_mongolian` before narrow space):
     //    - Menk PUA: `《ᠮᠣᠩᠭᠣᠯ》\u{E263}ᠤᠨ` (`U+E259` / `U+E25A` are PUA `《`/`》`)
     let menk_bracket =
         "\u{E259}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E25A}\u{E263}\u{E289}\u{E2B5}";
