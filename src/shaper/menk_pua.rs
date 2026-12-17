@@ -882,7 +882,8 @@ impl BuiltinTable for MenkPua {
     /// built (`None` when no sub-chain is open). A shape starts a new sub-chain when:
     /// - no sub-chain is open (the previous char was `only_fina`, a control, or there is none);
     /// - its char is `only_init`;
-    /// - it is an `Aa` that does not follow an open `A` / `I` / `O`.
+    /// - it is an `Aa` following `G` / `B` / `K` (whose final forms `I:fina` / `U:fina` / `R:fina`
+    ///   share glyphs with init/medi; `only_fina` chars already reset `self.prev` to `None`).
     fn push_letters(
         &mut self,
         tokens: &mut Vec<Token<'_>>,
@@ -894,10 +895,7 @@ impl BuiltinTable for MenkPua {
             let opens_chain = self.prev.is_none()
                 || (i == 0 && is_menk_char_only_init(ch))
                 || (shape == MenkShape::Aa
-                    && !matches!(
-                        self.prev,
-                        Some(MenkShape::A_INIT | MenkShape::A_MEDI | MenkShape::I | MenkShape::O)
-                    ));
+                    && matches!(self.prev, Some(MenkShape::G | MenkShape::B | MenkShape::K)));
             let slots = single_slots(|pos| shape.to_utn57(pos));
             tokens.push(letter(cluster, slots, opens_chain));
             self.prev = Some(shape);

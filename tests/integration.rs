@@ -2986,6 +2986,126 @@ fn menk_pua_dynamic_aa_and_subchain_splitting() {
     assert_eq!(pair2_a.value, pair2_b.value);
 }
 
+/// Exhaustively verify all 236 Menk PUA letter codepoints (`U+E264..=U+E34F`) followed by each
+/// `MenkShape::Aa` codepoint (`U+E269`, `U+E26A`, `U+E274`): `Aa` detaches as `Aa:isol` iff
+/// `is_menk_char_only_fina(ch)` or the trailing shape is `G` / `B` / `K` (90 codepoints), and
+/// joins as `Aa:fina` otherwise (146 codepoints), plus explicit spot checks.
+#[test]
+fn menk_pua_exhaustive_236_char_aa_split_partition() {
+    let shaper = Shaper::builtin_menk_pua();
+    let aa_chars = ['\u{E269}', '\u{E26A}', '\u{E274}'];
+
+    let mut total_count = 0usize;
+    let mut split_count = 0usize;
+    let mut join_count = 0usize;
+
+    for cp in 0xE264u32..=0xE34Fu32 {
+        let ch = char::from_u32(cp).unwrap();
+        let shapes = menk_pua::menk_char_shapes(ch)
+            .unwrap_or_else(|| panic!("expected Menk PUA letter at U+{cp:04X}"));
+        total_count += 1;
+
+        let expected_split = menk_pua::is_menk_char_only_fina(ch)
+            || matches!(
+                shapes.last(),
+                Some(MenkShape::G | MenkShape::B | MenkShape::K)
+            );
+        if expected_split {
+            split_count += 1;
+        } else {
+            join_count += 1;
+        }
+
+        let expected_aa = if expected_split {
+            utn(WrittenUnit::Aa, UnitPosition::Isol)
+        } else {
+            utn(WrittenUnit::Aa, UnitPosition::Fina)
+        };
+
+        for aa in aa_chars {
+            let pair = format!("{ch}{aa}");
+            let out = shaper.shape_positioned(&pair).unwrap();
+            assert_eq!(
+                out.diagnostics.notdef_count, 0,
+                "pair U+{cp:04X} + U+{:04X} had NotDef: {:?}",
+                aa as u32, out.diagnostics
+            );
+            assert_eq!(
+                out.diagnostics.unmapped_glyph_count, 0,
+                "pair U+{cp:04X} + U+{:04X} had unmapped glyph: {:?}",
+                aa as u32, out.diagnostics
+            );
+            assert_eq!(
+                out.value.last().copied(),
+                Some(expected_aa),
+                "pair U+{cp:04X} ({shapes:?}) + U+{:04X} yielded {:?}",
+                aa as u32,
+                out.value
+            );
+        }
+    }
+
+    assert_eq!(total_count, 236);
+    assert_eq!(split_count, 90);
+    assert_eq!(join_count, 146);
+
+    // Explicit spot checks for non-only_fina open-spine joins vs shared-shape only_fina splits.
+    let spot_cases: &[(&str, Vec<PositionedWrittenUnit>)] = &[
+        // Non-only_fina `S` (`U+E2FD`) + `Aa` (`U+E269`) -> `[S:init, Aa:fina]`
+        (
+            "\u{E2FD}\u{E269}",
+            vec![
+                utn(WrittenUnit::S, UnitPosition::Init),
+                utn(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        // Non-only_fina `T` (`U+E308`) + `Aa` (`U+E269`) -> `[T:init, Aa:fina]`
+        (
+            "\u{E308}\u{E269}",
+            vec![
+                utn(WrittenUnit::T, UnitPosition::Init),
+                utn(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        // Non-only_fina `N_INIT` (`U+E2B1`) + `Aa` (`U+E269`) -> `[N:init, Aa:fina]`
+        (
+            "\u{E2B1}\u{E269}",
+            vec![
+                utn(WrittenUnit::N, UnitPosition::Init),
+                utn(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        // Shared-shape `only_fina` `S` (`U+E2FF`) after `A_INIT` + `Aa` (`U+E26A`) -> `[A:init, S:fina, Aa:isol]`
+        (
+            "\u{E267}\u{E2FF}\u{E26A}",
+            vec![
+                utn(WrittenUnit::A, UnitPosition::Init),
+                utn(WrittenUnit::S, UnitPosition::Fina),
+                utn(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+        ),
+        // Shared-shape `only_fina` `[A_INIT, W]` (`U+E2AD`) + `Aa` (`U+E26A`) -> `[A:init, W:fina, Aa:isol]`
+        (
+            "\u{E2AD}\u{E26A}",
+            vec![
+                utn(WrittenUnit::A, UnitPosition::Init),
+                utn(WrittenUnit::W, UnitPosition::Fina),
+                utn(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+        ),
+    ];
+
+    for (word, expected) in spot_cases {
+        let out = shaper.shape_positioned(word).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "spot case {word:?} had diagnostics: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.value, *expected, "spot case {word:?}");
+    }
+}
+
 /// Test `Shaper::builtin_menk_pua()` (zero font file, zero JSON profile), `ShaperPool::push_menk_pua`,
 /// and fontless CLI `shape -p menk-pua` & `detect --pool menk-pua`.
 ///
