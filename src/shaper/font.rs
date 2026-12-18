@@ -293,11 +293,22 @@ fn shape_group<'a>(
         if !has_token {
             // Keep `ZWNJ` inside an open Unicode Mongolian run (even if its glyph is legacy
             // `Control(Zwnj)`, `NotDef`, `Unmapped`, or `Passthrough`) and keep silent glyphs in
-            // the run so `ZWNJ` can be inspected from `chars` in `write_mongolian_run`.
+            // the run without flushing into passthrough; `mark_zwnj_breaks` inspects `chars` when
+            // subsequent letters are added.
             builder.extend_silently(range.clone());
         }
-        if encoding == EncodingClass::Unicode && text.contains(&'\u{200D}') {
-            insert_zwj_tokens(builder.tokens(range), tokens_before, group.start, text);
+        if encoding == EncodingClass::Unicode {
+            if text.contains(&'\u{200D}') {
+                insert_zwj_tokens(
+                    builder.tokens(range.clone()),
+                    tokens_before,
+                    group.start,
+                    text,
+                );
+            }
+            if builder.token_len() > tokens_before {
+                mark_zwnj_breaks(builder.tokens(range), tokens_before, chars);
+            }
         }
     } else if let Some(mapped) = (!has_notdef && text.len() == 1)
         .then(|| mapped_punctuation(first, encoding))
@@ -384,11 +395,12 @@ fn is_ignorable_mongolian_control(ch: char) -> bool {
 
 /// A letter starts a new sub-chain when it follows a non-letter (other than `Nirugu`, which is
 /// itself a joinable letter), or — only in PUA fonts, whose glyphs are pre-joined shapes — when
-/// the pair cannot join (see [`pua_pair_cannot_join`]). Other encodings keep a whole stretch of
-/// letters in one chain.
+/// the pair cannot join (see [`pua_pair_cannot_join`]). In Unicode fonts, [`mark_zwnj_breaks`]
+/// also sets `starts_subchain` when `ZWNJ` (`U+200C`) separates two letters in `chars`.
 ///
 /// 字母跟在非字母之后（`Nirugu` 除外，它本身就是可连写的 `Letter`），或（仅 PUA 字体，其字形是
-/// 预先连好的形状）两字形无法相连时，开始新子链；其他编码把整段连续字母放在同一条子链里。
+/// 预先连好的形状）两字形无法相连时，开始新子链；在 Unicode 字体中，若两个字母在 `chars` 中被
+/// `ZWNJ`（`U+200C`）隔开，[`mark_zwnj_breaks`] 也会置位 `starts_subchain`。
 fn starts_subchain(prev: Option<&Token<'_>>, slots: &Slots<'_>, encoding: EncodingClass) -> bool {
     match prev {
         Some(token) if token.is_nirugu() => false,
@@ -423,6 +435,28 @@ fn insert_zwj_tokens(
     for (offset, &ch) in text.iter().enumerate().skip(leading) {
         if ch == '\u{200D}' {
             tokens.push(Token::Letter(Letter::zwj(cluster_start + offset)));
+        }
+    }
+}
+
+/// Mark `starts_subchain` on any newly added `Token::Letter` separated from its immediately
+/// preceding `Token::Letter` by `ZWNJ` (`U+200C`) in `chars`.
+///
+/// 对新加入的 `Token::Letter`，若在 `chars` 中与前一个 `Token::Letter` 之间存在 `ZWNJ`
+/// （`U+200C`），则标记 `starts_subchain = true`。
+fn mark_zwnj_breaks(tokens: &mut [Token<'_>], from: usize, chars: &[char]) {
+    for i in from.max(1)..tokens.len() {
+        let Token::Letter(prev) = tokens[i - 1] else {
+            continue;
+        };
+        let Token::Letter(next) = &mut tokens[i] else {
+            continue;
+        };
+        if chars
+            .get(prev.cluster + 1..=next.cluster)
+            .is_some_and(|s| s.contains(&'\u{200C}'))
+        {
+            next.starts_subchain = true;
         }
     }
 }
@@ -540,5 +574,50 @@ mod tests {
             })
         ));
         assert!(is_zwj(&tokens[4]));
+    }
+
+    #[test]
+    fn mark_zwnj_breaks_sets_starts_subchain_across_zwnj() {
+        let starts = |t: &Token<'_>| matches!(t, Token::Letter(l) if l.starts_subchain);
+
+        // `a + ZWNJ + b`: `b` starts a new sub-chain.
+        let chars = ['ᠠ', '\u{200C}', 'ᠪ'];
+        let mut tokens = vec![dummy_letter(0, true), dummy_letter(2, false)];
+        mark_zwnj_breaks(&mut tokens, 1, &chars);
+        assert!(starts(&tokens[1]));
+
+        // `a + ZWJ + ZWNJ + b`: `b` breaks from `ZWJ`, while `ZWJ` stays joined to `a`.
+        let chars = ['ᠠ', '\u{200D}', '\u{200C}', 'ᠪ'];
+        let mut tokens = vec![
+            dummy_letter(0, true),
+            Token::Letter(Letter::zwj(1)),
+            dummy_letter(3, false),
+        ];
+        mark_zwnj_breaks(&mut tokens, 2, &chars);
+        assert!(!starts(&tokens[1]));
+        assert!(starts(&tokens[2]));
+
+        // `a + ZWNJ + ZWJ + b` (including merged `[ZWJ, b]`): `ZWJ` breaks from `a`, `b` joins `ZWJ`.
+        let chars = ['ᠠ', '\u{200C}', '\u{200D}', 'ᠪ'];
+        let mut tokens = vec![dummy_letter(0, true), dummy_letter(2, false)];
+        insert_zwj_tokens(&mut tokens, 1, 2, &chars[2..4]);
+        mark_zwnj_breaks(&mut tokens, 1, &chars);
+        assert!(is_zwj(&tokens[1]));
+        assert!(starts(&tokens[1]));
+        assert!(!starts(&tokens[2]));
+
+        // `a + ZWNJ + Nirugu`: `Nirugu` breaks from `a`.
+        let chars = ['ᠠ', '\u{200C}', '\u{180A}'];
+        let mut tokens = vec![dummy_letter(0, true), Token::Letter(Letter::nirugu(2))];
+        mark_zwnj_breaks(&mut tokens, 1, &chars);
+        assert!(starts(&tokens[1]));
+
+        // Intra-cluster `[a, ZWNJ, ZWJ]`: trailing `ZWJ` breaks from `a`.
+        let chars = ['ᠠ', '\u{200C}', '\u{200D}'];
+        let mut tokens = vec![dummy_letter(0, true)];
+        insert_zwj_tokens(&mut tokens, 0, 0, &chars);
+        mark_zwnj_breaks(&mut tokens, 0, &chars);
+        assert!(is_zwj(&tokens[1]));
+        assert!(starts(&tokens[1]));
     }
 }

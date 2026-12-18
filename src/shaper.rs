@@ -9,10 +9,11 @@
 //! 1. **Tokenize** (`font.rs` / `builtin.rs` + `menk_pua.rs`, `zcode.rs`): each `Engine` splits the
 //!    input into `Run`s — either `Run::Passthrough(String)` or a pending Mongolian run of `Token`s:
 //!    `Letter`s (including `Nirugu` writing `Nirugu:Control` and silent `ZWJ` placeholders writing
-//!    no units) and `Mvs`. Non-joining `ZWNJ` stays silently inside the run's source `chars` range.
-//!    Engines know nothing about positions or validation.
+//!    no units) and `Mvs`. Non-joining `ZWNJ` stays silently inside the run's source `chars` range,
+//!    and `font.rs` sets `starts_subchain` on letters separated by it. Engines know nothing about
+//!    positions or validation.
 //! 2. **Finish each Mongolian run** (`run.rs`, `write_mongolian_run`): cut uninterrupted `Letter`s
-//!    into joined sub-chains (breaking on `starts_subchain` or `ZWNJ` in `chars`) → pick units from
+//!    into joined sub-chains (breaking purely on `Mvs` and `starts_subchain`) → pick units from
 //!    each `Letter`'s four-position `Slots` table directly by index (`k > 0`, `k + 1 < m`) →
 //!    validate → write → drop redundant / dangling `Mvs`, yielding `Run::Mongolian { start, end, units }`.
 //! 3. **Emit** (this file): each output method walks `runs` once directly, emitting positioned
@@ -21,9 +22,10 @@
 //! 管线：① 分词（`font.rs` / `builtin.rs` + `menk_pua.rs`、`zcode.rs`）：各引擎（`Engine`）把输入切成
 //! 一串 `Run`——要么是 `Run::Passthrough(String)`，要么是由 `Token` 组成的待收尾蒙文 run：`Token`
 //! 只有 `Letter`（含写出 `Nirugu:Control` 的 `Nirugu` 与不写出 unit 的静默 `ZWJ` 占位符）和 `Mvs`；
-//! 断连用的 `ZWNJ` 不产生 `Token`，静默保留在 run 的源 `chars` 范围内。引擎不涉及位置与校验。
-//! ② 蒙文 run 收尾（`run.rs` 的 `write_mongolian_run`）：把连续 `Letter` 按 `starts_subchain` 或
-//! `chars` 中的 `ZWNJ` 切成连写子链 → 直接按子链下标（`k > 0`、`k + 1 < m`）查各 `Letter` 的四格
+//! 断连用的 `ZWNJ` 不产生 `Token`，静默保留在 run 的源 `chars` 范围内，由 `font.rs` 在被其隔开的
+//! 字母上置位 `starts_subchain`。引擎不涉及位置与校验。
+//! ② 蒙文 run 收尾（`run.rs` 的 `write_mongolian_run`）：把连续 `Letter` 纯粹按 `Mvs` 与
+//! `starts_subchain` 切成连写子链 → 直接按子链下标（`k > 0`、`k + 1 < m`）查各 `Letter` 的四格
 //! `Slots` 表取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`，得到
 //! `Run::Mongolian { start, end, units }`。③ 输出（本文件）：各公开输出方法直接单次遍历 `runs`，
 //! 按需产出带位置 units、标准 units 或规范化文本。
