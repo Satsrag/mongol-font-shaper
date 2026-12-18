@@ -6077,3 +6077,307 @@ fn menk_pua_and_zcode_punctuation_preserves_spaces_and_font_parity() {
     );
     assert_eq!(z52_font_glyphs[2].entry, CompiledGlyph::Passthrough);
 }
+
+/// Regression tests for handling `ZWNJ` (`U+200C`) directly from raw source `chars` without a
+/// `ZWNJ` control token:
+/// - chain breaks on `a + ZWNJ + b` / `a + ZWNJ + ba` / `sai + ZWNJ + a` with no `Zwnj` unit emitted;
+/// - `ZWJ` + `ZWNJ` and `ZWNJ` + `ZWJ` joiner precedence between letters;
+/// - `ZWNJ` blocking `Nirugu` joining on either side;
+/// - `a + ZWNJ + MVS`, `a + MVS + ZWNJ`, and `ZWJ + ZWNJ + MVS` trailing `Mvs` detachment;
+/// - leading `ZWNJ + a` preserved as passthrough outside a Mongolian run;
+/// - synthetic Unicode font where `U+200C` hits `.notdef`: reports `NotDef` AND still breaks the chain.
+#[test]
+fn zwnj_raw_char_chain_break_and_joiner_precedence() {
+    let noto = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+
+    // 1. Basic chain breaks: `a + ZWNJ + b`, `a + ZWNJ + ba`, `sai + ZWNJ + a`.
+    for word in ["ᠠ\u{200C}ᠪ", "ᠠ\u{200C}ᠪᠠ", "ᠰᠠᠢ\u{200C}ᠠ"] {
+        let pos = noto.shape_positioned(word).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "expected clean diagnostics for {word:?}: {:?}",
+            pos.diagnostics
+        );
+        assert!(
+            !pos.value.iter().any(|u| u.unit == WrittenUnit::Zwnj),
+            "shape_positioned must never emit WrittenUnit::Zwnj for {word:?}: {:?}",
+            pos.value
+        );
+    }
+    let a_zwnj_b = noto.shape_positioned("ᠠ\u{200C}ᠪ").unwrap();
+    assert_eq!(
+        a_zwnj_b.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
+            PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init),
+        ]
+    );
+    let a_zwnj_ba = noto.shape_positioned("ᠠ\u{200C}ᠪᠠ").unwrap();
+    assert_eq!(
+        &a_zwnj_ba.value[..2],
+        &[
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
+        ]
+    );
+    assert_eq!(a_zwnj_ba.value[2].position, UnitPosition::Init);
+
+    // 2. `ZWJ` + `ZWNJ` vs `ZWNJ` + `ZWJ` joiner precedence (tested on a synthetic Unicode font
+    //    with distinct 4-slot forms so `joins_left` / `joins_right` are directly observable).
+    let synth_ttf = build_synthetic_ttf(
+        "SyntheticZwnjJoiner",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x182A],
+                has_ink: true,
+                post_name: Some("uni182A"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x180A],
+                has_ink: true,
+                post_name: Some("uni180A"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x180E],
+                has_ink: false,
+                post_name: Some("uni180E"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x200C],
+                has_ink: false,
+                post_name: Some("uni200C"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x200D],
+                has_ink: false,
+                post_name: Some("uni200D"),
+            },
+        ],
+    );
+    let mut synth_prof = FontProfile::new("synthetic-zwnj-joiner", EncodingClass::Unicode);
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni1820".to_owned()],
+        codepoints: vec!["U+1820".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni182A".to_owned()],
+        codepoints: vec!["U+182A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Nirugu".to_owned(),
+        glyph_names: vec!["uni180A".to_owned()],
+        codepoints: vec!["U+180A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Mvs".to_owned(),
+        glyph_names: vec!["uni180E".to_owned()],
+        codepoints: vec!["U+180E".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Silent,
+        forms: None,
+        control: String::new(),
+        glyph_names: vec!["uni200C".to_owned(), "uni200D".to_owned()],
+        codepoints: vec!["U+200C".to_owned(), "U+200D".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let synth = Shaper::from_bytes(synth_ttf, 0, &synth_prof).unwrap();
+
+    // `a + ZWJ + ZWNJ + b`: `a` joins right (`Init`), `b` does not join left (`Isol`).
+    let zwj_zwnj = synth.shape_positioned("ᠠ\u{200D}\u{200C}ᠪ").unwrap();
+    assert!(
+        zwj_zwnj.diagnostics.is_clean(),
+        "{:?}",
+        zwj_zwnj.diagnostics
+    );
+    assert_eq!(
+        zwj_zwnj.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Isol),
+        ]
+    );
+
+    // `a + ZWNJ + ZWJ + b`: `a` does not join right (`Isol`), `b` joins left (`Fina`).
+    let zwnj_zwj = synth.shape_positioned("ᠠ\u{200C}\u{200D}ᠪ").unwrap();
+    assert!(
+        zwnj_zwj.diagnostics.is_clean(),
+        "{:?}",
+        zwnj_zwj.diagnostics
+    );
+    assert_eq!(
+        zwnj_zwj.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol),
+            PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Fina),
+        ]
+    );
+
+    // 3. `ZWNJ` blocks `Nirugu` joining on both sides.
+    let a_zwnj_nirugu = synth.shape_positioned("ᠠ\u{200C}\u{180A}").unwrap();
+    assert!(
+        a_zwnj_nirugu.diagnostics.is_clean(),
+        "{:?}",
+        a_zwnj_nirugu.diagnostics
+    );
+    assert_eq!(
+        a_zwnj_nirugu.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol),
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+    let nirugu_zwnj_a = synth.shape_positioned("\u{180A}\u{200C}ᠠ").unwrap();
+    assert!(
+        nirugu_zwnj_a.diagnostics.is_clean(),
+        "{:?}",
+        nirugu_zwnj_a.diagnostics
+    );
+    assert_eq!(
+        nirugu_zwnj_a.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol),
+        ]
+    );
+
+    // 4. Trailing `MVS` detaches to `U+202F` around `ZWNJ` / `ZWJ`.
+    for input in ["ᠠ\u{200C}\u{180E}", "ᠠ\u{180E}\u{200C}"] {
+        let out = synth.normalize_text(input).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert!(
+            out.value.ends_with('\u{202F}'),
+            "expected trailing U+202F for {input:?}, got {:?}",
+            out.value
+        );
+        let noto_out = noto.normalize_text(input).unwrap();
+        assert_eq!(noto_out.diagnostics.chain_break_count, 0);
+        assert!(
+            noto_out.value.ends_with('\u{202F}'),
+            "expected trailing U+202F on noto for {input:?}, got {:?}",
+            noto_out.value
+        );
+    }
+    let zwj_zwnj_mvs = synth.normalize_text("\u{200D}\u{200C}\u{180E}").unwrap();
+    assert!(
+        zwj_zwnj_mvs.diagnostics.is_clean(),
+        "{:?}",
+        zwj_zwnj_mvs.diagnostics
+    );
+    assert_eq!(zwj_zwnj_mvs.value, "\u{200D}\u{200C}\u{202F}");
+
+    // 5. Leading `ZWNJ + a` outside a Mongolian run preserves `ZWNJ` as passthrough.
+    let leading_zwnj = synth.normalize_text("\u{200C}ᠠ").unwrap();
+    assert!(
+        leading_zwnj.diagnostics.is_clean(),
+        "{:?}",
+        leading_zwnj.diagnostics
+    );
+    assert!(
+        leading_zwnj.value.starts_with('\u{200C}'),
+        "leading ZWNJ must be preserved as passthrough, got {:?}",
+        leading_zwnj.value
+    );
+    let noto_leading = noto.normalize_text("\u{200C}ᠠ").unwrap();
+    assert_eq!(noto_leading.diagnostics.chain_break_count, 0);
+    assert!(
+        noto_leading.value.starts_with('\u{200C}'),
+        "leading ZWNJ on noto must be preserved as passthrough, got {:?}",
+        noto_leading.value
+    );
+
+    // 6. Synthetic Unicode font where `U+200C` is unmapped (`.notdef`):
+    //    reports `NotDef` AND still splits `a + ZWNJ + b` into two isolated chains.
+    let notdef_zwnj_ttf = build_synthetic_ttf(
+        "SyntheticNotdefZwnj",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x182A],
+                has_ink: true,
+                post_name: Some("uni182A"),
+            },
+        ],
+    );
+    let mut notdef_zwnj_prof = FontProfile::new("synthetic-notdef-zwnj", EncodingClass::Unicode);
+    notdef_zwnj_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni1820".to_owned()],
+        codepoints: vec!["U+1820".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    notdef_zwnj_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni182A".to_owned()],
+        codepoints: vec!["U+182A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let notdef_zwnj_shaper = Shaper::from_bytes(notdef_zwnj_ttf, 0, &notdef_zwnj_prof).unwrap();
+    let notdef_pos = notdef_zwnj_shaper.shape_positioned("ᠠ\u{200C}ᠪ").unwrap();
+    assert_eq!(
+        notdef_pos.diagnostics.notdef_count, 1,
+        "expected NotDef diagnostic for unmapped U+200C: {:?}",
+        notdef_pos.diagnostics
+    );
+    assert_eq!(notdef_pos.diagnostics.chain_break_count, 0);
+    assert_eq!(
+        notdef_pos.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol),
+            PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Isol),
+        ]
+    );
+}
