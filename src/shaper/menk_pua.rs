@@ -20,11 +20,11 @@ pub const fn is_menk_pua_nirugu(ch: char) -> bool {
 }
 
 /// Returns `true` when `ch` is the Menksoft PUA narrow non-breaking suffix space (`U+E263`,
-/// `≡ U+202F` NNBSP / `Mvs` suffix separator: emits `Control::Mvs` before Mongolian letters and
+/// `≡ U+202F` NNBSP / `Mvs` suffix separator: emits `Mvs` before Mongolian letters and
 /// normalizes to `U+202F` otherwise).
 ///
 /// 判断 `ch` 是否为蒙科立私用区窄不断行后缀空格（`U+E263`，对应 `U+202F` NNBSP / `Mvs` 后缀分隔符：
-/// 后接蒙文字母时发出 `Control::Mvs`，其余位置统一转为 `U+202F`）。
+/// 后接蒙文字母时发出 `Mvs`，其余位置统一转为 `U+202F`）。
 pub const fn is_menk_pua_nnbsp(ch: char) -> bool {
     ch == '\u{E263}'
 }

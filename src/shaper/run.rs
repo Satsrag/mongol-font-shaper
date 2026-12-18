@@ -17,30 +17,15 @@ use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
 use crate::error::{DiagnosticIssue, Diagnostics};
 
-/// Control characters that survive inside a Mongolian run.
-/// 可以留在蒙文 run 内部的控制符。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Control {
-    Mvs,
-    Nirugu,
-}
-
-impl Control {
-    pub(super) fn from_unit(unit: WrittenUnit) -> Option<Self> {
-        match unit {
-            WrittenUnit::Mvs => Some(Self::Mvs),
-            WrittenUnit::Nirugu => Some(Self::Nirugu),
-            _ => None,
-        }
-    }
-
-    fn unit(self) -> WrittenUnit {
-        match self {
-            Self::Mvs => WrittenUnit::Mvs,
-            Self::Nirugu => WrittenUnit::Nirugu,
-        }
-    }
-}
+/// Empty positional slots shared by silent `ZWJ` placeholder letters: they participate in chain
+/// length so neighbouring letters take joining forms, while emitting zero written units.
+/// 静默 `ZWJ` 占位字母共用的空四格槽位：参与子链连写计算以拉连相邻字母，但不产出任何 unit。
+const EMPTY_SLOTS: Slots<'static> = Slots::Compiled {
+    isol: &[],
+    init: &[],
+    medi: &[],
+    fina: &[],
+};
 
 /// Units a letter writes at each of the four joining positions.
 /// 字母在四个连写位置上各自写出的 units。
@@ -104,38 +89,74 @@ pub(super) struct Letter<'a> {
     pub defect: Option<Defect>,
 }
 
+impl Letter<'static> {
+    /// A `Nirugu` spine extender as a joinable chain element writing `Nirugu:Control`.
+    /// 作为可连写子链元素的 `Nirugu` 延音符，各位置均写出 `Nirugu:Control`。
+    pub(super) fn nirugu(cluster: usize) -> Self {
+        Self {
+            cluster,
+            slots: Slots::Single(
+                [PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control); 4],
+            ),
+            starts_subchain: false,
+            defect: None,
+        }
+    }
+
+    /// A silent `ZWJ` joiner placeholder: pulls adjacent letters into joining forms without
+    /// writing any units (unlike `FVS`, which is silent and does not join).
+    /// 静默 `ZWJ` 连接占位符：拉连相邻字母但不写出 unit（与不触发连写的 `FVS` 不同）。
+    pub(super) fn zwj(cluster: usize) -> Self {
+        Self {
+            cluster,
+            slots: EMPTY_SLOTS,
+            starts_subchain: false,
+            defect: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Token<'a> {
     Letter(Letter<'a>),
-    Control { cluster: usize, control: Control },
+    Mvs(usize),
 }
 
 impl Token<'_> {
     fn cluster(&self) -> usize {
         match self {
             Self::Letter(letter) => letter.cluster,
-            Self::Control { cluster, .. } => *cluster,
+            Self::Mvs(cluster) => *cluster,
         }
     }
 
-    fn is_nirugu(&self) -> bool {
+    pub(super) fn is_nirugu(&self) -> bool {
         matches!(
             self,
-            Self::Control {
-                control: Control::Nirugu,
+            Self::Letter(Letter {
+                slots: Slots::Single([unit, ..]),
                 ..
-            }
+            }) if unit.unit == WrittenUnit::Nirugu
+        )
+    }
+
+    fn is_zwj(&self) -> bool {
+        matches!(
+            self,
+            Self::Letter(Letter {
+                slots: Slots::Compiled {
+                    isol: [],
+                    init: [],
+                    medi: [],
+                    fina: [],
+                },
+                ..
+            })
         )
     }
 
     fn is_mvs(&self) -> bool {
-        matches!(
-            self,
-            Self::Control {
-                control: Control::Mvs,
-                ..
-            }
-        )
+        matches!(self, Self::Mvs(_))
     }
 }
 
@@ -230,10 +251,8 @@ pub(super) struct RunBuilder<'a> {
     chars: &'a [char],
     runs: Vec<Run>,
     report: Report,
-    /// Source char range of the pending Mongolian run (`Some` even when `tokens` is empty, e.g.
-    /// a leading `ZWJ` added via `extend_silently`). `flush` always clears `tokens` when taking it.
-    /// 待收尾蒙文 run 的源字符范围（即便 `tokens` 为空也为 `Some`，例如通过 `extend_silently`
-    /// 并入的前导 `ZWJ`）。`flush` 取出该范围时总会清空 `tokens`。
+    /// Source char range of the pending Mongolian run. `flush` always clears `tokens` when taking it.
+    /// 待收尾蒙文 run 的源字符范围。`flush` 取出该范围时总会清空 `tokens`。
     range: Option<Range<usize>>,
     tokens: Vec<Token<'a>>,
 }
@@ -259,6 +278,10 @@ impl<'a> RunBuilder<'a> {
 
     pub(super) fn last_token(&self) -> Option<&Token<'a>> {
         self.tokens.last()
+    }
+
+    pub(super) fn token_len(&self) -> usize {
+        self.tokens.len()
     }
 
     /// Token list of the current Mongolian run (opened if needed), whose source text now reaches
@@ -309,21 +332,29 @@ impl<'a> RunBuilder<'a> {
         let Some(range) = self.range.take() else {
             return;
         };
-        let keep_len = self
+        // Detach trailing `Mvs` tokens (and any silent `ZWJ` following them) once no real letter
+        // or `Nirugu` remains, while keeping any `ZWJ` that sits *before* the first trailing `Mvs`
+        // so `a + ZWJ + MVS` stays `a:Init` and `ZWJ + MVS` preserves `ZWJ` in passthrough.
+        let last_substantive = self
             .tokens
             .iter()
-            .rposition(|t| !t.is_mvs())
+            .rposition(|t| !t.is_mvs() && !t.is_zwj())
             .map_or(0, |i| i + 1);
-        let tail = &self.tokens[keep_len..];
-        let trailing_mvs = tail.len();
+        let first_trailing_mvs = self.tokens[last_substantive..]
+            .iter()
+            .position(Token::is_mvs)
+            .map(|offset| last_substantive + offset);
 
-        let (tokens, end) = if trailing_mvs == 0 {
-            (&self.tokens[..], range.end)
-        } else {
-            (&self.tokens[..keep_len], tail[0].cluster())
+        let (tokens, end, trailing_mvs) = match first_trailing_mvs {
+            None => (&self.tokens[..], range.end, 0),
+            Some(keep_len) => {
+                let tail = &self.tokens[keep_len..];
+                let count = tail.iter().filter(|t| t.is_mvs()).count();
+                (&self.tokens[..keep_len], tail[0].cluster(), count)
+            }
         };
         if !tokens.is_empty() || end > range.start {
-            let units = write_mongolian_run(tokens, range.start..end, self.chars, &mut self.report);
+            let units = write_mongolian_run(tokens, self.chars, &mut self.report);
             self.report.diagnostics.shaped_unit_count += units.len();
             if units.is_empty() {
                 self.push_passthrough(range.start..end);
@@ -369,16 +400,17 @@ impl<'a> RunBuilder<'a> {
 
 /// Turn the tokens of one Mongolian run into positioned units.
 ///
-/// 1. controls are written as they are; each stretch of letters is cut into sub-chains;
-/// 2. per sub-chain: decide whether it joins its neighbours, pick units by position, report
+/// 1. `Mvs` is written as-is; each uninterrupted stretch of `Letter`s (including `Nirugu` and
+///    silent `ZWJ` placeholders) is cut into sub-chains (breaking on `starts_subchain` or `ZWNJ`);
+/// 2. per sub-chain: pick units strictly from each element's index (`k > 0`, `k + 1 < m`), report
 ///    defects, validate, write;
 /// 3. drop `Mvs` that would be redundant or dangling.
 ///
-/// 把一个蒙文 run 的 token 变成带位置的 units：控制符照写、连续字母切成子链 →
-/// 每条子链判断左右是否相连、按位置取 units、报告缺陷、校验、写出 → 清理多余或悬空的 `Mvs`。
+/// 把一个蒙文 run 的 token 变成带位置的 units：`Mvs` 照写、连续 `Letter`（含 `Nirugu` 与静默 `ZWJ`
+/// 占位符）按 `starts_subchain` 或 `ZWNJ` 切成子链 → 每条子链直接按位置下标取 units、报告缺陷、
+/// 校验、写出 → 清理多余或悬空的 `Mvs`。
 pub(super) fn write_mongolian_run(
     tokens: &[Token<'_>],
-    bounds: Range<usize>,
     chars: &[char],
     report: &mut Report,
 ) -> Vec<PositionedWrittenUnit> {
@@ -387,8 +419,8 @@ pub(super) fn write_mongolian_run(
     let mut i = 0;
     while i < tokens.len() {
         match tokens[i] {
-            Token::Control { cluster, control } => {
-                let unit = PositionedWrittenUnit::new(control.unit(), UnitPosition::Control);
+            Token::Mvs(cluster) => {
+                let unit = PositionedWrittenUnit::new(WrittenUnit::Mvs, UnitPosition::Control);
                 written.push((cluster, unit));
                 i += 1;
             }
@@ -405,8 +437,7 @@ pub(super) fn write_mongolian_run(
                     }
                     i += 1;
                 }
-                let chain = Chain::new(tokens, chain_start..i, &bounds, chars);
-                write_chain(&chain, &mut written, report);
+                write_chain(&tokens[chain_start..i], &mut written, report);
             }
         }
     }
@@ -414,104 +445,40 @@ pub(super) fn write_mongolian_run(
     drop_stray_mvs(&written, report)
 }
 
-/// A sub-chain: letters that are written as one joined sequence, and whether it joins the text
-/// on its left / right.
-/// 子链：作为一条连写序列写出的字母，以及它是否与左右文本相连。
-struct Chain<'t, 'a> {
-    letters: &'t [Token<'a>],
-    joins_left: bool,
-    joins_right: bool,
-}
-
-impl<'t, 'a> Chain<'t, 'a> {
-    /// A sub-chain joins a neighbour when a `ZWJ` sits between the nearest `ZWNJ` and the chain,
-    /// or when the neighbour token is `Nirugu` with no intervening `ZWNJ`. The left slice covers
-    /// from after `before`'s cluster through the chain's first cluster; the right slice covers
-    /// from after the chain's last cluster up to `after`'s cluster (or the run's edge).
-    ///
-    /// 最近 `ZWNJ` 与子链之间夹着 `ZWJ`，或相邻 token 为 `Nirugu` 且中间无 `ZWNJ`，即视为相连。
-    /// 左侧切片从前驱 token 之后延伸到本子链首字母 cluster，右侧切片从末字母之后到后继 token（或 run 边缘）。
-    fn new(
-        tokens: &'t [Token<'a>],
-        range: Range<usize>,
-        bounds: &Range<usize>,
-        chars: &[char],
-    ) -> Self {
-        let letters = &tokens[range.clone()];
-        let before = range.start.checked_sub(1).map(|i| &tokens[i]);
-        let after = tokens.get(range.end);
-
-        let first = letters[0].cluster();
-        let last = letters[letters.len() - 1].cluster();
-        let left_bound = before.map_or(bounds.start, |t| t.cluster() + 1);
-        let right_bound = after.map_or(bounds.end.min(chars.len()), Token::cluster);
-
-        let left_slice = chars
-            .get(left_bound..=first.min(chars.len().saturating_sub(1)))
-            .unwrap_or(&[]);
-        let right_slice = chars.get(last + 1..right_bound).unwrap_or(&[]);
-
-        Self {
-            letters,
-            joins_left: joins_edge(left_slice, true, before.is_some_and(Token::is_nirugu)),
-            joins_right: joins_edge(right_slice, false, after.is_some_and(Token::is_nirugu)),
-        }
-    }
-
-    /// Units of every letter at the position its place in the chain gives it.
-    /// 每个字母按其在子链中的位置取出的 units。
-    fn picked(&self) -> Vec<Picked<'t>> {
-        let m = self.letters.len();
-        self.letters
-            .iter()
-            .enumerate()
-            .map(|(k, token)| {
-                let Token::Letter(letter) = token else {
-                    unreachable!("a chain holds letters only")
-                };
-                let position =
-                    slot_position(k > 0 || self.joins_left, k + 1 < m || self.joins_right);
-                Picked {
-                    cluster: letter.cluster,
-                    units: letter.slots.select(position),
-                }
-            })
-            .collect()
-    }
-}
-
 struct Picked<'t> {
     cluster: usize,
     units: &'t [PositionedWrittenUnit],
 }
 
-/// Whether a sub-chain joins its left (`from_left = true`) or right edge: a `ZWJ` between the
-/// nearest `ZWNJ` and the chain joins, as does an adjacent `Nirugu` with no `ZWNJ` in between.
-fn joins_edge(slice: &[char], from_left: bool, neighbor_is_nirugu: bool) -> bool {
-    let segment = if from_left {
-        slice.rsplit(|&c| c == '\u{200C}').next().unwrap_or(&[])
-    } else {
-        slice.split(|&c| c == '\u{200C}').next().unwrap_or(&[])
-    };
-    let blocked_by_zwnj = segment.len() < slice.len();
-    segment.contains(&'\u{200D}') || (!blocked_by_zwnj && neighbor_is_nirugu)
-}
-
 fn write_chain(
-    chain: &Chain<'_, '_>,
+    letters: &[Token<'_>],
     written: &mut Vec<(usize, PositionedWrittenUnit)>,
     report: &mut Report,
 ) {
-    let picked = chain.picked();
-    report_letter_defects(chain, report);
-    validate_chain(&picked, chain.joins_left, chain.joins_right, report);
+    let m = letters.len();
+    let picked: Vec<Picked<'_>> = letters
+        .iter()
+        .enumerate()
+        .map(|(k, token)| {
+            let Token::Letter(letter) = token else {
+                unreachable!("a chain holds letters only")
+            };
+            let position = slot_position(k > 0, k + 1 < m);
+            Picked {
+                cluster: letter.cluster,
+                units: letter.slots.select(position),
+            }
+        })
+        .collect();
+    report_letter_defects(letters, report);
+    validate_chain(&picked, report);
     for slot in &picked {
         written.extend(slot.units.iter().map(|&unit| (slot.cluster, unit)));
     }
 }
 
-fn report_letter_defects(chain: &Chain<'_, '_>, report: &mut Report) {
-    for token in chain.letters {
+fn report_letter_defects(letters: &[Token<'_>], report: &mut Report) {
+    for token in letters {
         if let Token::Letter(Letter {
             cluster,
             defect: Some(Defect::StrayZCodeTail),
@@ -528,68 +495,68 @@ fn report_letter_defects(chain: &Chain<'_, '_>, report: &mut Report) {
 
 /// Check the chain's first form, last form and every interior join; report, never repair.
 /// 校验子链的首形、尾形与每处内部连写；只报告，不修复。
-fn validate_chain(picked: &[Picked<'_>], joins_left: bool, joins_right: bool, report: &mut Report) {
+fn validate_chain(picked: &[Picked<'_>], report: &mut Report) {
     let m = picked.len();
 
-    if !joins_left {
-        if let Some(&first) = picked[0].units.first() {
-            let connects_right = m > 1 || joins_right;
-            let broken = matches!(first.position, UnitPosition::Medi | UnitPosition::Fina)
-                || (first.position == UnitPosition::Isol && connects_right);
-            if broken {
-                report.chain_break(
-                    picked[0].cluster,
-                    format_args!(
-                        "chain starts with non-initial form {:?}:{:?}",
-                        first.unit, first.position
-                    ),
-                );
-            }
+    if let Some(&first) = picked[0].units.first() {
+        let broken = matches!(first.position, UnitPosition::Medi | UnitPosition::Fina)
+            || (first.position == UnitPosition::Isol && m > 1);
+        if broken {
+            report.chain_break(
+                picked[0].cluster,
+                format_args!(
+                    "chain starts with non-initial form {:?}:{:?}",
+                    first.unit, first.position
+                ),
+            );
         }
     }
 
-    if !joins_right {
-        let last_slot = &picked[m - 1];
-        if let Some(&last) = last_slot.units.last() {
-            let connects_left = m > 1 || joins_left;
-            // A lone letter may borrow its `Init` form as its only form.
-            let borrowed_init = m == 1
-                && !joins_left
-                && last_slot.units.len() == 1
-                && last.position == UnitPosition::Init;
-            let broken = last.position == UnitPosition::Medi
-                || (last.position == UnitPosition::Init
-                    && !borrowed_init
-                    && !is_init_only(last.unit))
-                || (last.position == UnitPosition::Isol && connects_left);
-            if broken {
-                report.chain_break(
-                    last_slot.cluster,
-                    format_args!(
-                        "chain ends with non-final form {:?}:{:?}",
-                        last.unit, last.position
-                    ),
-                );
-            }
+    let last_slot = &picked[m - 1];
+    if let Some(&last) = last_slot.units.last() {
+        // A lone letter may borrow its `Init` form as its only form.
+        let borrowed_init =
+            m == 1 && last_slot.units.len() == 1 && last.position == UnitPosition::Init;
+        let broken = last.position == UnitPosition::Medi
+            || (last.position == UnitPosition::Init && !borrowed_init && !is_init_only(last.unit))
+            || (last.position == UnitPosition::Isol && m > 1);
+        if broken {
+            report.chain_break(
+                last_slot.cluster,
+                format_args!(
+                    "chain ends with non-final form {:?}:{:?}",
+                    last.unit, last.position
+                ),
+            );
         }
     }
 
-    for pair in picked.windows(2) {
-        if let (Some(&prev), Some(&next)) = (pair[0].units.last(), pair[1].units.first()) {
-            let prev_cannot_join_right = !is_init_only(prev.unit)
-                && matches!(prev.position, UnitPosition::Isol | UnitPosition::Fina);
-            let next_cannot_join_left = !is_init_only(next.unit)
-                && matches!(next.position, UnitPosition::Isol | UnitPosition::Init);
-            if prev_cannot_join_right || next_cannot_join_left {
-                report.chain_break(
-                    pair[1].cluster,
-                    format_args!(
-                        "broken interior join {:?}:{:?} -> {:?}:{:?}",
-                        prev.unit, prev.position, next.unit, next.position
-                    ),
-                );
+    // Skip silent `ZWJ` placeholders (empty `units`) so interior joins across `ZWJ` are still
+    // checked, and skip pairs touching `Nirugu` (`UnitPosition::Control`).
+    let mut prev_slot: Option<&Picked<'_>> = None;
+    for slot in picked {
+        let Some(&next) = slot.units.first() else {
+            continue;
+        };
+        if let Some(prev_s) = prev_slot {
+            let prev = *prev_s.units.last().expect("non-empty slot");
+            if prev.position != UnitPosition::Control && next.position != UnitPosition::Control {
+                let prev_cannot_join_right = !is_init_only(prev.unit)
+                    && matches!(prev.position, UnitPosition::Isol | UnitPosition::Fina);
+                let next_cannot_join_left = !is_init_only(next.unit)
+                    && matches!(next.position, UnitPosition::Isol | UnitPosition::Init);
+                if prev_cannot_join_right || next_cannot_join_left {
+                    report.chain_break(
+                        slot.cluster,
+                        format_args!(
+                            "broken interior join {:?}:{:?} -> {:?}:{:?}",
+                            prev.unit, prev.position, next.unit, next.position
+                        ),
+                    );
+                }
             }
         }
+        prev_slot = Some(slot);
     }
 }
 

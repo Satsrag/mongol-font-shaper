@@ -17,7 +17,7 @@ use harfrust::{
 };
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
-use super::run::{Control, Letter, RunBuilder, Slots, Token};
+use super::run::{Letter, RunBuilder, Slots, Token};
 use super::zcode::{is_zcode_punctuation, ZCodeShape};
 use super::{is_safe_external_passthrough, mapped_punctuation, ShapedGlyphRecord};
 use crate::error::{DiagnosticIssue, Error};
@@ -223,7 +223,7 @@ fn shape_group<'a>(
     let first = text[0];
 
     // On Z52 (`U+202F`) and Menk PUA (`U+E263`, unless explicitly mapped to `Units`), unconditionally
-    // emit `Control::Mvs` without `.notdef` / `UnmappedGlyph`; `RunBuilder::flush` detaches any
+    // emit `Token::Mvs` without `.notdef` / `UnmappedGlyph`; `RunBuilder::flush` detaches any
     // trailing `Mvs` not followed by a Mongolian letter as `U+202F`.
     let is_narrow_space_mvs = (encoding == EncodingClass::Z52 && text == ['\u{202F}'])
         || (encoding == EncodingClass::Pua
@@ -235,15 +235,12 @@ fn shape_group<'a>(
                 )
             }));
     if is_narrow_space_mvs {
-        builder.tokens(range).push(Token::Control {
-            cluster: group.start,
-            control: Control::Mvs,
-        });
+        builder.tokens(range).push(Token::Mvs(group.start));
         return;
     }
 
     // On Unicode, `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) still emit
-    // `Control::Mvs` even if the font produced a silent/passthrough glyph or merged `MVS + A`
+    // `Token::Mvs` even if the font produced a silent/passthrough glyph or merged `MVS + A`
     // into one letter glyph. Only emit the fallback when `group.glyphs` did not already emit a
     // leading `Mvs`.
     let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
@@ -261,19 +258,17 @@ fn shape_group<'a>(
             .iter()
             .find_map(
                 |&(gid, _)| match cf.table.get(gid as usize).unwrap_or(&NOT_DEF) {
-                    CompiledGlyph::Control(u) => Some(Control::from_unit(*u) == Some(Control::Mvs)),
+                    CompiledGlyph::Control(u) => Some(*u == WrittenUnit::Mvs),
                     CompiledGlyph::Units { .. } => Some(false),
                     _ => None,
                 },
             )
             .unwrap_or(false);
 
+    let tokens_before = builder.token_len();
     let mut has_token = false;
     if needs_mvs_fallback && !has_leading_mvs {
-        builder.tokens(range.clone()).push(Token::Control {
-            cluster: group.start,
-            control: Control::Mvs,
-        });
+        builder.tokens(range.clone()).push(Token::Mvs(group.start));
         has_token = true;
     }
 
@@ -292,13 +287,18 @@ fn shape_group<'a>(
 
     // Does the group belong to the current Mongolian run?
     let keep_zwnj = was_in_mongolian && encoding == EncodingClass::Unicode && first == '\u{200C}';
-    if has_token {
-        // Already added to the Mongolian run above.
-    } else if keep_zwnj || (all_silent && (was_in_mongolian || first == '\u{200D}')) {
-        // Keep `ZWNJ` inside an open Unicode Mongolian run (even if its glyph is legacy
-        // `Control(Zwnj)`, `NotDef`, `Unmapped`, or `Passthrough`) and keep silent glyphs in the
-        // run so `ZWNJ` / `ZWJ` can be inspected directly from `chars` in `write_mongolian_run`.
-        builder.extend_silently(range);
+    let in_run =
+        has_token || keep_zwnj || (all_silent && (was_in_mongolian || first == '\u{200D}'));
+    if in_run {
+        if !has_token {
+            // Keep `ZWNJ` inside an open Unicode Mongolian run (even if its glyph is legacy
+            // `Control(Zwnj)`, `NotDef`, `Unmapped`, or `Passthrough`) and keep silent glyphs in
+            // the run so `ZWNJ` can be inspected from `chars` in `write_mongolian_run`.
+            builder.extend_silently(range.clone());
+        }
+        if encoding == EncodingClass::Unicode && text.contains(&'\u{200D}') {
+            insert_zwj_tokens(builder.tokens(range), tokens_before, group.start, text);
+        }
     } else if let Some(mapped) = (!has_notdef && text.len() == 1)
         .then(|| mapped_punctuation(first, encoding))
         .flatten()
@@ -339,9 +339,8 @@ fn glyph_token<'a>(
                 defect: None,
             }))
         }
-        CompiledGlyph::Control(unit) => {
-            Control::from_unit(*unit).map(|control| Token::Control { cluster, control })
-        }
+        CompiledGlyph::Control(WrittenUnit::Mvs) => Some(Token::Mvs(cluster)),
+        CompiledGlyph::Control(WrittenUnit::Nirugu) => Some(Token::Letter(Letter::nirugu(cluster))),
         _ => None,
     }
 }
@@ -383,18 +382,48 @@ fn is_ignorable_mongolian_control(ch: char) -> bool {
 // Which letters share a sub-chain / 哪些字母同属一条子链
 // ----------------------------------------------------------------------------
 
-/// A letter starts a new sub-chain when it follows a non-letter, or — only in PUA fonts, whose
-/// glyphs are pre-joined shapes — when the pair cannot join (see [`pua_pair_cannot_join`]).
-/// Other encodings keep a whole stretch of letters in one chain.
+/// A letter starts a new sub-chain when it follows a non-letter (other than `Nirugu`, which is
+/// itself a joinable letter), or — only in PUA fonts, whose glyphs are pre-joined shapes — when
+/// the pair cannot join (see [`pua_pair_cannot_join`]). Other encodings keep a whole stretch of
+/// letters in one chain.
 ///
-/// 字母跟在非字母之后，或（仅 PUA 字体，其字形是预先连好的形状）两字形无法相连时，开始新子链；
-/// 其他编码把整段连续字母放在同一条子链里。
+/// 字母跟在非字母之后（`Nirugu` 除外，它本身就是可连写的 `Letter`），或（仅 PUA 字体，其字形是
+/// 预先连好的形状）两字形无法相连时，开始新子链；其他编码把整段连续字母放在同一条子链里。
 fn starts_subchain(prev: Option<&Token<'_>>, slots: &Slots<'_>, encoding: EncodingClass) -> bool {
     match prev {
+        Some(token) if token.is_nirugu() => false,
         Some(Token::Letter(prev)) => {
             encoding == EncodingClass::Pua && pua_pair_cannot_join(prev, slots)
         }
         _ => true,
+    }
+}
+
+/// Insert silent `ZWJ` placeholder letters for `'\u{200D}'` chars in a cluster group: leading
+/// `ZWJ`s go before the group's tokens (clearing `starts_subchain` on the first following letter
+/// so it stays joined to them), and any later `ZWJ`s go after the group's tokens.
+fn insert_zwj_tokens(
+    tokens: &mut Vec<Token<'_>>,
+    tokens_before: usize,
+    cluster_start: usize,
+    text: &[char],
+) {
+    let leading = text.iter().take_while(|&&c| c == '\u{200D}').count();
+    for offset in 0..leading {
+        tokens.insert(
+            tokens_before + offset,
+            Token::Letter(Letter::zwj(cluster_start + offset)),
+        );
+    }
+    if leading > 0 {
+        if let Some(Token::Letter(first)) = tokens.get_mut(tokens_before + leading) {
+            first.starts_subchain = false;
+        }
+    }
+    for (offset, &ch) in text.iter().enumerate().skip(leading) {
+        if ch == '\u{200D}' {
+            tokens.push(Token::Letter(Letter::zwj(cluster_start + offset)));
+        }
     }
 }
 
@@ -443,4 +472,73 @@ fn pua_pair_cannot_join(prev: &Letter<'_>, curr: &Slots<'_>) -> bool {
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_letter(cluster: usize, starts_subchain: bool) -> Token<'static> {
+        Token::Letter(Letter {
+            cluster,
+            slots: Slots::Single(
+                [PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol); 4],
+            ),
+            starts_subchain,
+            defect: None,
+        })
+    }
+
+    fn is_zwj(token: &Token<'_>) -> bool {
+        matches!(
+            token,
+            Token::Letter(Letter {
+                slots: Slots::Compiled {
+                    isol: [],
+                    init: [],
+                    medi: [],
+                    fina: [],
+                },
+                ..
+            })
+        )
+    }
+
+    #[test]
+    fn insert_zwj_tokens_handles_merged_leading_and_trailing_zwj() {
+        // Merged `['\u{200D}', 'a']` at cluster 2: inserts ZWJ before `a` and clears `starts_subchain`.
+        let mut tokens = vec![dummy_letter(2, true)];
+        insert_zwj_tokens(&mut tokens, 0, 2, &['\u{200D}', 'ᠠ']);
+        assert_eq!(tokens.len(), 2);
+        assert!(is_zwj(&tokens[0]));
+        assert!(matches!(
+            tokens[1],
+            Token::Letter(Letter {
+                cluster: 2,
+                starts_subchain: false,
+                ..
+            })
+        ));
+
+        // Merged `['\u{200D}', '\u{200D}', 'a', '\u{200D}']` at cluster 0:
+        // two leading ZWJs before `a`, one trailing ZWJ after `a`.
+        let mut tokens = vec![Token::Mvs(0), dummy_letter(1, true)];
+        insert_zwj_tokens(
+            &mut tokens,
+            1,
+            1,
+            &['\u{200D}', '\u{200D}', 'ᠠ', '\u{200D}'],
+        );
+        assert_eq!(tokens.len(), 5);
+        assert!(is_zwj(&tokens[1]));
+        assert!(is_zwj(&tokens[2]));
+        assert!(matches!(
+            tokens[3],
+            Token::Letter(Letter {
+                starts_subchain: false,
+                ..
+            })
+        ));
+        assert!(is_zwj(&tokens[4]));
+    }
 }
