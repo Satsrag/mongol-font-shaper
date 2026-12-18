@@ -12,7 +12,7 @@
 
 use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
 
-use super::run::{slot_position, Control, Letter, RunBuilder, Slots, Token};
+use super::run::{slot_position, Letter, RunBuilder, Slots, Token};
 use crate::profile::CompiledGlyph;
 
 const POSITIONS: [Position; 4] = [
@@ -27,7 +27,7 @@ const POSITIONS: [Position; 4] = [
 pub(super) enum NativeChar<L> {
     Letters(L),
     Nirugu,
-    /// Emits `Control::Mvs`; any trailing `Mvs` without a following Mongolian letter is detached
+    /// Emits `Token::Mvs`; any trailing `Mvs` without a following Mongolian letter is detached
     /// as `U+202F` by `RunBuilder::flush`.
     Nnbsp,
     /// Encoding-specific non-letter codepoint, written out as its standard Unicode char.
@@ -65,17 +65,23 @@ pub(super) trait BuiltinTable: Default {
         let range = idx..idx + 1;
         match kind {
             NativeChar::Letters(letters) => {
-                self.push_letters(builder.tokens(range), idx, ch, letters);
+                // `Nirugu` resets `self.prev` so it never triggers glyph-pair rules like
+                // `splits_before_aa` or `Tail` fusion, yet the next letter still joins it.
+                let prev_is_nirugu = builder.last_token().is_some_and(Token::is_nirugu);
+                let tokens = builder.tokens(range);
+                let before_len = tokens.len();
+                self.push_letters(tokens, idx, ch, letters);
+                if prev_is_nirugu {
+                    if let Some(Token::Letter(first)) = tokens.get_mut(before_len) {
+                        first.starts_subchain = false;
+                    }
+                }
                 return true;
             }
-            NativeChar::Nirugu => builder.tokens(range).push(Token::Control {
-                cluster: idx,
-                control: Control::Nirugu,
-            }),
-            NativeChar::Nnbsp => builder.tokens(range).push(Token::Control {
-                cluster: idx,
-                control: Control::Mvs,
-            }),
+            NativeChar::Nirugu => builder
+                .tokens(range)
+                .push(Token::Letter(Letter::nirugu(idx))),
+            NativeChar::Nnbsp => builder.tokens(range).push(Token::Mvs(idx)),
             NativeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
         }
         self.reset();

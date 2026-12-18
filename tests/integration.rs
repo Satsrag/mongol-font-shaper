@@ -6381,3 +6381,257 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
         ]
     );
 }
+
+/// Regression tests for modelling `Nirugu` (`Nirugu:Control`) and silent `ZWJ` (`&[]`) directly as
+/// joinable `Token::Letter` entries:
+/// - `a + MVS + ZWJ`, `a + ZWJ + MVS`, `ZWJ + MVS`, and `a + ZWJ + MVS + ZWJ` trailing `MVS`
+///   detachment while keeping `ZWJ` that precedes the trailing `MVS`;
+/// - `ZWJ` / `ZWNJ` precedence next to `Nirugu` on both sides;
+/// - broken interior joins across `ZWJ` are still flagged;
+/// - PUA `Nirugu + Aa` stays joined as `Nirugu + Aa:fina` (not split to `Aa:isol`).
+#[test]
+fn nirugu_and_zwj_as_chain_letters_edge_cases() {
+    let synth_ttf = build_synthetic_ttf(
+        "SyntheticJoinerLetter",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x182A],
+                has_ink: true,
+                post_name: Some("uni182A"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x180A],
+                has_ink: true,
+                post_name: Some("uni180A"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x180E],
+                has_ink: false,
+                post_name: Some("uni180E"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x200C],
+                has_ink: false,
+                post_name: Some("uni200C"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x200D],
+                has_ink: false,
+                post_name: Some("uni200D"),
+            },
+        ],
+    );
+    let mut synth_prof = FontProfile::new("synthetic-joiner-letter", EncodingClass::Unicode);
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni1820".to_owned()],
+        codepoints: vec!["U+1820".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
+        control: String::new(),
+        glyph_names: vec!["uni182A".to_owned()],
+        codepoints: vec!["U+182A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Nirugu".to_owned(),
+        glyph_names: vec!["uni180A".to_owned()],
+        codepoints: vec!["U+180A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Mvs".to_owned(),
+        glyph_names: vec!["uni180E".to_owned()],
+        codepoints: vec!["U+180E".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    synth_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Silent,
+        forms: None,
+        control: String::new(),
+        glyph_names: vec!["uni200C".to_owned(), "uni200D".to_owned()],
+        codepoints: vec!["U+200C".to_owned(), "U+200D".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let synth = Shaper::from_bytes(synth_ttf.clone(), 0, &synth_prof).unwrap();
+
+    // 1. Trailing `MVS` detachment around `ZWJ`.
+    let a_mvs_zwj = synth.normalize_text("ᠠ\u{180E}\u{200D}").unwrap();
+    assert!(
+        a_mvs_zwj.diagnostics.is_clean(),
+        "{:?}",
+        a_mvs_zwj.diagnostics
+    );
+    assert!(a_mvs_zwj.value.ends_with('\u{202F}'));
+    assert_eq!(
+        synth.shape_positioned("ᠠ\u{180E}\u{200D}").unwrap().value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::A,
+            UnitPosition::Isol
+        )]
+    );
+
+    for input in ["ᠠ\u{200D}\u{180E}", "ᠠ\u{200D}\u{180E}\u{200D}"] {
+        let norm = synth.normalize_text(input).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "{input:?}: {:?}",
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.ends_with('\u{202F}'),
+            "{input:?}: {:?}",
+            norm.value
+        );
+        assert_eq!(
+            synth.shape_positioned(input).unwrap().value,
+            vec![PositionedWrittenUnit::new(
+                WrittenUnit::A,
+                UnitPosition::Init
+            )],
+            "{input:?}"
+        );
+    }
+
+    let zwj_mvs = synth.normalize_text("\u{200D}\u{180E}").unwrap();
+    assert!(zwj_mvs.diagnostics.is_clean(), "{:?}", zwj_mvs.diagnostics);
+    assert_eq!(zwj_mvs.value, "\u{200D}\u{202F}");
+
+    // 2. `ZWJ` / `ZWNJ` precedence adjacent to `Nirugu`.
+    assert_eq!(
+        synth
+            .shape_positioned("ᠠ\u{200D}\u{200C}\u{180A}")
+            .unwrap()
+            .value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+    assert_eq!(
+        synth
+            .shape_positioned("ᠠ\u{200C}\u{200D}\u{180A}")
+            .unwrap()
+            .value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol),
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+    assert_eq!(
+        synth
+            .shape_positioned("\u{180A}\u{200D}\u{200C}ᠠ")
+            .unwrap()
+            .value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol),
+        ]
+    );
+    assert_eq!(
+        synth
+            .shape_positioned("\u{180A}\u{200C}\u{200D}ᠠ")
+            .unwrap()
+            .value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
+        ]
+    );
+
+    // 3. Broken interior join across `ZWJ` is still reported (empty `ZWJ` slot does not hide it).
+    let mut broken_prof = synth_prof.clone();
+    broken_prof.rules[0].forms = Some(PositionalForms::new("A:isol", "A:fina", "A:medi", "A:fina"));
+    let broken = Shaper::from_bytes(synth_ttf, 0, &broken_prof).unwrap();
+    let broken_out = broken.shape_positioned("ᠠ\u{200D}ᠪ").unwrap();
+    assert!(
+        broken_out
+            .diagnostics
+            .issues
+            .iter()
+            .any(|i| format!("{i:?}").contains("broken interior join")),
+        "expected broken interior join across ZWJ, got {:?}",
+        broken_out.diagnostics
+    );
+
+    // 4. Synthetic PUA font: `Nirugu + Aa` stays in one chain (`Nirugu + Aa:fina`).
+    let pua_ttf = build_synthetic_ttf(
+        "SyntheticPuaNiruguAa",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0xE23E],
+                has_ink: true,
+                post_name: Some("pua_nirugu"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0xE268],
+                has_ink: true,
+                post_name: Some("pua_aa"),
+            },
+        ],
+    );
+    let mut pua_prof = FontProfile::new("synthetic-pua-nirugu-aa", EncodingClass::Pua);
+    pua_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Control,
+        forms: None,
+        control: "Nirugu".to_owned(),
+        glyph_names: vec!["pua_nirugu".to_owned()],
+        codepoints: vec!["U+E23E".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    pua_prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new(
+            "Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina",
+        )),
+        control: String::new(),
+        glyph_names: vec!["pua_aa".to_owned()],
+        codepoints: vec!["U+E268".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let pua = Shaper::from_bytes(pua_ttf, 0, &pua_prof).unwrap();
+    let pua_out = pua.shape_positioned("\u{E23E}\u{E268}").unwrap();
+    assert!(pua_out.diagnostics.is_clean(), "{:?}", pua_out.diagnostics);
+    assert_eq!(
+        pua_out.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
+        ]
+    );
+}
