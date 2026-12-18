@@ -295,8 +295,9 @@ impl<'a> RunBuilder<'a> {
         &mut self.tokens
     }
 
-    /// Keep `chars[range]` inside the current Mongolian run without producing tokens (silent joiners).
-    /// 将 `chars[range]` 并入当前蒙文 run 但不产生 token（静默连接符）。
+    /// Keep `chars[range]` inside the current Mongolian run without producing tokens (silent
+    /// glyphs and in-run `ZWNJ`).
+    /// 将 `chars[range]` 并入当前蒙文 run 但不产生 token（静默字形及 run 内的 `ZWNJ`）。
     pub(super) fn extend_silently(&mut self, range: Range<usize>) {
         self.tokens(range);
     }
@@ -354,7 +355,7 @@ impl<'a> RunBuilder<'a> {
             }
         };
         if !tokens.is_empty() || end > range.start {
-            let units = write_mongolian_run(tokens, self.chars, &mut self.report);
+            let units = write_mongolian_run(tokens, &mut self.report);
             self.report.diagnostics.shaped_unit_count += units.len();
             if units.is_empty() {
                 self.push_passthrough(range.start..end);
@@ -401,17 +402,16 @@ impl<'a> RunBuilder<'a> {
 /// Turn the tokens of one Mongolian run into positioned units.
 ///
 /// 1. `Mvs` is written as-is; each uninterrupted stretch of `Letter`s (including `Nirugu` and
-///    silent `ZWJ` placeholders) is cut into sub-chains (breaking on `starts_subchain` or `ZWNJ`);
+///    silent `ZWJ` placeholders) is cut into sub-chains (breaking on `starts_subchain`);
 /// 2. per sub-chain: pick units strictly from each element's index (`k > 0`, `k + 1 < m`), report
 ///    defects, validate, write;
 /// 3. drop `Mvs` that would be redundant or dangling.
 ///
 /// 把一个蒙文 run 的 token 变成带位置的 units：`Mvs` 照写、连续 `Letter`（含 `Nirugu` 与静默 `ZWJ`
-/// 占位符）按 `starts_subchain` 或 `ZWNJ` 切成子链 → 每条子链直接按位置下标取 units、报告缺陷、
+/// 占位符）按 `starts_subchain` 切成子链 → 每条子链直接按位置下标取 units、报告缺陷、
 /// 校验、写出 → 清理多余或悬空的 `Mvs`。
 pub(super) fn write_mongolian_run(
     tokens: &[Token<'_>],
-    chars: &[char],
     report: &mut Report,
 ) -> Vec<PositionedWrittenUnit> {
     let mut written: Vec<(usize, PositionedWrittenUnit)> = Vec::new();
@@ -428,11 +428,7 @@ pub(super) fn write_mongolian_run(
                 let chain_start = i;
                 i += 1;
                 while let Some(Token::Letter(next)) = tokens.get(i) {
-                    let prev_cluster = tokens[i - 1].cluster();
-                    let separated_by_zwnj = chars
-                        .get(prev_cluster + 1..=next.cluster)
-                        .is_some_and(|s| s.contains(&'\u{200C}'));
-                    if next.starts_subchain || separated_by_zwnj {
+                    if next.starts_subchain {
                         break;
                     }
                     i += 1;
