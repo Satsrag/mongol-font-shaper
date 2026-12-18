@@ -23,7 +23,6 @@ use crate::error::{DiagnosticIssue, Diagnostics};
 pub(super) enum Control {
     Mvs,
     Nirugu,
-    Zwnj,
 }
 
 impl Control {
@@ -31,7 +30,6 @@ impl Control {
         match unit {
             WrittenUnit::Mvs => Some(Self::Mvs),
             WrittenUnit::Nirugu => Some(Self::Nirugu),
-            WrittenUnit::Zwnj => Some(Self::Zwnj),
             _ => None,
         }
     }
@@ -40,7 +38,6 @@ impl Control {
         match self {
             Self::Mvs => WrittenUnit::Mvs,
             Self::Nirugu => WrittenUnit::Nirugu,
-            Self::Zwnj => WrittenUnit::Zwnj,
         }
     }
 }
@@ -315,10 +312,10 @@ impl<'a> RunBuilder<'a> {
         let keep_len = self
             .tokens
             .iter()
-            .rposition(|t| matches!(t, Token::Letter(_)) || t.is_nirugu())
+            .rposition(|t| !t.is_mvs())
             .map_or(0, |i| i + 1);
         let tail = &self.tokens[keep_len..];
-        let trailing_mvs = tail.iter().filter(|t| t.is_mvs()).count();
+        let trailing_mvs = tail.len();
 
         let (tokens, end) = if trailing_mvs == 0 {
             (&self.tokens[..], range.end)
@@ -391,18 +388,19 @@ pub(super) fn write_mongolian_run(
     while i < tokens.len() {
         match tokens[i] {
             Token::Control { cluster, control } => {
-                // `Zwnj` only separates letters; it writes nothing.
-                if control != Control::Zwnj {
-                    let unit = PositionedWrittenUnit::new(control.unit(), UnitPosition::Control);
-                    written.push((cluster, unit));
-                }
+                let unit = PositionedWrittenUnit::new(control.unit(), UnitPosition::Control);
+                written.push((cluster, unit));
                 i += 1;
             }
             Token::Letter(_) => {
                 let chain_start = i;
                 i += 1;
                 while let Some(Token::Letter(next)) = tokens.get(i) {
-                    if next.starts_subchain {
+                    let prev_cluster = tokens[i - 1].cluster();
+                    let separated_by_zwnj = chars
+                        .get(prev_cluster + 1..=next.cluster)
+                        .is_some_and(|s| s.contains(&'\u{200C}'));
+                    if next.starts_subchain || separated_by_zwnj {
                         break;
                     }
                     i += 1;
@@ -426,13 +424,13 @@ struct Chain<'t, 'a> {
 }
 
 impl<'t, 'a> Chain<'t, 'a> {
-    /// A sub-chain joins a neighbour when that neighbour token is `Nirugu`, or when a `ZWJ`
-    /// sits between them. The left ZWJ range includes the chain's first cluster, the right range
-    /// does not include the next token's cluster; at the Mongolian run's edge the bound is the
-    /// run's own edge.
+    /// A sub-chain joins a neighbour when a `ZWJ` sits between the nearest `ZWNJ` and the chain,
+    /// or when the neighbour token is `Nirugu` with no intervening `ZWNJ`. The left slice covers
+    /// from after `before`'s cluster through the chain's first cluster; the right slice covers
+    /// from after the chain's last cluster up to `after`'s cluster (or the run's edge).
     ///
-    /// 与相邻 token 为 `Nirugu`，或二者之间夹着 `ZWJ`，即视为相连。左侧区间含本子链首字母的
-    /// cluster，右侧区间不含下一个 token 的 cluster；位于蒙文 run 边缘时以该 run 的边缘为界。
+    /// 最近 `ZWNJ` 与子链之间夹着 `ZWJ`，或相邻 token 为 `Nirugu` 且中间无 `ZWNJ`，即视为相连。
+    /// 左侧切片从前驱 token 之后延伸到本子链首字母 cluster，右侧切片从末字母之后到后继 token（或 run 边缘）。
     fn new(
         tokens: &'t [Token<'a>],
         range: Range<usize>,
@@ -445,20 +443,18 @@ impl<'t, 'a> Chain<'t, 'a> {
 
         let first = letters[0].cluster();
         let last = letters[letters.len() - 1].cluster();
-        let left_bound = before.map_or(bounds.start, Token::cluster);
+        let left_bound = before.map_or(bounds.start, |t| t.cluster() + 1);
         let right_bound = after.map_or(bounds.end.min(chars.len()), Token::cluster);
 
-        let zwj_left = chars
+        let left_slice = chars
             .get(left_bound..=first.min(chars.len().saturating_sub(1)))
-            .is_some_and(|s| s.contains(&'\u{200D}'));
-        let zwj_right = chars
-            .get(last..right_bound)
-            .is_some_and(|s| s.contains(&'\u{200D}'));
+            .unwrap_or(&[]);
+        let right_slice = chars.get(last + 1..right_bound).unwrap_or(&[]);
 
         Self {
             letters,
-            joins_left: zwj_left || before.is_some_and(Token::is_nirugu),
-            joins_right: zwj_right || after.is_some_and(Token::is_nirugu),
+            joins_left: joins_edge(left_slice, true, before.is_some_and(Token::is_nirugu)),
+            joins_right: joins_edge(right_slice, false, after.is_some_and(Token::is_nirugu)),
         }
     }
 
@@ -487,6 +483,18 @@ impl<'t, 'a> Chain<'t, 'a> {
 struct Picked<'t> {
     cluster: usize,
     units: &'t [PositionedWrittenUnit],
+}
+
+/// Whether a sub-chain joins its left (`from_left = true`) or right edge: a `ZWJ` between the
+/// nearest `ZWNJ` and the chain joins, as does an adjacent `Nirugu` with no `ZWNJ` in between.
+fn joins_edge(slice: &[char], from_left: bool, neighbor_is_nirugu: bool) -> bool {
+    let segment = if from_left {
+        slice.rsplit(|&c| c == '\u{200C}').next().unwrap_or(&[])
+    } else {
+        slice.split(|&c| c == '\u{200C}').next().unwrap_or(&[])
+    };
+    let blocked_by_zwnj = segment.len() < slice.len();
+    segment.contains(&'\u{200D}') || (!blocked_by_zwnj && neighbor_is_nirugu)
 }
 
 fn write_chain(

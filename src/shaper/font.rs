@@ -242,30 +242,26 @@ fn shape_group<'a>(
         return;
     }
 
-    // On Unicode, `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) and `ZWNJ`
-    // (in a Mongolian run) still emit their control even if the font produced a silent/passthrough
-    // glyph or merged `MVS + A` into one letter glyph. Only emit the fallback control when
-    // `group.glyphs` did not already emit a leading `Mvs` / `Zwnj`.
+    // On Unicode, `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) still emit
+    // `Control::Mvs` even if the font produced a silent/passthrough glyph or merged `MVS + A`
+    // into one letter glyph. Only emit the fallback when `group.glyphs` did not already emit a
+    // leading `Mvs`.
     let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
         matches!(
             cf.table.get(gid as usize).unwrap_or(&NOT_DEF),
             CompiledGlyph::NotDef
         )
     });
-    let fallback_control = (encoding == EncodingClass::Unicode)
-        .then_some(match first {
-            '\u{180E}' | '\u{202F}' if was_in_mongolian || !has_notdef => Some(Control::Mvs),
-            '\u{200C}' if was_in_mongolian => Some(Control::Zwnj),
-            _ => None,
-        })
-        .flatten();
-    let has_leading_control = fallback_control.is_some()
+    let needs_mvs_fallback = encoding == EncodingClass::Unicode
+        && matches!(first, '\u{180E}' | '\u{202F}')
+        && (was_in_mongolian || !has_notdef);
+    let has_leading_mvs = needs_mvs_fallback
         && group
             .glyphs
             .iter()
             .find_map(
                 |&(gid, _)| match cf.table.get(gid as usize).unwrap_or(&NOT_DEF) {
-                    CompiledGlyph::Control(u) => Some(Control::from_unit(*u) == fallback_control),
+                    CompiledGlyph::Control(u) => Some(Control::from_unit(*u) == Some(Control::Mvs)),
                     CompiledGlyph::Units { .. } => Some(false),
                     _ => None,
                 },
@@ -273,10 +269,10 @@ fn shape_group<'a>(
             .unwrap_or(false);
 
     let mut has_token = false;
-    if let Some(control) = fallback_control.filter(|_| !has_leading_control) {
+    if needs_mvs_fallback && !has_leading_mvs {
         builder.tokens(range.clone()).push(Token::Control {
             cluster: group.start,
-            control,
+            control: Control::Mvs,
         });
         has_token = true;
     }
@@ -295,10 +291,13 @@ fn shape_group<'a>(
     }
 
     // Does the group belong to the current Mongolian run?
+    let keep_zwnj = was_in_mongolian && encoding == EncodingClass::Unicode && first == '\u{200C}';
     if has_token {
         // Already added to the Mongolian run above.
-    } else if all_silent && (was_in_mongolian || first == '\u{200D}') {
-        // Only invisible glyphs: keep the chars in the Mongolian run so a `ZWJ` still joins its neighbours.
+    } else if keep_zwnj || (all_silent && (was_in_mongolian || first == '\u{200D}')) {
+        // Keep `ZWNJ` inside an open Unicode Mongolian run (even if its glyph is legacy
+        // `Control(Zwnj)`, `NotDef`, `Unmapped`, or `Passthrough`) and keep silent glyphs in the
+        // run so `ZWNJ` / `ZWJ` can be inspected directly from `chars` in `write_mongolian_run`.
         builder.extend_silently(range);
     } else if let Some(mapped) = (!has_notdef && text.len() == 1)
         .then(|| mapped_punctuation(first, encoding))
