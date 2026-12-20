@@ -301,10 +301,10 @@ impl MenkShape {
         match (self, position) {
             (Self::A_INIT, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
             (Self::A_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
-            (Self::Aa, Position::Isol) => {
+            (Self::Aa, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
             }
-            (Self::Aa, Position::Init | Position::Medi | Position::Fina) => {
+            (Self::Aa, Position::Medi | Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina)
             }
             (Self::A_MEDI, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Medi),
@@ -449,10 +449,10 @@ impl MenkShape {
                 PositionedWrittenUnit::new(WrittenUnit::R, UnitPosition::Medi)
             }
             (Self::K, Position::Isol | Position::Init) => {
-                PositionedWrittenUnit::new(WrittenUnit::K, UnitPosition::Init)
+                PositionedWrittenUnit::new(WrittenUnit::K2, UnitPosition::Init)
             }
             (Self::K, Position::Medi) => {
-                PositionedWrittenUnit::new(WrittenUnit::K, UnitPosition::Medi)
+                PositionedWrittenUnit::new(WrittenUnit::K2, UnitPosition::Medi)
             }
             (Self::K, Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::R, UnitPosition::Fina)
@@ -464,7 +464,7 @@ impl MenkShape {
                 PositionedWrittenUnit::new(WrittenUnit::F, UnitPosition::Medi)
             }
             (Self::F_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::F, UnitPosition::Fina),
-            (Self::K_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::K, UnitPosition::Fina),
+            (Self::K_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::K2, UnitPosition::Fina),
             (Self::C, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::C, UnitPosition::Init)
             }

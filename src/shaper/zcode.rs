@@ -89,7 +89,7 @@ pub enum ZCodeShape {
     Aa,
     /// `A:medi` (`'ᡪ'`, `U+186A`): single medial tooth.
     A_MEDI,
-    /// `I:fina` (`'ᡫ'`, `U+186B`): hooked final/isolated `I` bow (`I:isol` when isolated, `I:fina` when attached).
+    /// `I:fina` (`'ᡫ'`, `U+186B`): hooked final/isolated `I` bow (`I:isol` / `G:init` / `G:medi` / `I:fina`).
     I_FINA,
     /// `I` (`'ᡬ'`, `U+186C`): shin stroke (`I:init` / `I:medi`; `+ Tail -> I:fina`).
     I,
@@ -107,7 +107,7 @@ pub enum ZCodeShape {
     B_FINA,
     /// `B` (`'ᡳ'`, `U+1873`): narrow `B` bow (`U:isol` / `B:init` / `B:medi` / `U:fina`).
     B,
-    /// `B:round` (`'ᡴ'`, `U+1874`): wide/round `B` bow preceding round vowel `O` (`B:init` / `B:medi`).
+    /// `B:round` (`'ᡴ'`, `U+1874`): wide/round `B` bow preceding round vowel `O` (`U:isol` / `B:init` / `B:medi` / `U:fina`).
     B_ROUND,
     /// `P:fina` (`'ᡵ'`, `U+1875`): closed final `P`.
     P_FINA,
@@ -123,9 +123,9 @@ pub enum ZCodeShape {
     Hx_INIT,
     /// `Hx:fina` (`'ᢉ'`, `U+1889`): final dotted `G`/`Hx` tail (`Hx:fina`; followed by `Aa` yields `[Hx:fina, Aa:isol]`).
     Hx_FINA,
-    /// `G` (`'ᢊ'`, `U+188A`): narrow feminine `G`/`K` bow (`G:init` / `G:medi`).
+    /// `G` (`'ᢊ'`, `U+188A`): narrow feminine `G`/`K` bow (`I:isol` / `G:init` / `G:medi` / `I:fina`).
     G,
-    /// `G:round` (`'ᢋ'`, `U+188B`): wide/round feminine `G`/`K` bow preceding round vowel `O` (`G:init` / `G:medi`).
+    /// `G:round` (`'ᢋ'`, `U+188B`): wide/round feminine `G`/`K` bow preceding round vowel `O` (`I:isol` / `G:init` / `G:medi` / `I:fina`).
     G_ROUND,
     /// `M:init` (`'ᢌ'`, `U+188C`): initial `M`.
     M_INIT,
@@ -169,11 +169,11 @@ pub enum ZCodeShape {
     F,
     /// `F:round` (`'ᢢ'`, `U+18A2`): wide/round `F` bow preceding round vowel `O` (`F:init` / `F:medi`).
     F_ROUND,
-    /// `K:fina` (`'ᢣ'`, `U+18A3`): closed final `K`.
+    /// `K:fina` (`'ᢣ'`, `U+18A3`): closed final `Ka` (UTN #57 `K2:fina`, `U+183A` `ᠺ`).
     K_FINA,
-    /// `K` (`'ᢤ'`, `U+18A4`): narrow `K` bow (`K:init` / `K:medi`).
+    /// `K` (`'ᢤ'`, `U+18A4`): narrow `Ka` bow (UTN #57 `K2:init` / `K2:medi`, `U+183A` `ᠺ`).
     K,
-    /// `K:round` (`'ᢥ'`, `U+18A5`): wide/round `K` bow preceding round vowel `O` (`K:init` / `K:medi`).
+    /// `K:round` (`'ᢥ'`, `U+18A5`): wide/round `Ka` bow preceding round vowel `O` (UTN #57 `K2:init` / `K2:medi`, `U+183A` `ᠺ`).
     K_ROUND,
     /// `C` (`'ᢦ'`, `U+18A6`): `C` (`C:init` / `C:medi`; `+ Tail -> C:fina`).
     C,
@@ -560,21 +560,18 @@ impl ZCodeShape {
     pub const fn to_utn57(self, position: Position) -> PositionedWrittenUnit {
         match (self, position) {
             (Self::A_INIT, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
-            (Self::Tail, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
+            // Fused `Tail` uses `combine_with_tail`; stray `Tail` falls back to `Nirugu:Control`.
+            (Self::Tail, _) => {
+                PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control)
+            }
             (Self::A_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
-            (Self::Aa, Position::Isol) => {
+            (Self::Aa, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
             }
-            (Self::Aa, Position::Init | Position::Medi | Position::Fina) => {
+            (Self::Aa, Position::Medi | Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina)
             }
             (Self::A_MEDI, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Medi),
-            (Self::I_FINA, Position::Isol) => {
-                PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Isol)
-            }
-            (Self::I_FINA, Position::Init | Position::Medi | Position::Fina) => {
-                PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Fina)
-            }
             (Self::I, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Init)
             }
@@ -597,23 +594,17 @@ impl ZCodeShape {
             (Self::N_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::N, UnitPosition::Fina),
             (Self::N_MEDI, _) => PositionedWrittenUnit::new(WrittenUnit::N, UnitPosition::Medi),
             (Self::B_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Fina),
-            (Self::B, Position::Isol) => {
+            (Self::B | Self::B_ROUND, Position::Isol) => {
                 PositionedWrittenUnit::new(WrittenUnit::U, UnitPosition::Isol)
             }
-            (Self::B, Position::Init) => {
+            (Self::B | Self::B_ROUND, Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init)
             }
-            (Self::B, Position::Medi) => {
+            (Self::B | Self::B_ROUND, Position::Medi) => {
                 PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Medi)
             }
-            (Self::B, Position::Fina) => {
+            (Self::B | Self::B_ROUND, Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::U, UnitPosition::Fina)
-            }
-            (Self::B_ROUND, Position::Isol | Position::Init) => {
-                PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init)
-            }
-            (Self::B_ROUND, Position::Medi | Position::Fina) => {
-                PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Medi)
             }
             (Self::P_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::P, UnitPosition::Fina),
             (Self::P | Self::P_ROUND, Position::Isol | Position::Init) => {
@@ -626,23 +617,17 @@ impl ZCodeShape {
             (Self::H_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::H, UnitPosition::Fina),
             (Self::Hx_INIT, _) => PositionedWrittenUnit::new(WrittenUnit::Hx, UnitPosition::Init),
             (Self::Hx_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::Hx, UnitPosition::Fina),
-            (Self::G, Position::Isol) => {
+            (Self::G | Self::G_ROUND | Self::I_FINA, Position::Isol) => {
                 PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Isol)
             }
-            (Self::G, Position::Init) => {
+            (Self::G | Self::G_ROUND | Self::I_FINA, Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Init)
             }
-            (Self::G, Position::Medi) => {
+            (Self::G | Self::G_ROUND | Self::I_FINA, Position::Medi) => {
                 PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Medi)
             }
-            (Self::G, Position::Fina) => {
+            (Self::G | Self::G_ROUND | Self::I_FINA, Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Fina)
-            }
-            (Self::G_ROUND, Position::Isol | Position::Init) => {
-                PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Init)
-            }
-            (Self::G_ROUND, Position::Medi | Position::Fina) => {
-                PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Medi)
             }
             (Self::M_INIT, _) => PositionedWrittenUnit::new(WrittenUnit::M, UnitPosition::Init),
             (Self::M_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::M, UnitPosition::Fina),
@@ -732,12 +717,12 @@ impl ZCodeShape {
             (Self::F | Self::F_ROUND, Position::Medi | Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::F, UnitPosition::Medi)
             }
-            (Self::K_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::K, UnitPosition::Fina),
+            (Self::K_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::K2, UnitPosition::Fina),
             (Self::K | Self::K_ROUND, Position::Isol | Position::Init) => {
-                PositionedWrittenUnit::new(WrittenUnit::K, UnitPosition::Init)
+                PositionedWrittenUnit::new(WrittenUnit::K2, UnitPosition::Init)
             }
             (Self::K | Self::K_ROUND, Position::Medi | Position::Fina) => {
-                PositionedWrittenUnit::new(WrittenUnit::K, UnitPosition::Medi)
+                PositionedWrittenUnit::new(WrittenUnit::K2, UnitPosition::Medi)
             }
             (Self::C, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::C, UnitPosition::Init)
