@@ -323,6 +323,13 @@ impl<'a> RunBuilder<'a> {
         let Some(range) = self.range.take() else {
             return;
         };
+        // Detach trailing `Mvs` tokens at the end of a run (with no following Mongolian letter,
+        // e.g. narrow space before punctuation or end-of-text across Menk PUA `U+E263`, ZCode
+        // `U+202F`, or Unicode `U+180E`/`U+202F`) so they are emitted below as `U+202F` (Unicode
+        // NNBSP) passthrough text instead of staying in the Mongolian run.
+        //
+        // 拆出蒙文 run 末尾无后续蒙文字母的 `Mvs`（如标点前或文末的蒙科立 PUA `U+E263`、ZCode
+        // `U+202F`、Unicode `U+180E`/`U+202F`），在下方统一转为 `U+202F`（Unicode NNBSP）透传输出。
         let keep_len = self
             .tokens
             .iter()
@@ -346,6 +353,8 @@ impl<'a> RunBuilder<'a> {
             }
         }
         self.tokens.clear();
+        // Emit detached trailing `Mvs` (no following Mongolian letter) as `U+202F` (Unicode NNBSP).
+        // 末尾无后续蒙文字母的 `Mvs` 转为 `U+202F`（Unicode NNBSP）透传文本。
         for _ in 0..trailing_mvs {
             self.push_text("\u{202F}");
         }
