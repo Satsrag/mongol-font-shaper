@@ -85,12 +85,10 @@ pub(super) struct Letter<'a> {
 
 impl Letter<'_> {
     pub(super) fn is_nirugu(&self) -> bool {
-        // Exclude defective letters (e.g. stray ZCode `Tail` using `Nirugu:Control` fallback).
-        self.defect.is_none()
-            && matches!(
-                self.slots,
-                Slots::Single([unit, ..]) if unit.unit == WrittenUnit::Nirugu
-            )
+        matches!(
+            self.slots,
+            Slots::Single([unit, ..]) if unit.unit == WrittenUnit::Nirugu
+        )
     }
 }
 
@@ -122,10 +120,6 @@ impl Token<'_> {
             Self::Letter(letter) => letter.cluster,
             Self::Mvs(cluster) => *cluster,
         }
-    }
-
-    pub(super) fn is_nirugu(&self) -> bool {
-        matches!(self, Self::Letter(letter) if letter.is_nirugu())
     }
 
     fn is_mvs(&self) -> bool {
@@ -266,10 +260,6 @@ impl<'a> RunBuilder<'a> {
 
     pub(super) fn report(&mut self) -> &mut Report {
         &mut self.report
-    }
-
-    pub(super) fn last_token(&self) -> Option<&Token<'a>> {
-        self.tokens.last()
     }
 
     pub(super) fn last_token_mut(&mut self) -> Option<&mut Token<'a>> {
