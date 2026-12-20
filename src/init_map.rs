@@ -2283,7 +2283,7 @@ fn parse_known_glyph_name(
     // Recognize vendor/Delehi/Menk positional & contextual control/format glyph naming conventions:
     // - FVS1..FVS3 (`U+180B..=U+180D`): `uni180B.fvs1_00`, `uni180B.E80B_fvs1.init`, `U180B*`, etc. (ink -> `VisibleFvs`, zero-ink -> `Silent`);
     // - MVS (`U+180E`) & NNBSP (`U+202F`): `uni180E.mvs*`, `uni180E.E80E_mvs`, `uni202F.msc`, `uni202F.nobreak`, `U202F*`;
-    // - Zero-ink ZWNJ (`U+200C`) & ZWJ (`U+200D`): `uni200C*`, `uni200D*`, `U200C*`, `U200D*` (`Silent` per `mongol-norm 0.5.0`).
+    // - Zero-ink ZWNJ (`U+200C`) & ZWJ (`U+200D`): `uni200C*`, `uni200D*`, `U200C*`, `U200D*` (`Silent` per `mongol-norm 0.5+`).
     let upper = name.to_ascii_uppercase();
     let name_cps = extract_18xx_codepoints_from_name(name);
     if matches!(name_cps.as_slice(), [0x180B] | [0x180C] | [0x180D]) {
@@ -7539,7 +7539,7 @@ mod tests {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, silent_gname, &vocab, &hud_inv),
                 Some(ExactTarget::NonUnit(RuleKind::Silent)),
-                "{silent_gname} must resolve to Silent in mongol-norm 0.5.0"
+                "{silent_gname} must resolve to Silent in mongol-norm 0.5+"
             );
         }
     }

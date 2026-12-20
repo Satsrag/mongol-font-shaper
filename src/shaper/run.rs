@@ -509,15 +509,18 @@ pub(super) fn is_init_only(unit: WrittenUnit) -> bool {
     matches!(unit, WrittenUnit::Zr | WrittenUnit::Cr)
 }
 
-/// Remove `Mvs` that `mongol-norm` must never see: one before a detached `Aa:isol`, before another
-/// `Mvs`, or before a medial/final form is redundant (dropped); an interior `Mvs` before another
-/// control (`Nirugu`) or any remaining run-end `Mvs` is dangling (dropped and reported). Note that
-/// run-trailing `Mvs` tokens without a following Mongolian letter are detached as `U+202F` in
-/// [`RunBuilder::flush`] before [`write_mongolian_run`] is called.
+/// Remove `Mvs` that `mongol-norm` must never see: one before a detached `Aa:isol` or before
+/// another `Mvs` is redundant (dropped silently); any remaining run-end `Mvs` is dangling
+/// (dropped and reported as a defensive fallback — run-trailing `Mvs` tokens without a following
+/// Mongolian letter are already detached as `U+202F` in [`RunBuilder::flush`] before
+/// [`write_mongolian_run`] is called). `Mvs` before any other positioned unit (`Init`, `Isol`,
+/// `Medi`, `Fina`, or `Nirugu:control`) is kept and handled natively by `mongol-norm 0.5.1`.
 ///
-/// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol`、另一个 `Mvs` 或词中/词尾形的是多余的
-/// （直接丢弃）；蒙文 run 内部后接其他控制符（`Nirugu`）或残余的末尾 `Mvs` 是悬空的（丢弃并报告）。
-/// 注：蒙文 run 末尾无后续蒙文字母的 `Mvs` 已在 [`RunBuilder::flush`] 中统一拆出为 `U+202F`。
+/// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol` 或另一个 `Mvs` 的属于多余分隔符
+/// （静默丢弃）；残余在 run 末尾的 `Mvs` 属于悬空控制符（丢弃并报告，仅作兜底防护——run 末尾
+/// 无后续蒙文字母的 `Mvs` 已在调用 [`write_mongolian_run`] 前由 [`RunBuilder::flush`] 统一拆出为
+/// `U+202F`）。后接其他任意带位置单元（`Init`、`Isol`、`Medi`、`Fina` 或 `Nirugu:control`）的
+/// `Mvs` 均原样保留，由 `mongol-norm 0.5.1` 原生处理。
 fn drop_stray_mvs(
     written: &[(usize, PositionedWrittenUnit)],
     report: &mut Report,
@@ -536,24 +539,286 @@ fn drop_stray_mvs(
             | Some(PositionedWrittenUnit {
                 unit: WrittenUnit::Mvs,
                 ..
-            })
-            | Some(PositionedWrittenUnit {
-                position: UnitPosition::Medi | UnitPosition::Fina,
-                ..
             }) => {}
-            Some(PositionedWrittenUnit {
-                position: UnitPosition::Init | UnitPosition::Isol,
-                ..
-            }) => units.push(unit),
-            None
-            | Some(PositionedWrittenUnit {
-                position: UnitPosition::Control,
-                ..
-            }) => report.chain_break(
+            Some(_) => units.push(unit),
+            None => report.chain_break(
                 cluster,
-                format_args!("dangling Mvs control without following initial/isolated suffix"),
+                format_args!("dangling Mvs control at end of Mongolian run"),
             ),
         }
     }
     units
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shaper::utn57_shaper;
+
+    fn p(unit: WrittenUnit, position: UnitPosition) -> PositionedWrittenUnit {
+        PositionedWrittenUnit::new(unit, position)
+    }
+
+    fn run_drop(input: &[PositionedWrittenUnit]) -> (Vec<PositionedWrittenUnit>, Diagnostics) {
+        let written: Vec<(usize, PositionedWrittenUnit)> =
+            input.iter().copied().enumerate().collect();
+        let mut report = Report::new(true);
+        let units = drop_stray_mvs(&written, &mut report);
+        (units, report.diagnostics)
+    }
+
+    #[test]
+    fn drop_stray_mvs_preserves_medi_fina_and_nirugu_for_mongol_norm_051() {
+        let ref_shaper = utn57_shaper();
+
+        // 1. Mvs + Fina: `[A:isol, Mvs:control, N:fina]` keeps `Mvs` and normalizes with implicit `Zwj`.
+        let mvs_fina = [
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::N, UnitPosition::Fina),
+        ];
+        let (kept, diag) = run_drop(&mvs_fina);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(kept, mvs_fina);
+        let canon = ref_shaper.canonical_positioned_units(&kept).unwrap();
+        assert_eq!(
+            canon,
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::Aa,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::N,
+            ]
+        );
+        let norm = ref_shaper
+            .normalize_positioned_written_units(&kept)
+            .unwrap();
+        assert_eq!(norm, "ᠠ\u{180B}\u{180E}\u{200D}ᠨ\u{180B}");
+        assert_eq!(ref_shaper.shape(&norm).unwrap(), canon);
+
+        // 2. Mvs + Medi: `[A:isol, Mvs:control, N:medi]` keeps `Mvs` and implicit `Zwj` on both sides.
+        let mvs_medi = [
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::N, UnitPosition::Medi),
+        ];
+        let (kept, diag) = run_drop(&mvs_medi);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(kept, mvs_medi);
+        let canon = ref_shaper.canonical_positioned_units(&kept).unwrap();
+        assert_eq!(
+            canon,
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::Aa,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::N,
+                WrittenUnit::Zwj,
+            ]
+        );
+        let norm = ref_shaper
+            .normalize_positioned_written_units(&kept)
+            .unwrap();
+        assert!(norm.contains("\u{180E}\u{200D}"), "norm={norm:?}");
+        assert!(norm.ends_with('\u{200D}'), "norm={norm:?}");
+        assert_eq!(ref_shaper.shape(&norm).unwrap(), canon);
+
+        // 3. Mvs + Aa:fina: `[T:init, A:medi, L:fina, Mvs:control, Aa:fina]` keeps `Mvs` and folds to `"ᠲᠠᠯ\u{180E}ᠠ"`.
+        let mvs_aa_fina = [
+            p(WrittenUnit::T, UnitPosition::Init),
+            p(WrittenUnit::A, UnitPosition::Medi),
+            p(WrittenUnit::L, UnitPosition::Fina),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::Aa, UnitPosition::Fina),
+        ];
+        let (kept, diag) = run_drop(&mvs_aa_fina);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(kept, mvs_aa_fina);
+        let canon = ref_shaper.canonical_positioned_units(&kept).unwrap();
+        assert_eq!(
+            canon,
+            vec![
+                WrittenUnit::T,
+                WrittenUnit::A,
+                WrittenUnit::L,
+                WrittenUnit::Mvs,
+                WrittenUnit::Aa,
+            ]
+        );
+        let norm = ref_shaper
+            .normalize_positioned_written_units(&kept)
+            .unwrap();
+        assert_eq!(norm, "ᠲᠠᠯ\u{180E}ᠠ");
+        assert_eq!(ref_shaper.shape(&norm).unwrap(), canon);
+
+        // 4. Mvs + A:fina: `[T:init, A:medi, L:fina, Mvs:control, A:fina]` keeps `Mvs` and `Zwj`.
+        let mvs_a_fina = [
+            p(WrittenUnit::T, UnitPosition::Init),
+            p(WrittenUnit::A, UnitPosition::Medi),
+            p(WrittenUnit::L, UnitPosition::Fina),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::A, UnitPosition::Fina),
+        ];
+        let (kept, diag) = run_drop(&mvs_a_fina);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(kept, mvs_a_fina);
+        let canon = ref_shaper.canonical_positioned_units(&kept).unwrap();
+        assert_eq!(
+            canon,
+            vec![
+                WrittenUnit::T,
+                WrittenUnit::A,
+                WrittenUnit::L,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::A,
+            ]
+        );
+        let norm = ref_shaper
+            .normalize_positioned_written_units(&kept)
+            .unwrap();
+        assert_eq!(norm, "ᠲᠠᠯ\u{180E}\u{200D}ᠠ\u{180C}");
+        assert_eq!(ref_shaper.shape(&norm).unwrap(), canon);
+
+        // 5. Mvs + Nirugu (+ Aa:fina and trailing Nirugu): keeps both controls with 0 chain breaks.
+        let mvs_nirugu_aa = [
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::Nirugu, UnitPosition::Control),
+            p(WrittenUnit::Aa, UnitPosition::Fina),
+        ];
+        let (kept, diag) = run_drop(&mvs_nirugu_aa);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(kept, mvs_nirugu_aa);
+        let canon = ref_shaper.canonical_positioned_units(&kept).unwrap();
+        assert_eq!(
+            canon,
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::Aa,
+                WrittenUnit::Mvs,
+                WrittenUnit::Nirugu,
+                WrittenUnit::Aa,
+            ]
+        );
+        let norm = ref_shaper
+            .normalize_positioned_written_units(&kept)
+            .unwrap();
+        assert!(norm.contains("\u{180E}\u{180A}"), "norm={norm:?}");
+        assert_eq!(ref_shaper.shape(&norm).unwrap(), canon);
+
+        let mvs_nirugu_end = [
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::Nirugu, UnitPosition::Control),
+        ];
+        let (kept, diag) = run_drop(&mvs_nirugu_end);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(kept, mvs_nirugu_end);
+        let canon = ref_shaper.canonical_positioned_units(&kept).unwrap();
+        assert_eq!(
+            canon,
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::Aa,
+                WrittenUnit::Mvs,
+                WrittenUnit::Nirugu,
+            ]
+        );
+        let norm = ref_shaper
+            .normalize_positioned_written_units(&kept)
+            .unwrap();
+        assert!(norm.ends_with("\u{180E}\u{180A}"), "norm={norm:?}");
+        assert_eq!(ref_shaper.shape(&norm).unwrap(), canon);
+    }
+
+    #[test]
+    fn drop_stray_mvs_drops_redundant_and_defensive_trailing_mvs() {
+        // 1. Mvs + Aa:isol -> dropped silently.
+        let mvs_aa_isol = [
+            p(WrittenUnit::A, UnitPosition::Init),
+            p(WrittenUnit::N, UnitPosition::Fina),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::Aa, UnitPosition::Isol),
+        ];
+        let (kept, diag) = run_drop(&mvs_aa_isol);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(
+            kept,
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::N, UnitPosition::Fina),
+                p(WrittenUnit::Aa, UnitPosition::Isol),
+            ]
+        );
+
+        // 2. Consecutive Mvs -> deduplicated silently.
+        let dup_mvs = [
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::O, UnitPosition::Init),
+            p(WrittenUnit::A, UnitPosition::Fina),
+        ];
+        let (kept, diag) = run_drop(&dup_mvs);
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(
+            kept,
+            vec![
+                p(WrittenUnit::A, UnitPosition::Isol),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::O, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+            ]
+        );
+
+        // 3. Defensive fallback: trailing `Mvs` passed directly to `drop_stray_mvs` is dropped and reported.
+        let trailing = [
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+        ];
+        let (kept, diag) = run_drop(&trailing);
+        assert_eq!(kept, vec![p(WrittenUnit::A, UnitPosition::Isol)]);
+        assert_eq!(diag.chain_break_count, 1);
+        assert!(
+            diag.issues.iter().any(|i| matches!(
+                i,
+                DiagnosticIssue::ChainPositionBreak { cluster: 1, detail }
+                    if detail == "dangling Mvs control at end of Mongolian run"
+            )),
+            "unexpected diagnostics: {diag:?}"
+        );
+
+        // 4. `RunBuilder::flush` detaches run-trailing `Mvs` as `U+202F` with clean diagnostics.
+        let chars = ['ᠠ', '\u{180E}'];
+        let mut builder = RunBuilder::new(&chars, true);
+        let a_slots = Slots::Single([
+            p(WrittenUnit::A, UnitPosition::Isol),
+            p(WrittenUnit::A, UnitPosition::Init),
+            p(WrittenUnit::A, UnitPosition::Medi),
+            p(WrittenUnit::A, UnitPosition::Fina),
+        ]);
+        push_letter(
+            builder.tokens(0..1),
+            Letter {
+                cluster: 0,
+                slots: a_slots,
+                joins_left: false,
+                joins_right: false,
+                defect: None,
+            },
+            false,
+        );
+        builder.tokens(1..2).push(Token::Mvs(1));
+        let (runs, diag) = builder.finish();
+        assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(runs.len(), 2);
+        assert!(matches!(
+            &runs[0],
+            Run::Mongolian { units, .. } if units == &[p(WrittenUnit::A, UnitPosition::Isol)]
+        ));
+        assert!(matches!(&runs[1], Run::Passthrough(s) if s == "\u{202F}"));
+    }
 }

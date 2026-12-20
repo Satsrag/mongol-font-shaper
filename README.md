@@ -21,8 +21,8 @@ The **same Unicode codepoint sequence** often renders completely different visua
 `mongol-font-shaper` solves this cleanly in pure Rust:
 
 1. **Arbitrary External Font Shaping (`Shaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52 fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
-2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.0` with `default-features = false`):
-   - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.0`;
+2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.1` with `default-features = false`):
+   - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.1`;
    - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
    - `String` (`Shaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
 3. **Multi-Font Defect Detection & Corpus Voting (`ShaperPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), unconsumed dotted-circle variation selectors (`VisibleFvs`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `ShaperPool::detect_corpus`.
@@ -58,8 +58,8 @@ Built-in JSON profiles can be loaded via `FontProfile::builtin_by_id(id)` or CLI
 
 Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots — `isol`, `init`, `medi`, and `fina` — rather than a single unit list with a legacy `Join` / `joining` flag. At shaping time, `Shaper` splits runs on `Mvs` / `U+200C` (`ZWNJ`), joins across `Nirugu` / `U+200D` (`ZWJ`), and picks the exact `(connects_left, connects_right)` slot for every glyph.
 
-- **`kind: "units"`**: Requires non-empty `forms: { isol, init, medi, fina }` containing letter `PositionedWrittenUnit` tokens (`<Unit>:<isol|init|medi|fina>`). Explicit `Zwj`/`Zwnj` and control tokens are rejected inside letter slots (`mongol-norm 0.5.0`).
-- **`kind: "control"`**: Structural Mongolian controls using `control: "Mvs"` or `control: "Nirugu"` (redundant `Mvs` before chachlag `Aa:isol` is normalized automatically for `mongol-norm 0.5.0`; legacy `"Zwnj"` control rules in older drafts are handled purely as subchain/segment breaks).
+- **`kind: "units"`**: Requires non-empty `forms: { isol, init, medi, fina }` containing letter `PositionedWrittenUnit` tokens (`<Unit>:<isol|init|medi|fina>`). Explicit `Zwj`/`Zwnj` and control tokens are rejected inside letter slots (`mongol-norm 0.5.1`).
+- **`kind: "control"`**: Structural Mongolian controls using `control: "Mvs"` or `control: "Nirugu"` (redundant `Mvs` before chachlag `Aa:isol` is normalized automatically for `mongol-norm 0.5.1`; legacy `"Zwnj"` control rules in older drafts are handled purely as subchain/segment breaks).
 - **`kind: "silent"` / `"visible_fvs"` / `"passthrough"` / `"not_def"`**: Used for consumed zero-ink helpers (effective FVS, `zwj`, `zwnj`, `nirugu.extend`), visible unconsumed FVS placeholders, passthrough punctuation, and `.notdef`.
 
 ```json

@@ -80,9 +80,9 @@ dependencies = [
 
 [[package]]
 name = "mongol-norm"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "146045cf01723f2c438e538b843a6c69a52b6f05dff143000b9fb0f46c4ed83d"
+checksum = "d94de73e1f28088625c0a5855753c25fb0a44ea10f6d544fc7c9a572404c8652"
 
 [[package]]
 name = "once_cell"
