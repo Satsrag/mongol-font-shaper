@@ -2822,18 +2822,31 @@ const fn utn(unit: WrittenUnit, pos: UnitPosition) -> PositionedWrittenUnit {
     PositionedWrittenUnit::new(unit, pos)
 }
 
-/// Verify all 44 `MenkShape` variants and all 236 Menk PUA codepoints (`U+E264..=U+E34F`),
+/// Verify all 45 `MenkShape` variants and all 236 Menk PUA codepoints (`U+E264..=U+E34F`),
 /// confirming `39` `only_init`, `48` `only_fina`, `mongol-norm 0.5.0` normalization, and
 /// clean shaping through `Shaper::builtin_menk_pua()`.
 ///
-/// 校验全部 44 种 `MenkShape` 基础字形与全部 236 个蒙科立码位（`U+E264..=U+E34F`）的一致性、
+/// 校验全部 45 种 `MenkShape` 基础字形与全部 236 个蒙科立码位（`U+E264..=U+E34F`）的一致性、
 /// 首尾约束计数（`39` `only_init`、`48` `only_fina`）、`mongol-norm 0.5.0` 可归一化性，以及
 /// `Shaper::builtin_menk_pua()` 的完整塑形表现。
 #[test]
-fn all_236_menk_codepoints_and_44_shapes_are_consistent() {
-    assert_eq!(MenkShape::ALL.len(), 44);
+fn all_236_menk_codepoints_and_45_shapes_are_consistent() {
+    assert_eq!(MenkShape::ALL.len(), 45);
     for &shape in MenkShape::ALL {
         assert!(!shape.name().is_empty());
+    }
+    assert_eq!(MenkShape::Nirugu.name(), "Nirugu");
+    assert!(menk_pua::menk_char_shapes('\u{E23E}').is_none());
+    for pos in [
+        mongol_norm::Position::Isol,
+        mongol_norm::Position::Init,
+        mongol_norm::Position::Medi,
+        mongol_norm::Position::Fina,
+    ] {
+        assert_eq!(
+            MenkShape::Nirugu.to_utn57(pos),
+            utn(WrittenUnit::Nirugu, UnitPosition::Control)
+        );
     }
 
     let ref_shaper = utn57_shaper();
@@ -3122,19 +3135,70 @@ fn menk_pua_exhaustive_236_char_aa_split_partition() {
         assert_eq!(out.value, *expected, "spot case {word:?}");
     }
 
-    // `MenkShape::Aa` has nothing attached on the left at `Position::Init`, so it maps to `Aa:isol`
-    // (e.g. `Aa + Nirugu` -> `[Aa:isol, Nirugu:control]`).
+    // `MenkShape::Aa` has nothing attached on the left at `Position::Init`, so it maps to `Aa:isol`,
+    // and as an `only_fina` char it stays detached before `Nirugu` (`Aa + Nirugu` ->
+    // `[Aa:isol, Nirugu:control]`, clean diagnostics).
     assert_eq!(
         MenkShape::Aa.to_utn57(mongol_norm::Position::Init),
         utn(WrittenUnit::Aa, UnitPosition::Isol)
     );
     let aa_nirugu = shaper.shape_positioned("\u{E269}\u{E23E}").unwrap();
+    assert!(
+        aa_nirugu.diagnostics.is_clean(),
+        "{:?}",
+        aa_nirugu.diagnostics
+    );
     assert_eq!(
         aa_nirugu.value,
         vec![
             utn(WrittenUnit::Aa, UnitPosition::Isol),
             utn(WrittenUnit::Nirugu, UnitPosition::Control),
         ]
+    );
+
+    // Interior and leading Menk PUA `Nirugu` joins open neighbors cleanly, while `Nirugu + A_INIT`
+    // starts a fresh chain and `shape_glyphs` still reports `CompiledGlyph::Control(Nirugu)`.
+    for (word, expected) in [
+        (
+            "\u{E23E}\u{E269}",
+            vec![
+                utn(WrittenUnit::Nirugu, UnitPosition::Control),
+                utn(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        (
+            "\u{E23E}\u{E267}",
+            vec![
+                utn(WrittenUnit::Nirugu, UnitPosition::Control),
+                utn(WrittenUnit::A, UnitPosition::Init),
+            ],
+        ),
+        (
+            "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E23E}\u{E268}",
+            vec![
+                utn(WrittenUnit::B, UnitPosition::Init),
+                utn(WrittenUnit::A, UnitPosition::Medi),
+                utn(WrittenUnit::Nirugu, UnitPosition::Control),
+                utn(WrittenUnit::R, UnitPosition::Medi),
+                utn(WrittenUnit::Nirugu, UnitPosition::Control),
+                utn(WrittenUnit::A, UnitPosition::Fina),
+            ],
+        ),
+    ] {
+        let out = shaper.shape_positioned(word).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "Menk Nirugu case {word:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.value, expected, "Menk Nirugu case {word:?}");
+    }
+    let menk_nirugu_glyphs = shaper.shape_glyphs("\u{E23E}").unwrap();
+    assert_eq!(menk_nirugu_glyphs.len(), 1);
+    assert_eq!(menk_nirugu_glyphs[0].glyph_name.as_deref(), Some("Nirugu"));
+    assert_eq!(
+        menk_nirugu_glyphs[0].entry,
+        CompiledGlyph::Control(WrittenUnit::Nirugu)
     );
 
     // Menk PUA `MenkShape::K` (`U+E333..=U+E334`, `U+E336..=U+E33A`, `U+E33C..=U+E33E`) and
@@ -3882,13 +3946,19 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         );
     }
 
-    // `ZCodeShape::Aa` has nothing attached on the left at `Position::Init`, so it maps to `Aa:isol`
-    // (e.g. `Aa + Nirugu` -> `[Aa:isol, Nirugu:control]`).
+    // `ZCodeShape::Aa` has nothing attached on the left at `Position::Init`, so it maps to `Aa:isol`,
+    // and as an `only_fina` shape it stays detached before `Nirugu` (`Aa + Nirugu` ->
+    // `[Aa:isol, Nirugu:control]`, clean diagnostics).
     assert_eq!(
         ZCodeShape::Aa.to_utn57(mongol_norm::Position::Init),
         PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
     );
     let aa_nirugu = shaper.shape_positioned("\u{1868}\u{186E}").unwrap();
+    assert!(
+        aa_nirugu.diagnostics.is_clean(),
+        "{:?}",
+        aa_nirugu.diagnostics
+    );
     assert_eq!(
         aa_nirugu.value,
         vec![
@@ -3934,6 +4004,7 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         ZCodeShape::I_FINA.to_utn57(mongol_norm::Position::Fina),
         PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Fina)
     );
+    // `I_FINA` is `only_fina`, so `I_FINA + Nirugu` stays detached as `[I:isol, Nirugu:control]`.
     let i_fina_nirugu = shaper.shape_positioned("\u{186B}\u{186E}").unwrap();
     assert!(
         i_fina_nirugu.diagnostics.is_clean(),
@@ -3943,9 +4014,59 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     assert_eq!(
         i_fina_nirugu.value,
         vec![
-            PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Isol),
             PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
         ]
+    );
+
+    // `Nirugu + A_INIT` starts a fresh chain on `A_INIT`, interior/leading `Nirugu` joins open
+    // neighbors cleanly, and `shape_glyphs` reports `CompiledGlyph::Control(Nirugu)` for `U+186E`.
+    for (word, expected) in [
+        (
+            "\u{186E}\u{1865}",
+            vec![
+                PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+                PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            ],
+        ),
+        (
+            "\u{186E}\u{1868}",
+            vec![
+                PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+                PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        (
+            "\u{1898}\u{186E}\u{1868}",
+            vec![
+                PositionedWrittenUnit::new(WrittenUnit::T, UnitPosition::Init),
+                PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+                PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        (
+            "\u{1865}\u{186E}\u{1868}",
+            vec![
+                PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+                PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+                PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+    ] {
+        let out = shaper.shape_positioned(word).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "ZCode Nirugu case {word:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.value, expected, "ZCode Nirugu case {word:?}");
+    }
+    let zcode_nirugu_glyphs = shaper.shape_glyphs("\u{186E}").unwrap();
+    assert_eq!(zcode_nirugu_glyphs.len(), 1);
+    assert_eq!(zcode_nirugu_glyphs[0].glyph_name.as_deref(), Some("Nirugu"));
+    assert_eq!(
+        zcode_nirugu_glyphs[0].entry,
+        CompiledGlyph::Control(WrittenUnit::Nirugu)
     );
 
     // Stray `Tail` (`U+1866`) without a combinable predecessor falls back to `Nirugu:Control` with

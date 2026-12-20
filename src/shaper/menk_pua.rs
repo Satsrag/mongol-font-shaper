@@ -95,12 +95,15 @@ pub const fn menk_pua_punctuation(ch: char) -> Option<char> {
     }
 }
 
-/// Single-character Menk glyph shape (`44` distinct shapes in `U+E264..=U+E34F`).
+/// Single-character Menk glyph shape (`45` distinct shapes: `Nirugu` `U+E23E` plus `44` letter
+/// shapes in `U+E264..=U+E34F`).
 ///
-/// 孟克编码单字符基础字形（共 `44` 种，位于 `U+E264..=U+E34F`）。
+/// 孟克编码单字符基础字形（共 `45` 种：`Nirugu` `U+E23E` 与位于 `U+E264..=U+E34F` 的 `44` 种字母字形）。
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MenkShape {
+    /// `Nirugu`: `''` (`U+E23E`).
+    Nirugu,
     /// `A_INIT`: `''` (`U+E267`).
     A_INIT,
     /// `A_FINA`: `''` (`U+E268`).
@@ -192,10 +195,11 @@ pub enum MenkShape {
 }
 
 impl MenkShape {
-    /// All 44 single-character Menk shapes.
+    /// All 45 single-character Menk shapes.
     ///
-    /// 全部 44 种孟克单字符基础字形。
+    /// 全部 45 种孟克单字符基础字形。
     pub const ALL: &'static [Self] = &[
+        Self::Nirugu,
         Self::A_INIT,
         Self::A_FINA,
         Self::Aa,
@@ -242,11 +246,12 @@ impl MenkShape {
         Self::Rh,
     ];
 
-    /// Key name in `menk_shape_map.json`.
+    /// Key name in `menk_shape_map.json` (plus `"Nirugu"` for `U+E23E`).
     ///
-    /// 在 `menk_shape_map.json` 中对应的键名。
+    /// 在 `menk_shape_map.json` 中对应的键名（外加 `U+E23E` 对应的 `"Nirugu"`）。
     pub const fn name(self) -> &'static str {
         match self {
+            Self::Nirugu => "Nirugu",
             Self::A_INIT => "A_INIT",
             Self::A_FINA => "A_FINA",
             Self::Aa => "Aa",
@@ -299,6 +304,9 @@ impl MenkShape {
     /// 根据 `menk-to-utn57` 四位置槽位表将 `(self, position)` 映射为 UTN #57 [`PositionedWrittenUnit`]。
     pub const fn to_utn57(self, position: Position) -> PositionedWrittenUnit {
         match (self, position) {
+            (Self::Nirugu, _) => {
+                PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control)
+            }
             (Self::A_INIT, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
             (Self::A_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
             (Self::Aa, Position::Isol | Position::Init) => {
@@ -870,7 +878,7 @@ impl BuiltinTable for MenkPua {
         if let Some(shapes) = menk_char_shapes(ch) {
             Some(NativeChar::Letters(shapes))
         } else if is_menk_pua_nirugu(ch) {
-            Some(NativeChar::Nirugu)
+            Some(NativeChar::Letters(&[MenkShape::Nirugu]))
         } else if is_menk_pua_nnbsp(ch) {
             Some(NativeChar::Nnbsp)
         } else {
@@ -908,6 +916,12 @@ impl BuiltinTable for MenkPua {
     }
 
     fn describe_letters(shapes: Self::Letters) -> (String, CompiledGlyph) {
+        if shapes == [MenkShape::Nirugu] {
+            return (
+                "Nirugu".to_owned(),
+                CompiledGlyph::Control(WrittenUnit::Nirugu),
+            );
+        }
         let names: Vec<_> = shapes.iter().map(|s| s.name()).collect();
         let letters: Vec<_> = shapes
             .iter()

@@ -5,9 +5,9 @@
 //! ZCode / Z52 编码（`U+1865..=U+18AA` 共 52 个无重复字形码位 + `U+184F..=U+1863` 共 21 个
 //! 重载标点码位）纯 Rust 免字体、免 JSON 直转 UTN #57 [`PositionedWrittenUnit`] 模块。
 //!
-//! Unlike Menksoft PUA (which encodes 236 contextual PUA clones that collapse into 44 representative
-//! shapes), ZCode (`Z52`) has **zero duplicate glyph codepoints** — each of the 52 glyph codepoints
-//! maps 1-to-1 to its own atomic [`ZCodeShape`] variant.
+//! Unlike Menksoft PUA (which encodes 236 contextual PUA clones + `U+E23E` Nirugu that collapse into
+//! 45 representative shapes), ZCode (`Z52`) has **zero duplicate glyph codepoints** — each of the 52
+//! glyph codepoints maps 1-to-1 to its own atomic [`ZCodeShape`] variant.
 
 use std::fmt;
 
@@ -781,9 +781,7 @@ impl BuiltinTable for ZCode {
     type Letters = ZCodeShape;
 
     fn classify(ch: char) -> Option<NativeChar<Self::Letters>> {
-        if is_zcode_nirugu(ch) {
-            Some(NativeChar::Nirugu)
-        } else if let Some(shape) = ZCodeShape::from_char(ch) {
+        if let Some(shape) = ZCodeShape::from_char(ch) {
             Some(NativeChar::Letters(shape))
         } else if ch == '\u{202F}' {
             Some(NativeChar::Nnbsp)
@@ -836,6 +834,12 @@ impl BuiltinTable for ZCode {
     }
 
     fn describe_letters(shape: Self::Letters) -> (String, CompiledGlyph) {
+        if shape == ZCodeShape::Nirugu {
+            return (
+                "Nirugu".to_owned(),
+                CompiledGlyph::Control(WrittenUnit::Nirugu),
+            );
+        }
         let slots = single_slots(|pos| shape.to_utn57(pos));
         (shape.name().to_owned(), compiled_units(&[slots]))
     }
