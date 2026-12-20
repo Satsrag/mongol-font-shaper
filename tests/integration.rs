@@ -3121,6 +3121,81 @@ fn menk_pua_exhaustive_236_char_aa_split_partition() {
         );
         assert_eq!(out.value, *expected, "spot case {word:?}");
     }
+
+    // `MenkShape::Aa` has nothing attached on the left at `Position::Init`, so it maps to `Aa:isol`
+    // (e.g. `Aa + Nirugu` -> `[Aa:isol, Nirugu:control]`).
+    assert_eq!(
+        MenkShape::Aa.to_utn57(mongol_norm::Position::Init),
+        utn(WrittenUnit::Aa, UnitPosition::Isol)
+    );
+    let aa_nirugu = shaper.shape_positioned("\u{E269}\u{E23E}").unwrap();
+    assert_eq!(
+        aa_nirugu.value,
+        vec![
+            utn(WrittenUnit::Aa, UnitPosition::Isol),
+            utn(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+
+    // Menk PUA `MenkShape::K` (`U+E333..=U+E334`, `U+E336..=U+E33A`, `U+E33C..=U+E33E`) and
+    // `MenkShape::K_FINA` (`U+E335`, `U+E33B`) map directly to `WrittenUnit::K2` (`ᠺ` U+183A),
+    // while `U+E325` (`r` bow) at `Fina` still yields `R:fina` before `Aa`.
+    for ch in [
+        '\u{E333}', '\u{E334}', '\u{E336}', '\u{E337}', '\u{E338}', '\u{E339}', '\u{E33A}',
+        '\u{E33C}', '\u{E33D}', '\u{E33E}',
+    ] {
+        let word = format!("{ch}\u{E26C}\u{E269}");
+        let norm = shaper.normalize_text(&word).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "U+{:04X}: {:?}",
+            ch as u32,
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.starts_with('\u{183A}'),
+            "U+{:04X} -> {:?}",
+            ch as u32,
+            norm.value
+        );
+    }
+    for ch in ['\u{E335}', '\u{E33B}'] {
+        let word = format!("\u{E267}{ch}");
+        let norm = shaper.normalize_text(&word).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "U+{:04X}: {:?}",
+            ch as u32,
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.ends_with('\u{183A}'),
+            "U+{:04X} -> {:?}",
+            ch as u32,
+            norm.value
+        );
+    }
+
+    let sara = shaper
+        .shape_positioned("\u{E2FD}\u{E26C}\u{E325}\u{E26A}")
+        .unwrap();
+    assert!(sara.diagnostics.is_clean(), "{:?}", sara.diagnostics);
+    assert_eq!(
+        sara.value,
+        vec![
+            utn(WrittenUnit::S, UnitPosition::Init),
+            utn(WrittenUnit::A, UnitPosition::Medi),
+            utn(WrittenUnit::R, UnitPosition::Fina),
+            utn(WrittenUnit::Aa, UnitPosition::Isol),
+        ]
+    );
+    assert_eq!(
+        shaper
+            .normalize_text("\u{E2FD}\u{E26C}\u{E325}\u{E26A}")
+            .unwrap()
+            .value,
+        "ᠰᠠᠷ\u{180E}ᠠ"
+    );
 }
 
 /// Test `Shaper::builtin_menk_pua()` (zero font file, zero JSON profile), `ShaperPool::push_menk_pua`,
@@ -3596,7 +3671,7 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         ("\u{1876}\u{186A}\u{1868}", "P:init A:medi Aa:fina"), // 'ᡶᡪᡨ' `pa` (`ᠫᠠ`)
         ("\u{188A}\u{186A}\u{1868}", "G:init A:medi Aa:fina"), // 'ᢊᡪᡨ' `ge` (`ᠭᠡ`)
         ("\u{18A1}\u{186A}\u{1868}", "F:init A:medi Aa:fina"), // 'ᢡᡪᡨ' `fa` (`ᠹᠠ`)
-        ("\u{18A4}\u{186A}\u{1868}", "K:init A:medi Aa:fina"), // 'ᢤᡪᡨ' `ka` (`ᠺᠠ`)
+        ("\u{18A4}\u{186A}\u{1868}", "K2:init A:medi Aa:fina"), // 'ᢤᡪᡨ' `ka` (`ᠺᠠ`)
         (
             "\u{1865}\u{188A}\u{186A}\u{1897}\u{186C}\u{186C}\u{1868}",
             "A:init G:medi A:medi Sh:medi I:medi I:medi Aa:fina",
@@ -3658,12 +3733,13 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         ("\u{1877}\u{186D}\u{1866}", "P:init Ue:fina"), // `poe`/`pue`
         ("\u{188B}\u{186D}\u{1866}", "G:init Ue:fina"), // `goe`/`gue`
         ("\u{18A2}\u{186D}\u{1866}", "F:init Ue:fina"), // `foe`/`fue`
-        ("\u{18A5}\u{186D}\u{1866}", "K:init Ue:fina"), // `koe`/`kue`
+        ("\u{18A5}\u{186D}\u{1866}", "K2:init Ue:fina"), // `koe`/`kue`
         ("\u{1873}\u{186C}\u{1866}", "B:init I:fina"),  // `bi`
         ("\u{1876}\u{186C}\u{1866}", "P:init I:fina"),  // `pi`
         ("\u{188A}\u{186C}\u{1866}", "G:init I:fina"),  // `gi`
         ("\u{18A1}\u{186C}\u{1866}", "F:init I:fina"),  // `fi`
-        ("\u{18A4}\u{186C}\u{1866}", "K:init I:fina"),  // `ki`
+        ("\u{18A4}\u{186C}\u{1866}", "K2:init I:fina"), // `ki`
+        ("\u{1865}\u{18A3}", "A:init K2:fina"),         // `ak` (`ᠠᠺ`)
         ("\u{1874}\u{186D}", "B:init O:fina"),          // `bo`
         (
             "\u{188B}\u{186D}\u{186C}\u{186B}",
@@ -3679,6 +3755,7 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         ("\u{1865}\u{18A8}\u{1866}", "A:init Hr:fina"), // `ahr`
         ("\u{1865}\u{18AA}\u{1866}", "A:init Rh:fina"), // `arh`
         // Nirugu (`U+186E` 'ᡮ') spine preservation
+        ("\u{186E}\u{1868}", "Nirugu Aa:fina"), // 'ᡮᡨ' (`᠊ᠠ`)
         ("\u{1865}\u{186E}\u{1868}", "A:init Nirugu Aa:fina"), // 'ᡥᡮᡨ'
         ("\u{1898}\u{186E}\u{1868}", "T:init Nirugu Aa:fina"), // 'ᢘᡮᡨ' (`ᠲ᠊ᠠ`)
     ];
@@ -3781,9 +3858,144 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         .unwrap();
     assert_eq!(mvs_rejected.diagnostics.notdef_count, 1);
 
-    // Stray `Tail` (`U+1866`) without a combinable predecessor flags `ChainPositionBreak`.
+    // ZCode `K` / `K_ROUND` / `K_FINA` (`U+18A3..=U+18A5`) normalize to `ᠺ` (`U+183A`, `K2`), not `ᠻ` (`U+183B`).
+    for zcode_k2 in [
+        "\u{18A4}\u{186A}\u{1868}",
+        "\u{18A5}\u{186D}\u{1866}",
+        "\u{1865}\u{18A3}",
+    ] {
+        let norm = shaper.normalize_text(zcode_k2).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "{zcode_k2:?}: {:?}",
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.contains('\u{183A}'),
+            "{zcode_k2:?} -> {:?}",
+            norm.value
+        );
+        assert!(
+            !norm.value.contains('\u{183B}'),
+            "{zcode_k2:?} -> {:?}",
+            norm.value
+        );
+    }
+
+    // `ZCodeShape::Aa` has nothing attached on the left at `Position::Init`, so it maps to `Aa:isol`
+    // (e.g. `Aa + Nirugu` -> `[Aa:isol, Nirugu:control]`).
+    assert_eq!(
+        ZCodeShape::Aa.to_utn57(mongol_norm::Position::Init),
+        PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol)
+    );
+    let aa_nirugu = shaper.shape_positioned("\u{1868}\u{186E}").unwrap();
+    assert_eq!(
+        aa_nirugu.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+
+    // `B_ROUND` shares `B`'s 4-slot mapping (`U:isol / B:init / B:medi / U:fina`), and both
+    // `G_ROUND` and `I_FINA` share `G`'s 4-slot mapping (`I:isol / G:init / G:medi / I:fina`).
+    for pos in [
+        mongol_norm::Position::Isol,
+        mongol_norm::Position::Init,
+        mongol_norm::Position::Medi,
+        mongol_norm::Position::Fina,
+    ] {
+        assert_eq!(
+            ZCodeShape::B_ROUND.to_utn57(pos),
+            ZCodeShape::B.to_utn57(pos)
+        );
+        assert_eq!(
+            ZCodeShape::G_ROUND.to_utn57(pos),
+            ZCodeShape::G.to_utn57(pos)
+        );
+        assert_eq!(
+            ZCodeShape::I_FINA.to_utn57(pos),
+            ZCodeShape::G.to_utn57(pos)
+        );
+    }
+    assert_eq!(
+        ZCodeShape::I_FINA.to_utn57(mongol_norm::Position::Isol),
+        PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Isol)
+    );
+    assert_eq!(
+        ZCodeShape::I_FINA.to_utn57(mongol_norm::Position::Init),
+        PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Init)
+    );
+    assert_eq!(
+        ZCodeShape::I_FINA.to_utn57(mongol_norm::Position::Medi),
+        PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Medi)
+    );
+    assert_eq!(
+        ZCodeShape::I_FINA.to_utn57(mongol_norm::Position::Fina),
+        PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Fina)
+    );
+    let i_fina_nirugu = shaper.shape_positioned("\u{186B}\u{186E}").unwrap();
+    assert!(
+        i_fina_nirugu.diagnostics.is_clean(),
+        "{:?}",
+        i_fina_nirugu.diagnostics
+    );
+    assert_eq!(
+        i_fina_nirugu.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::G, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+
+    // Stray `Tail` (`U+1866`) without a combinable predecessor falls back to `Nirugu:Control` with
+    // exactly one `ChainPositionBreak` (`StrayZCodeTail`, no spurious `A:Fina` start break) and
+    // remains strictly `only_fina` (never acting as a right-joining `Nirugu`).
     let stray_tail = shaper.shape_positioned("\u{1866}").unwrap();
-    assert!(stray_tail.diagnostics.chain_break_count > 0);
+    assert_eq!(
+        stray_tail.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::Nirugu,
+            UnitPosition::Control
+        )]
+    );
+    assert_eq!(stray_tail.diagnostics.chain_break_count, 1);
+    let stray_tail_norm = shaper.normalize_text("\u{1866}").unwrap();
+    assert_eq!(stray_tail_norm.value, "\u{180A}");
+    assert_eq!(stray_tail_norm.diagnostics.chain_break_count, 1);
+
+    // `A_INIT + Tail` (non-combinable predecessor): `[A:init, Nirugu:Control]` with 1 chain break.
+    let a_init_tail = shaper.shape_positioned("\u{1865}\u{1866}").unwrap();
+    assert_eq!(
+        a_init_tail.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+        ]
+    );
+    assert_eq!(a_init_tail.diagnostics.chain_break_count, 1);
+
+    // Stray `Tail + I`: stray `Tail` does NOT pull `I` into joining left (`I:init`, not `I:medi`).
+    let tail_i = shaper.shape_positioned("\u{1866}\u{186C}").unwrap();
+    assert_eq!(
+        tail_i.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+            PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Init),
+        ]
+    );
+    assert_eq!(tail_i.diagnostics.chain_break_count, 1);
+
+    // Stray `Tail + Aa`: `[Nirugu:Control, Aa:isol]` (also covered by the 52-char partition test).
+    let tail_aa = shaper.shape_positioned("\u{1866}\u{1868}").unwrap();
+    assert_eq!(
+        tail_aa.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+        ]
+    );
+    assert_eq!(tail_aa.diagnostics.chain_break_count, 1);
 }
 
 /// Exhaustively verify the owner-approved 52-character `Aa` (`U+1868` 'ᡨ') partition

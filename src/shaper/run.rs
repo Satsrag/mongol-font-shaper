@@ -85,10 +85,12 @@ pub(super) struct Letter<'a> {
 
 impl Letter<'_> {
     pub(super) fn is_nirugu(&self) -> bool {
-        matches!(
-            self.slots,
-            Slots::Single([unit, ..]) if unit.unit == WrittenUnit::Nirugu
-        )
+        // Exclude defective letters (e.g. stray ZCode `Tail` using `Nirugu:Control` fallback).
+        self.defect.is_none()
+            && matches!(
+                self.slots,
+                Slots::Single([unit, ..]) if unit.unit == WrittenUnit::Nirugu
+            )
     }
 }
 
