@@ -14,7 +14,7 @@ use std::fmt;
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
 use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
-use super::run::{Defect, Letter, Slots, Token};
+use super::run::{push_letter, Defect, Letter, Slots, Token};
 use crate::profile::CompiledGlyph;
 
 /// Translate one of the 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) to its
@@ -826,22 +826,27 @@ impl BuiltinTable for ZCode {
             let fused = self.prev.and_then(ZCodeShape::combine_with_tail);
             match (fused, tokens.last_mut()) {
                 (Some(unit), Some(Token::Letter(last))) => last.slots = Slots::Single([unit; 4]),
-                _ => tokens.push(Token::Letter(Letter {
-                    cluster,
-                    slots: single_slots(|pos| shape.to_utn57(pos)),
-                    starts_subchain: self.prev.is_none(),
-                    defect: Some(Defect::StrayZCodeTail),
-                })),
+                _ => push_letter(
+                    tokens,
+                    Letter {
+                        cluster,
+                        slots: single_slots(|pos| shape.to_utn57(pos)),
+                        joins_left: false,
+                        joins_right: false,
+                        defect: Some(Defect::StrayZCodeTail),
+                    },
+                    self.prev.is_some(),
+                ),
             }
             self.prev = None;
             return;
         }
 
-        let opens_chain = self.prev.is_none()
-            || shape.is_only_init()
-            || (shape == ZCodeShape::Aa && self.prev.is_some_and(ZCodeShape::splits_before_aa));
+        let join_prev = self.prev.is_some()
+            && !shape.is_only_init()
+            && !(shape == ZCodeShape::Aa && self.prev.is_some_and(ZCodeShape::splits_before_aa));
         let slots = single_slots(|pos| shape.to_utn57(pos));
-        tokens.push(letter(cluster, slots, opens_chain));
+        push_letter(tokens, letter(cluster, slots), join_prev);
         self.prev = (!shape.is_only_fina()).then_some(shape);
     }
 

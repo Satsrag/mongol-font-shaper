@@ -12,7 +12,7 @@
 
 use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
 
-use super::run::{slot_position, Letter, RunBuilder, Slots, Token};
+use super::run::{push_letter, slot_position, Letter, RunBuilder, Slots, Token};
 use crate::profile::CompiledGlyph;
 
 const POSITIONS: [Position; 4] = [
@@ -71,16 +71,17 @@ pub(super) trait BuiltinTable: Default {
                 let tokens = builder.tokens(range);
                 let before_len = tokens.len();
                 self.push_letters(tokens, idx, ch, letters);
-                if prev_is_nirugu {
-                    if let Some(Token::Letter(first)) = tokens.get_mut(before_len) {
-                        first.starts_subchain = false;
+                if prev_is_nirugu && tokens.len() > before_len {
+                    if let [.., Token::Letter(nirugu), Token::Letter(first)] =
+                        &mut tokens[..=before_len]
+                    {
+                        nirugu.joins_right = true;
+                        first.joins_left = true;
                     }
                 }
                 return true;
             }
-            NativeChar::Nirugu => builder
-                .tokens(range)
-                .push(Token::Letter(Letter::nirugu(idx))),
+            NativeChar::Nirugu => push_letter(builder.tokens(range), Letter::nirugu(idx), true),
             NativeChar::Nnbsp => builder.tokens(range).push(Token::Mvs(idx)),
             NativeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
         }
@@ -113,13 +114,14 @@ pub(super) fn single_slots(f: impl Fn(Position) -> PositionedWrittenUnit) -> Slo
     Slots::Single(POSITIONS.map(f))
 }
 
-pub(super) fn letter<'a>(cluster: usize, slots: Slots<'a>, starts_subchain: bool) -> Token<'a> {
-    Token::Letter(Letter {
+pub(super) fn letter<'a>(cluster: usize, slots: Slots<'a>) -> Letter<'a> {
+    Letter {
         cluster,
         slots,
-        starts_subchain,
+        joins_left: false,
+        joins_right: false,
         defect: None,
-    })
+    }
 }
 
 /// The glyph of a char made of `letters`, as four positional slots: each letter takes the
