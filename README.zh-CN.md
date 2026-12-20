@@ -24,8 +24,8 @@
 
 1. **纯 Rust 任意外部字体加载与塑形 (`Shaper`)**  
    基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB`、Apple `AAT/morx` 状态机或纯 `cmap` 映射表。
-2. **三种标准输出形态 (`mongol-norm 0.5.0`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.0`，不耦合内置硬编码字库）：
-   - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.0` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
+2. **三种标准输出形态 (`mongol-norm 0.5.1`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.1`，不耦合内置硬编码字库）：
+   - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.1` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
    - **输出 2 (`Shaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
    - **输出 3 (`Shaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
 3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
@@ -64,7 +64,7 @@
 
 `FontProfile` 中的每条字母/合字映射（`kind: "units"`）均显式定义 **`isol`、`init`、`medi`、`fina` 四个非空位置槽位**（不再使用旧版单槽位 `units` + `Join` 开关）。塑形时 `Shaper` 按 `Mvs` / `U+200C`（`ZWNJ`）切分子链、跨 `Nirugu` / `U+200D`（`ZWJ`）延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 精确择取对应槽位：
 
-- **`kind: "units"`**：必填四槽位非空 `forms`（`isol` / `init` / `medi` / `fina`），槽位内仅允许带位置后缀的字母单元（如 `"Aa:isol"`、`"B:init A:fina"`），严格禁止写入 `Zwj`/`Zwnj` 或控制符（对齐 `mongol-norm 0.5.0`）。
+- **`kind: "units"`**：必填四槽位非空 `forms`（`isol` / `init` / `medi` / `fina`），槽位内仅允许带位置后缀的字母单元（如 `"Aa:isol"`、`"B:init A:fina"`），严格禁止写入 `Zwj`/`Zwnj` 或控制符（对齐 `mongol-norm 0.5.1`）。
 - **`kind: "control"`**：非位置性结构控制符，必填 `control: "Mvs"` 或 `"Nirugu"`（牙床/甩尾 `Aa:isol` 前的冗余 `Mvs` 会自动规范化折叠；历史草稿中残留的 `"Zwnj"` 控制规则仅作为子链断连边界处理）。
 - **`kind: "silent"` / `"visible_fvs"` / `"passthrough"` / `"not_def"`**：分别用于已消费的零宽辅助字形（生效 FVS、`zwj`、`zwnj`、`nirugu.extend`）、可见未消费 FVS 虚线圆圈、原样透传标点以及 `.notdef`。
 

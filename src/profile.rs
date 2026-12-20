@@ -354,7 +354,7 @@ pub fn parse_positioned_unit_token(token: &str) -> Result<PositionedWrittenUnit,
         if matches!(unit, WrittenUnit::Zwj | WrittenUnit::Zwnj) {
             return Err(Error::InvalidUnitToken {
                 token: trimmed.to_owned(),
-                reason: "explicit Zwj/Zwnj are forbidden in positioned units (mongol-norm 0.5.0) / 0.5.0 带位置单元禁止显式 Zwj/Zwnj".to_owned(),
+                reason: "explicit Zwj/Zwnj are forbidden in positioned units (mongol-norm 0.5+) / mongol-norm 0.5+ 带位置单元禁止显式 Zwj/Zwnj".to_owned(),
             });
         }
         let position = match pos_str {
@@ -389,7 +389,7 @@ pub fn parse_positioned_unit_token(token: &str) -> Result<PositionedWrittenUnit,
             }
             WrittenUnit::Zwj | WrittenUnit::Zwnj => Err(Error::InvalidUnitToken {
                 token: trimmed.to_owned(),
-                reason: "explicit Zwj/Zwnj are forbidden in positioned units (use kind=\"silent\") / 0.5.0 禁止显式 Zwj/Zwnj，请使用 silent 规则".to_owned(),
+                reason: "explicit Zwj/Zwnj are forbidden in positioned units (use kind=\"silent\") / mongol-norm 0.5+ 禁止显式 Zwj/Zwnj，请使用 silent 规则".to_owned(),
             }),
             _ => Err(Error::InvalidUnitToken {
                 token: trimmed.to_owned(),

@@ -776,17 +776,19 @@ fn calibration_server_ephemeral_port_get_and_post_save() {
     });
 }
 
-/// Test `mongol-norm 0.5.0` contracts end-to-end:
+/// Test `mongol-norm 0.5.1` contracts end-to-end:
 /// - No `ExplicitZwj` / `ExplicitZwnj` / `RedundantChachlagMvs` / `ChainPositionMismatch` in `shape_positioned`;
 /// - Direct `utn57_shaper().canonical_positioned_units` / `normalize_positioned_written_units` delegation;
 /// - `ZWNJ` breaks (`"ᠪ\u{200C}ᠠ"`, `"ᠪ\u{200C}ᠢ"`) and detached `Aa:isol` after `ZWNJ` (`"ᠳᠣᠣᠷ\u{200C}ᠠ\u{180C}"`,
 ///   `"ᠨ\u{200C}ᠠ\u{180C}"`, `"ᠪ\u{200C}ᠠ\u{180C}"`) or standalone (`"ᠠ\u{180C}"`);
 /// - Chachlag `"ᠠᠨ\u{180E}ᠠ"` / `"ᠪᠠᠶᠢᠨ\u{180E}ᠠ"` omitting redundant preceding `Mvs:control`;
 /// - NNBSP (`U+202F`) suffixes `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ"` and `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ"`;
-/// - Dangling trailing `Mvs` (`"ᠠᠨ\u{180E}"`) flagged as `ChainPositionBreak` while keeping records valid for `0.5.0`.
+/// - Trailing `Mvs` (`"ᠠᠨ\u{180E}"`) detaching cleanly as `U+202F`, and interior `Mvs` before `Nirugu`
+///   (`"ᠠᠨ\u{180E}\u{180A}ᠠ"`) preserved cleanly for `mongol-norm 0.5.1`.
 ///
-/// 端到端测试 `mongol-norm 0.5.0` 的全部契约（`ExplicitZwj`/`ExplicitZwnj` 拦截、ZWNJ 断连后如实输出 `Aa:isol`
-/// 并直通 `mongol-norm 0.5.0` 合成 `Mvs`、隔音尾 `Aa:isol` 省略冗余前导 `Mvs`、NNBSP 附加成分与悬空 `Mvs` 防护）。
+/// 端到端测试 `mongol-norm 0.5.1` 的全部契约（`ExplicitZwj`/`ExplicitZwnj` 拦截、ZWNJ 断连后如实输出 `Aa:isol`
+/// 并直通 `mongol-norm 0.5.1` 合成 `Mvs`、隔音尾 `Aa:isol` 省略冗余前导 `Mvs`、NNBSP 附加成分、末尾 `Mvs`
+/// 拆出为 `U+202F` 以及词内 `Mvs + Nirugu` 原样保留）。
 #[test]
 fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
     let shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
@@ -962,9 +964,9 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         "chachlag Aa:isol must omit redundant preceding Mvs:control: {chachlag_pos:?}"
     );
 
-    // 2. Trailing MVS (`"ᠠᠨ\u{180E}"`) detaches cleanly as `U+202F` (`RunBuilder::flush`), while an
-    //    interior dangling MVS before Nirugu (`"ᠠᠨ\u{180E}\u{180A}ᠠ"`) flags `ChainPositionBreak`
-    //    and keeps positioned records valid (`normalization_error_count == 0`).
+    // 2. Trailing MVS (`"ᠠᠨ\u{180E}"`) detaches cleanly as `U+202F` (`RunBuilder::flush`), and
+    //    interior MVS before Nirugu (`"ᠠᠨ\u{180E}\u{180A}ᠠ"`) keeps both `Mvs` and `Nirugu`
+    //    cleanly under `mongol-norm 0.5.1` with zero diagnostics.
     let trailing_mvs = shaper.normalize_text("ᠠᠨ\u{180E}").unwrap();
     assert!(
         trailing_mvs.diagnostics.is_clean(),
@@ -972,12 +974,27 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         trailing_mvs.diagnostics
     );
     assert!(trailing_mvs.value.ends_with('\u{202F}'));
-    let dangling_mvs = shaper.normalize_text("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
-    assert!(dangling_mvs.diagnostics.chain_break_count >= 1);
-    assert_eq!(dangling_mvs.diagnostics.normalization_error_count, 0);
-    let dangling_pos = shaper.shape_positioned("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
+    let mvs_nirugu_norm = shaper.normalize_text("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
+    assert!(
+        mvs_nirugu_norm.diagnostics.is_clean(),
+        "{:?}",
+        mvs_nirugu_norm.diagnostics
+    );
+    assert_eq!(
+        mvs_nirugu_norm.value,
+        ref_shaper.normalize("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap()
+    );
+    let mvs_nirugu_pos = shaper.shape_positioned("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
+    assert!(
+        mvs_nirugu_pos.diagnostics.is_clean(),
+        "{:?}",
+        mvs_nirugu_pos.diagnostics
+    );
+    assert!(mvs_nirugu_pos.value.windows(2).any(|w| w[0]
+        == PositionedWrittenUnit::new(WrittenUnit::Mvs, UnitPosition::Control)
+        && w[1] == PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control)));
     assert!(ref_shaper
-        .canonical_positioned_units(&dangling_pos.value)
+        .canonical_positioned_units(&mvs_nirugu_pos.value)
         .is_ok());
 
     // 3. Explicit `Zwj` / `Zwnj` tokens are rejected in `PositionalForms`, while legacy `"control": "Zwnj"` JSON profiles still load cleanly as subchain breaks.
@@ -4707,9 +4724,28 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
         consec_norm.diagnostics
     );
     assert_eq!(consec_norm.value, "\u{202F}\u{202F}");
-    // - Interior `Mvs` before `Nirugu`: still flagged as a dangling `Mvs` (`chain_break_count == 1`).
+    // - Interior `Mvs` before `Nirugu`: preserved cleanly with both controls under `mongol-norm 0.5.1`.
     let interior_nirugu = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ").unwrap();
-    assert_eq!(interior_nirugu.diagnostics.chain_break_count, 1);
+    assert!(
+        interior_nirugu.diagnostics.is_clean(),
+        "diagnostics: {:?}",
+        interior_nirugu.diagnostics
+    );
+    assert!(interior_nirugu.value.windows(2).any(|w| w[0]
+        == PositionedWrittenUnit::new(WrittenUnit::Mvs, UnitPosition::Control)
+        && w[1] == PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control)));
+    let interior_nirugu_norm = shaper.normalize_text("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ").unwrap();
+    assert!(
+        interior_nirugu_norm.diagnostics.is_clean(),
+        "diagnostics: {:?}",
+        interior_nirugu_norm.diagnostics
+    );
+    assert_eq!(
+        interior_nirugu_norm.value,
+        utn57_shaper()
+            .normalize("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ")
+            .unwrap()
+    );
     // - Between stem and suffix: redundant first `Mvs` is dropped, leaving one `Mvs`, 0 defects.
     let consec_word = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{202F}ᠤᠨ").unwrap();
     assert!(
@@ -6634,4 +6670,345 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
             PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),
         ]
     );
+}
+
+/// End-to-end tests verifying that `drop_stray_mvs` preserves `Mvs` before `Medi`, `Fina`, and
+/// `Nirugu:control` under `mongol-norm 0.5.1` across Unicode (`utn57`), built-in Menk PUA, and
+/// built-in ZCode shapers, while continuing to drop redundant `Mvs` before `Aa:isol`, deduplicate
+/// consecutive `Mvs`, and detach trailing `Mvs` as `U+202F`.
+#[test]
+fn mvs_before_medi_fina_and_nirugu_preserved_for_mongol_norm_051() {
+    let noto = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let menk = Shaper::builtin_menk_pua();
+    let zcode = Shaper::builtin_zcode();
+    let ref_shaper = utn57_shaper();
+
+    let p = |unit, pos| PositionedWrittenUnit::new(unit, pos);
+
+    // 1. Unicode (`utn57`): Mvs + Fina, Mvs + Medi, Mvs + Aa:fina, Mvs + A:fina, Mvs + Nirugu.
+    let unicode_cases: &[(&str, Vec<PositionedWrittenUnit>, Vec<WrittenUnit>)] = &[
+        // Mvs + Fina (`"ᠠ\u{202F}\u{200D}ᠨ"` -> undotted final NA is `A:fina`)
+        (
+            "ᠠ\u{202F}\u{200D}ᠨ",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::A, UnitPosition::Fina),
+            ],
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::A,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::A,
+            ],
+        ),
+        // Mvs + Fina dotted N (`"ᠠ\u{202F}\u{200D}ᠨ\u{180B}"` -> `N:fina`)
+        (
+            "ᠠ\u{202F}\u{200D}ᠨ\u{180B}",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::N, UnitPosition::Fina),
+            ],
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::A,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::N,
+            ],
+        ),
+        // Mvs + Medi (`"ᠠ\u{202F}\u{200D}ᠨ\u{200D}"` -> `A:medi`)
+        (
+            "ᠠ\u{202F}\u{200D}ᠨ\u{200D}",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::A, UnitPosition::Medi),
+            ],
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::A,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::A,
+                WrittenUnit::Zwj,
+            ],
+        ),
+        // Mvs + Aa:fina (`"ᠲᠠᠯ\u{180E}\u{200D}ᠠ\u{180B}"` -> folds via mongol-norm 0.5.1 to `"ᠲᠠᠯ\u{180E}ᠠ"`)
+        (
+            "ᠲᠠᠯ\u{180E}\u{200D}ᠠ\u{180B}",
+            vec![
+                p(WrittenUnit::T, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Medi),
+                p(WrittenUnit::L, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+            vec![
+                WrittenUnit::T,
+                WrittenUnit::A,
+                WrittenUnit::L,
+                WrittenUnit::Mvs,
+                WrittenUnit::Aa,
+            ],
+        ),
+        // Mvs + A:fina (`"ᠲᠠᠯ\u{180E}\u{200D}ᠠ"` -> keeps Mvs and Zwj)
+        (
+            "ᠲᠠᠯ\u{180E}\u{200D}ᠠ",
+            vec![
+                p(WrittenUnit::T, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Medi),
+                p(WrittenUnit::L, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::A, UnitPosition::Fina),
+            ],
+            vec![
+                WrittenUnit::T,
+                WrittenUnit::A,
+                WrittenUnit::L,
+                WrittenUnit::Mvs,
+                WrittenUnit::Zwj,
+                WrittenUnit::A,
+            ],
+        ),
+        // Mvs + Nirugu + A (`"ᠠ\u{180E}\u{180A}ᠠ"`)
+        (
+            "ᠠ\u{180E}\u{180A}ᠠ",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::Nirugu, UnitPosition::Control),
+                p(WrittenUnit::A, UnitPosition::Fina),
+            ],
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::A,
+                WrittenUnit::Mvs,
+                WrittenUnit::Nirugu,
+                WrittenUnit::A,
+            ],
+        ),
+        // Mvs + Nirugu at end of run (`"ᠠ\u{180E}\u{180A}"`)
+        (
+            "ᠠ\u{180E}\u{180A}",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::Nirugu, UnitPosition::Control),
+            ],
+            vec![
+                WrittenUnit::A,
+                WrittenUnit::A,
+                WrittenUnit::Mvs,
+                WrittenUnit::Nirugu,
+            ],
+        ),
+    ];
+
+    for (input, expected_pos, expected_units) in unicode_cases {
+        let pos = noto.shape_positioned(input).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "positioned diagnostics for {input:?}: {:?}",
+            pos.diagnostics
+        );
+        assert_eq!(
+            pos.value, *expected_pos,
+            "positioned mismatch for {input:?}"
+        );
+
+        let units = noto.shape_units(input).unwrap();
+        assert!(
+            units.diagnostics.is_clean(),
+            "units diagnostics for {input:?}: {:?}",
+            units.diagnostics
+        );
+        assert_eq!(units.value, *expected_units, "units mismatch for {input:?}");
+
+        let norm = noto.normalize_text(input).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "norm diagnostics for {input:?}: {:?}",
+            norm.diagnostics
+        );
+        assert_eq!(
+            norm.value,
+            ref_shaper.normalize(input).unwrap(),
+            "normalize_text mismatch vs mongol-norm for {input:?}"
+        );
+        assert_eq!(ref_shaper.shape(&norm.value).unwrap(), *expected_units);
+    }
+
+    assert_eq!(
+        noto.normalize_text("ᠲᠠᠯ\u{180E}\u{200D}ᠠ\u{180B}")
+            .unwrap()
+            .value,
+        "ᠲᠠᠯ\u{180E}ᠠ"
+    );
+
+    // 2. Built-in Menk PUA: `U+E263` (`Mvs`) before `N_MEDI` (`U+E2B7`), `N_FINA` (`U+E2B6`),
+    //    `A_FINA` (`U+E268`), and `Nirugu` (`U+E23E`).
+    //    Note: unjoined medial/final PUA letters still report positional `chain_break_count` from
+    //    `validate_letter`, while `drop_stray_mvs` preserves `Mvs` and `mongol-norm 0.5.1`
+    //    normalizes cleanly with `normalization_error_count == 0`.
+    let menk_medi = menk
+        .shape_positioned("\u{E267}\u{E268}\u{E263}\u{E2B7}")
+        .unwrap();
+    assert_eq!(
+        menk_medi.value,
+        vec![
+            p(WrittenUnit::A, UnitPosition::Init),
+            p(WrittenUnit::A, UnitPosition::Fina),
+            p(WrittenUnit::Mvs, UnitPosition::Control),
+            p(WrittenUnit::N, UnitPosition::Medi),
+        ]
+    );
+    let menk_medi_units = menk
+        .shape_units("\u{E267}\u{E268}\u{E263}\u{E2B7}")
+        .unwrap();
+    assert_eq!(menk_medi_units.diagnostics.normalization_error_count, 0);
+    assert_eq!(
+        menk_medi_units.value,
+        vec![
+            WrittenUnit::A,
+            WrittenUnit::A,
+            WrittenUnit::Mvs,
+            WrittenUnit::Zwj,
+            WrittenUnit::N,
+            WrittenUnit::Zwj,
+        ]
+    );
+    let menk_medi_norm = menk
+        .normalize_text("\u{E267}\u{E268}\u{E263}\u{E2B7}")
+        .unwrap();
+    assert_eq!(menk_medi_norm.diagnostics.normalization_error_count, 0);
+    assert!(
+        menk_medi_norm.value.contains("\u{180E}\u{200D}"),
+        "expected MVS+ZWJ in Menk medi output: {:?}",
+        menk_medi_norm.value
+    );
+    assert_eq!(
+        ref_shaper.shape(&menk_medi_norm.value).unwrap(),
+        menk_medi_units.value
+    );
+
+    let menk_fina = menk
+        .normalize_text("\u{E267}\u{E268}\u{E263}\u{E2B6}")
+        .unwrap();
+    assert_eq!(menk_fina.diagnostics.normalization_error_count, 0);
+    assert_eq!(
+        menk_fina.value,
+        ref_shaper.normalize("ᠠ\u{202F}\u{200D}ᠨ\u{180B}").unwrap()
+    );
+
+    let menk_a_fina = menk
+        .shape_units("\u{E267}\u{E268}\u{E263}\u{E268}")
+        .unwrap();
+    assert_eq!(menk_a_fina.diagnostics.normalization_error_count, 0);
+    assert_eq!(
+        menk_a_fina.value,
+        vec![
+            WrittenUnit::A,
+            WrittenUnit::A,
+            WrittenUnit::Mvs,
+            WrittenUnit::Zwj,
+            WrittenUnit::A,
+        ]
+    );
+
+    for (pua_nirugu, expected_pos) in [
+        (
+            "\u{E267}\u{E268}\u{E263}\u{E23E}\u{E269}",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::Nirugu, UnitPosition::Control),
+                p(WrittenUnit::Aa, UnitPosition::Fina),
+            ],
+        ),
+        (
+            "\u{E267}\u{E268}\u{E263}\u{E23E}",
+            vec![
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Fina),
+                p(WrittenUnit::Mvs, UnitPosition::Control),
+                p(WrittenUnit::Nirugu, UnitPosition::Control),
+            ],
+        ),
+    ] {
+        let pos = menk.shape_positioned(pua_nirugu).unwrap();
+        assert!(
+            pos.diagnostics.is_clean(),
+            "{pua_nirugu:?}: {:?}",
+            pos.diagnostics
+        );
+        assert_eq!(pos.value, expected_pos);
+        let norm = menk.normalize_text(pua_nirugu).unwrap();
+        assert!(
+            norm.diagnostics.is_clean(),
+            "{pua_nirugu:?}: {:?}",
+            norm.diagnostics
+        );
+        assert!(
+            norm.value.contains("\u{180E}\u{180A}"),
+            "norm={:?}",
+            norm.value
+        );
+        assert_eq!(
+            ref_shaper.shape(&norm.value).unwrap(),
+            menk.shape_units(pua_nirugu).unwrap().value
+        );
+    }
+
+    // 3. Built-in ZCode: `U+202F` (`Mvs`) before `N_MEDI` (`U+1871`), `N_FINA` (`U+1870`),
+    //    and `Nirugu` (`U+186E`).
+    let zcode_medi = zcode
+        .shape_units("\u{1865}\u{1867}\u{202F}\u{1871}")
+        .unwrap();
+    assert_eq!(zcode_medi.diagnostics.normalization_error_count, 0);
+    assert_eq!(
+        zcode_medi.value,
+        vec![
+            WrittenUnit::A,
+            WrittenUnit::A,
+            WrittenUnit::Mvs,
+            WrittenUnit::Zwj,
+            WrittenUnit::N,
+            WrittenUnit::Zwj,
+        ]
+    );
+    let zcode_fina_norm = zcode
+        .normalize_text("\u{1865}\u{1867}\u{202F}\u{1870}")
+        .unwrap();
+    assert_eq!(zcode_fina_norm.diagnostics.normalization_error_count, 0);
+    assert_eq!(
+        zcode_fina_norm.value,
+        ref_shaper.normalize("ᠠ\u{202F}\u{200D}ᠨ\u{180B}").unwrap()
+    );
+    let zcode_nirugu = zcode
+        .normalize_text("\u{1865}\u{1867}\u{202F}\u{186E}\u{1868}")
+        .unwrap();
+    assert!(
+        zcode_nirugu.diagnostics.is_clean(),
+        "{:?}",
+        zcode_nirugu.diagnostics
+    );
+    assert!(zcode_nirugu.value.contains("\u{180E}\u{180A}"));
+    let zcode_nirugu_end = zcode
+        .normalize_text("\u{1865}\u{1867}\u{202F}\u{186E}")
+        .unwrap();
+    assert!(
+        zcode_nirugu_end.diagnostics.is_clean(),
+        "{:?}",
+        zcode_nirugu_end.diagnostics
+    );
+    assert!(zcode_nirugu_end.value.ends_with("\u{180E}\u{180A}"));
 }
