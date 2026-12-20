@@ -18,7 +18,7 @@ use harfrust::{
 use mongol_norm::WrittenUnit;
 
 use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
-use super::{is_safe_external_passthrough, ShapedGlyphRecord};
+use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::CompiledGlyph;
 
@@ -161,12 +161,13 @@ enum CharScope {
 }
 
 fn char_scope(ch: char) -> CharScope {
-    if is_safe_external_passthrough(ch) {
-        CharScope::ExternalPassthrough
-    } else if matches!(ch as u32, 0xE000..=0xF8FF) {
-        CharScope::OutOfScope
-    } else {
-        CharScope::InScope
+    match ch as u32 {
+        // Reject PUA codepoints with `NotDef` so dual-encoded Unicode fonts never swallow PUA.
+        0xE000..=0xF8FF => CharScope::OutOfScope,
+        // Mongolian letters/controls (`U+180A..=U+180F`, `U+181A..=U+18AF`), joiners, NNBSP, BOM.
+        0x180A..=0x180F | 0x181A..=0x18AF | 0x200C..=0x200D | 0x202F | 0xFEFF => CharScope::InScope,
+        // Everything else (spaces, ASCII/CJK, Mongolian punctuation `U+1800..=U+1809` & digits `U+1810..=U+1819`).
+        _ => CharScope::ExternalPassthrough,
     }
 }
 
