@@ -8,27 +8,28 @@
 //!
 //! 1. **Tokenize** (`font.rs` / `builtin.rs` + `menk_pua.rs`, `zcode.rs`): each `Engine` splits the
 //!    input into `Run`s — either `Run::Passthrough(String)` or a pending Mongolian run of `Token`s:
-//!    `Letter`s (including `Nirugu` writing `Nirugu:Control` and silent `ZWJ` placeholders writing
-//!    no units) and `Mvs`. Non-joining `ZWNJ` stays silently inside the run's source `chars` range,
-//!    and `font.rs` sets `starts_subchain` on letters separated by it. Engines know nothing about
-//!    positions or validation.
-//! 2. **Finish each Mongolian run** (`run.rs`, `write_mongolian_run`): cut uninterrupted `Letter`s
-//!    into joined sub-chains (breaking purely on `Mvs` and `starts_subchain`) → pick units from
-//!    each `Letter`'s four-position `Slots` table directly by index (`k > 0`, `k + 1 < m`) →
-//!    validate → write → drop redundant / dangling `Mvs`, yielding `Run::Mongolian { start, end, units }`.
+//!    `Letter`s (carrying `joins_left` and `joins_right`, including `Nirugu` writing
+//!    `Nirugu:Control`) and `Mvs`. All three zero-width format characters (`FVS1–FVS4`, `ZWNJ`,
+//!    `ZWJ`) stay silently inside the run's source `chars` range and never enter `Token`; `font.rs`
+//!    folds `ZWNJ` / `ZWJ` directly into each `Letter`'s `joins_left` / `joins_right` flags.
+//!    Engines know nothing about positions or validation.
+//! 2. **Finish each Mongolian run** (`run.rs`, `write_mongolian_run`): walk `tokens` once — write
+//!    `Mvs` as-is; for each `Letter`, pick units directly via
+//!    `slot_position(joins_left, joins_right)`, report defects, run local start / adjacent-pair /
+//!    end validations, and write — then drop redundant / dangling `Mvs`, yielding
+//!    `Run::Mongolian { start, end, units }`.
 //! 3. **Emit** (this file): each output method walks `runs` once directly, emitting positioned
 //!    units, canonical units, or normalized UTN #57 text.
 //!
 //! 管线：① 分词（`font.rs` / `builtin.rs` + `menk_pua.rs`、`zcode.rs`）：各引擎（`Engine`）把输入切成
 //! 一串 `Run`——要么是 `Run::Passthrough(String)`，要么是由 `Token` 组成的待收尾蒙文 run：`Token`
-//! 只有 `Letter`（含写出 `Nirugu:Control` 的 `Nirugu` 与不写出 unit 的静默 `ZWJ` 占位符）和 `Mvs`；
-//! 断连用的 `ZWNJ` 不产生 `Token`，静默保留在 run 的源 `chars` 范围内，由 `font.rs` 在被其隔开的
-//! 字母上置位 `starts_subchain`。引擎不涉及位置与校验。
-//! ② 蒙文 run 收尾（`run.rs` 的 `write_mongolian_run`）：把连续 `Letter` 纯粹按 `Mvs` 与
-//! `starts_subchain` 切成连写子链 → 直接按子链下标（`k > 0`、`k + 1 < m`）查各 `Letter` 的四格
-//! `Slots` 表取 units → 校验 → 写出 → 清理多余或悬空的 `Mvs`，得到
-//! `Run::Mongolian { start, end, units }`。③ 输出（本文件）：各公开输出方法直接单次遍历 `runs`，
-//! 按需产出带位置 units、标准 units 或规范化文本。
+//! 只有 `Letter`（携带 `joins_left` / `joins_right`，含写出 `Nirugu:Control` 的 `Nirugu`）和 `Mvs`；
+//! 三个零宽格式控制符（`FVS1–FVS4`、`ZWNJ`、`ZWJ`）均不进入 `Token`，静默保留在 run 的源 `chars`
+//! 范围内，由 `font.rs` 直接折算为相邻 `Letter` 的 `joins_left` / `joins_right`。引擎不涉及位置与校验。
+//! ② 蒙文 run 收尾（`run.rs` 的 `write_mongolian_run`）：单次遍历 `tokens`——`Mvs` 照写；每个 `Letter`
+//! 直接按 `slot_position(joins_left, joins_right)` 查四格 `Slots` 表取 units、报告缺陷并执行局部首形 /
+//! 相邻连写 / 尾形校验后写出——最后清理多余或悬空的 `Mvs`，得到 `Run::Mongolian { start, end, units }`。
+//! ③ 输出（本文件）：各公开输出方法直接单次遍历 `runs`，按需产出带位置 units、标准 units 或规范化文本。
 //!
 //! Data hierarchy: input text is split into `Run`s where each `Run` is itself either
 //! `Run::Passthrough(String)` (spaces, punctuation including Mongolian `᠀–᠉` and mapped
@@ -36,19 +37,20 @@
 //! `U+202F`, or `NotDef`) or `Run::Mongolian { start, end, units }` (a contiguous Mongolian
 //! stretch not broken by spaces, digits, or punctuation — usually a single word, including any
 //! `MVS`/`NNBSP`/`U+E263`-joined suffix, `Nirugu`, and in Unicode fonts `FVS1–FVS4`/`ZWNJ`/`ZWJ`).
-//! Inside a pending Mongolian run, engines emit `Token`s (`Letter` + `Mvs`) →
-//! `write_mongolian_run` groups uninterrupted `Letter`s into joined sub-chains → each `Letter`'s
-//! index in its sub-chain selects from its four-position `Slots` table to finish `Run::Mongolian`
-//! UTN #57 written units → each output method walks `runs` once directly.
+//! Inside a pending Mongolian run, engines emit `Token`s (`Letter` carrying
+//! `joins_left`/`joins_right`, plus `Mvs`, keeping `FVS`/`ZWNJ`/`ZWJ` out of `Token`) →
+//! `write_mongolian_run` selects each `Letter`'s units directly from its four-position `Slots`
+//! table via `joins_left`/`joins_right` to finish `Run::Mongolian` UTN #57 written units → each
+//! output method walks `runs` once directly.
 //!
 //! 数据层级：整段文本切分为一串 `Run`，每个 `Run` 本身要么是 `Run::Passthrough(String)`（空格、
 //! 标点含蒙文 `᠀–᠉` 及映射后的蒙科立/ZCode 标点、数字含 `᠐–᠙`、非蒙文文本、从词尾拆出的独立
 //! `U+202F` 或 `NotDef`），要么是 `Run::Mongolian { start, end, units }`（不被空格、数字或标点打断的
 //! 连续蒙文片段——通常对应单个词，含 `MVS`/`NNBSP`/`U+E263` 连接的后缀、`Nirugu`，以及 Unicode
-//! 字体中的 `FVS1–FVS4`/`ZWNJ`/`ZWJ`）。在待收尾的蒙文 run 内，引擎产出 `Token`（`Letter` +
-//! `Mvs`）→ `write_mongolian_run` 将连续不断笔的 `Letter` 聚成连写子链 → 按每个 `Letter` 在
-//! 子链里的下标查其四格 `Slots` 表，生成 `Run::Mongolian` 的 UTN #57 字形单元 → 各输出方法直接
-//! 单次遍历 `runs`。
+//! 字体中的 `FVS1–FVS4`/`ZWNJ`/`ZWJ`）。在待收尾的蒙文 run 内，引擎产出 `Token`（带
+//! `joins_left`/`joins_right` 的 `Letter` + `Mvs`，`FVS`/`ZWNJ`/`ZWJ` 均不进入 `Token`）→
+//! `write_mongolian_run` 直接按 `joins_left`/`joins_right` 查每个 `Letter` 的四格 `Slots` 表，生成
+//! `Run::Mongolian` 的 UTN #57 字形单元 → 各输出方法直接单次遍历 `runs`。
 
 mod builtin;
 mod font;
