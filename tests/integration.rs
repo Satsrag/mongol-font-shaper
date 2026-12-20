@@ -11,11 +11,10 @@ use std::io::Cursor;
 
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
-    generate_draft_profile_with_encoding, inspect_font, menk_pua, profile::CompiledGlyph,
-    render_calibration_html, utn57_shaper, zcode_punctuation, CalibrationServer, DetectionStatus,
-    DiagnosticIssue, EncodingClass, FontProfile, GidBucket, GlyphRuleSpec, MenkShape,
-    PositionalForms, PositionedWrittenUnit, RuleKind, Shaper, ShaperPool, UnitPosition,
-    WrittenUnit, Z52Shape, ZCodeShape,
+    inspect_font, menk_pua, profile::CompiledGlyph, render_calibration_html, utn57_shaper,
+    zcode_punctuation, CalibrationServer, DetectionStatus, DiagnosticIssue, FontProfile, GidBucket,
+    GlyphRuleSpec, MenkShape, PositionalForms, PositionedWrittenUnit, RuleKind, Shaper, ShaperPool,
+    UnitPosition, WrittenUnit, Z52Shape, ZCodeShape,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -281,8 +280,8 @@ fn init_map_and_calibration_html_generation() {
 
     // 1. Inspect SFNT metadata.
     let report = inspect_font(&bytes, 0).unwrap();
-    assert_eq!(report.inferred_encoding_class, EncodingClass::Unicode);
     assert!(report.layout_tables.iter().any(|t| t == "GSUB"));
+    assert!(report.hudum_letter_count >= 25);
     assert!(report.num_glyphs > 1000);
     assert!(report.named_glyph_count > 1000);
 
@@ -448,7 +447,9 @@ fn cli_subcommands_and_bilingual_output() {
     )
     .unwrap();
     let inspect_json = String::from_utf8(stdout).unwrap();
-    assert!(inspect_json.contains("\"inferred_encoding_class\": \"unicode\""));
+    assert!(inspect_json.contains("\"font_name\":"));
+    assert!(inspect_json.contains("\"hudum_letter_count\":"));
+    assert!(!inspect_json.contains("inferred_encoding_class"));
 }
 
 /// Test the 4-slot positional mapping model (`isol`, `init`, `medi`, `fina`) end-to-end:
@@ -592,7 +593,7 @@ fn four_slot_positional_forms_and_chain_break_semantics() {
     );
 
     // 3. Reject any empty slot in `PositionalForms`.
-    let mut invalid_profile = FontProfile::new("bad-empty-slot", EncodingClass::Unicode);
+    let mut invalid_profile = FontProfile::new("bad-empty-slot");
     invalid_profile.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "", "A:fina")),
@@ -1049,7 +1050,6 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
     let profile = FontProfile::builtin_menk_gb2010();
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "menk-gb2010");
-    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 334);
@@ -1342,7 +1342,6 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
     let profile = FontProfile::builtin_delehi_gb2010();
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "delehi-gb2010");
-    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 741);
@@ -1641,7 +1640,6 @@ fn builtin_oyun_gb2010_profile_contract_and_invariants() {
     let profile = FontProfile::builtin_oyun_gb2010();
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "oyun-gb2010");
-    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 643);
@@ -1933,7 +1931,6 @@ fn builtin_noto_1x_profile_contract_and_invariants() {
     let profile = FontProfile::builtin_noto_1x();
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "noto-1x");
-    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 521);
@@ -2238,7 +2235,6 @@ fn builtin_baiti_profile_contract_and_invariants() {
     let profile = FontProfile::builtin_baiti();
     assert_eq!(profile.schema, mongol_font_shaper::PROFILE_SCHEMA_V1);
     assert_eq!(profile.id, "baiti");
-    assert_eq!(profile.encoding_class, EncodingClass::Unicode);
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
     assert_eq!(profile.rules.len(), 542);
@@ -2530,8 +2526,8 @@ fn baiti_synthetic_shaping_and_cli_lookup() {
 }
 
 // ============================================================================
-// Synthetic In-Memory TrueType Builder & Menk PUA (`EncodingClass::Pua`) Tests
-// 内存合成 TrueType 测试字体构建器与蒙科立私用区（`EncodingClass::Pua`）全链路测试
+// Synthetic In-Memory TrueType Builder & Built-in Zero-Font Engine Tests
+// 内存合成 TrueType 测试字体构建器与内置免字体引擎测试
 // ============================================================================
 
 struct SyntheticGlyphSpec<'a> {
@@ -2540,9 +2536,9 @@ struct SyntheticGlyphSpec<'a> {
     post_name: Option<&'a str>,
 }
 
-/// Build a minimal valid SFNT TrueType (`.ttf`) binary in memory so `EncodingClass::Pua` tests run
+/// Build a minimal valid SFNT TrueType (`.ttf`) binary in memory so synthetic Unicode font tests run
 /// 100% offline with zero proprietary font files.
-/// 在内存中构造最小合法 SFNT TrueType 二进制，确保 `EncodingClass::Pua` 测试无需任何商业私有字体即可离线运行。
+/// 在内存中构造最小合法 SFNT TrueType 二进制，确保合成测试无需任何商业私有字体即可离线运行。
 fn build_synthetic_ttf(ps_name: &str, glyphs_after_notdef: &[SyntheticGlyphSpec<'_>]) -> Vec<u8> {
     fn push_u16(buf: &mut Vec<u8>, v: u16) {
         buf.extend_from_slice(&v.to_be_bytes());
@@ -2813,9 +2809,8 @@ fn build_synthetic_ttf(ps_name: &str, glyphs_after_notdef: &[SyntheticGlyphSpec<
 }
 
 // ============================================================================
-// Built-in Zero-Font Menksoft PUA (`menk_pua` / `Shaper::builtin_menk_pua`)
-// & Generic `EncodingClass::Pua` Tests
-// 内置免字体/免 JSON 蒙科立私用区直转（`menk-to-utn57`）与通用私用区编码测试
+// Built-in Zero-Font Menksoft PUA (`menk_pua` / `Shaper::builtin_menk_pua`) Tests
+// 内置免字体/免 JSON 蒙科立私用区直转（`menk-to-utn57`）测试
 // ============================================================================
 
 const fn utn(unit: WrittenUnit, pos: UnitPosition) -> PositionedWrittenUnit {
@@ -3275,7 +3270,6 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
     assert!(shaper.font().is_none());
     assert_eq!(shaper.font_name(), "builtin:menk-pua");
     assert_eq!(shaper.profile_id(), "menk-pua");
-    assert_eq!(shaper.encoding_class(), EncodingClass::Pua);
     assert_eq!(shaper.bound_rule_count(), 284);
 
     let test_cases = [
@@ -3403,136 +3397,103 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
     assert!(det_json.contains("\"label\": \"menk-pua\""));
 }
 
-/// Test generic `EncodingClass::Pua` `init-map`, dual-encoded non-PUA collision guard in
-/// `FontProfile::compile()`, `audit_font_gids`, and calibration HTML studio `font_fingerprint`
-/// `localStorage` scoping across different font binaries sharing the same `profile.id`.
+/// Verify calibration HTML studio `font_fingerprint` `localStorage` scoping across distinct
+/// Unicode font binaries sharing the same `profile.id`, as well as canonical built-in profile JSON
+/// formatting and legacy `"encoding_class": "unicode"` deserialization compatibility.
 ///
-/// 测试通用 `EncodingClass::Pua`（供其他非蒙科立私用区字体使用）的 `init-map`、双编码防碰撞编译守卫、
-/// GID 全量审计，以及不同字体文件共享同一 `profile.id` 时校准工作台的 `font_fingerprint` 隔离。
+/// 验证不同 Unicode 字体二进制共享同一 `profile.id` 时标定工作台的 `font_fingerprint` 隔离，
+/// 以及内置 `profiles/*.profile.json` 规范序列化与旧版 `"encoding_class": "unicode"` 兼容加载。
 #[test]
-fn generic_pua_encoding_init_map_dual_font_guard_and_html_fingerprint() {
-    let pua_cps: Vec<u32> = (0xE000..=0xE03A).collect(); // 59 PUA codepoints -> auto-infers EncodingClass::Pua
-    let pua_cp_slices: Vec<[u32; 1]> = pua_cps.iter().map(|&cp| [cp]).collect();
+fn calibration_html_font_fingerprint_and_builtin_profile_schema_compat() {
+    let font_a = build_synthetic_ttf(
+        "SyntheticUniFontA",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x0020],
+                has_ink: false,
+                post_name: Some("space"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820.A.isol"),
+            },
+        ],
+    );
+    let font_b = build_synthetic_ttf(
+        "SyntheticUniFontB",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x0020],
+                has_ink: false,
+                post_name: Some("space"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820.A.isol"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x1821],
+                has_ink: true,
+                post_name: Some("uni1821.A.isol"),
+            },
+        ],
+    );
 
-    let mut pure_specs = vec![
-        SyntheticGlyphSpec {
-            cps: &[0x0020],
-            has_ink: false,
-            post_name: None,
-        },
-        SyntheticGlyphSpec {
-            cps: &[0x0041],
-            has_ink: true,
-            post_name: None,
-        },
-    ];
-    for arr in &pua_cp_slices {
-        pure_specs.push(SyntheticGlyphSpec {
-            cps: arr,
-            has_ink: arr[0] != 0xE000,
-            post_name: None,
-        });
-    }
-    let pure_pua_ttf = build_synthetic_ttf("SyntheticCustomPUA", &pure_specs);
+    let prof_a = generate_draft_profile(&font_a, 0, Some("shared-id")).unwrap();
+    let prof_b = generate_draft_profile(&font_b, 0, Some("shared-id")).unwrap();
+    let html_a = render_calibration_html(&font_a, 0, &prof_a).unwrap();
+    let html_b = render_calibration_html(&font_b, 0, &prof_b).unwrap();
 
-    let mut dual_specs = vec![
-        SyntheticGlyphSpec {
-            cps: &[0x0020],
-            has_ink: false,
-            post_name: Some("space"),
-        },
-        SyntheticGlyphSpec {
-            cps: &[0x0041],
-            has_ink: true,
-            post_name: Some("A"),
-        },
-        SyntheticGlyphSpec {
-            cps: &[0x1820],
-            has_ink: true,
-            post_name: Some("shared_collision_name"),
-        },
-    ];
-    for arr in &pua_cp_slices {
-        dual_specs.push(SyntheticGlyphSpec {
-            cps: arr,
-            has_ink: arr[0] != 0xE000,
-            post_name: Some("custom_pua_glyph"),
-        });
-    }
-    let dual_ttf = build_synthetic_ttf("SyntheticDualPUA", &dual_specs);
-
-    let pure_report = inspect_font(&pure_pua_ttf, 0).unwrap();
-    assert_eq!(pure_report.inferred_encoding_class, EncodingClass::Pua);
-
-    let profile_from_pure = generate_draft_profile(&pure_pua_ttf, 0, Some("custom-pua")).unwrap();
-    let profile_from_dual = generate_draft_profile_with_encoding(
-        &dual_ttf,
-        0,
-        Some("custom-pua"),
-        Some(EncodingClass::Pua),
-    )
-    .unwrap();
-
-    assert_eq!(profile_from_pure.encoding_class, EncodingClass::Pua);
-    assert_eq!(profile_from_pure.rules.len(), pua_cps.len());
-    assert_eq!(profile_from_pure.rules, profile_from_dual.rules);
-
-    // Verify `FontProfile::compile()` strips non-PUA codepoints and prevents `glyph_names` from colliding
-    // with Unicode `U+1820` on the dual-encoded font.
-    let mut guarded_prof = profile_from_pure.clone();
-    guarded_prof.rules[0].codepoints.push("U+0041".to_owned());
-    guarded_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("Z:isol")),
-        control: String::new(),
-        glyph_names: vec!["shared_collision_name".to_owned()],
-        codepoints: Vec::new(),
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: "must NOT bind non-PUA U+1820 glyph on dual-encoded font".to_owned(),
-    });
-    let dual_font = harfrust::Font::new(dual_ttf.clone(), 0).unwrap();
-    let (compiled_dual, bound_cnt) = guarded_prof.compile(&dual_font).unwrap();
-    assert_eq!(bound_cnt, pua_cps.len());
-    assert!(matches!(
-        compiled_dual[2],
-        mongol_font_shaper::profile::CompiledGlyph::Unmapped { .. }
-    ));
-    assert!(matches!(
-        compiled_dual[3],
-        mongol_font_shaper::profile::CompiledGlyph::Unmapped { .. }
-    ));
-
-    let audit = audit_font_gids(&pure_pua_ttf, 0, &profile_from_pure).unwrap();
-    assert_eq!(audit.mapped_hudum_count, pua_cps.len());
-    assert_eq!(audit.unmapped_hudum_count, 0);
-    assert_eq!(audit.excluded_other_count, 3);
-
-    // Verify `font_fingerprint` localStorage key isolation across different font binaries sharing `profile.id`.
-    let html_pure = render_calibration_html(&pure_pua_ttf, 0, &profile_from_pure).unwrap();
-    let html_dual = render_calibration_html(&dual_ttf, 0, &profile_from_dual).unwrap();
-    assert!(html_pure.contains("mongol-font-shaper:calib:v3:"));
-    assert!(html_pure.contains("id=\"regroupBtn\""));
-    assert!(html_pure.contains("PROFILE_META.font_fingerprint"));
-    assert!(html_pure.contains("\"font_fingerprint\":\""));
+    assert!(html_a.contains("mongol-font-shaper:calib:v3:"));
+    assert!(html_a.contains("id=\"regroupBtn\""));
+    assert!(html_a.contains("PROFILE_META.font_fingerprint"));
+    assert!(html_a.contains("\"font_fingerprint\":\""));
+    assert!(!html_a.contains("encoding_class"));
     let extract_fp = |doc: &str| -> String {
         let marker = "\"font_fingerprint\":\"";
         let start = doc.find(marker).expect("font_fingerprint missing") + marker.len();
         let end = start + doc[start..].find('"').expect("closing quote");
         doc[start..end].to_owned()
     };
-    let fp_pure = extract_fp(&html_pure);
-    let fp_dual = extract_fp(&html_dual);
-    assert_eq!(fp_pure.len(), 16);
-    assert_eq!(fp_dual.len(), 16);
+    let fp_a = extract_fp(&html_a);
+    let fp_b = extract_fp(&html_b);
+    assert_eq!(fp_a.len(), 16);
+    assert_eq!(fp_b.len(), 16);
     assert_ne!(
-        fp_pure, fp_dual,
+        fp_a, fp_b,
         "different font binaries sharing profile.id must get distinct localStorage fingerprints"
     );
-    assert!(html_pure.contains("data:application/json;charset=utf-8,"));
-    assert!(!html_pure.contains(".innerHTML"));
-    assert!(!html_pure.contains("alert("));
+    assert!(html_a.contains("data:application/json;charset=utf-8,"));
+    assert!(!html_a.contains(".innerHTML"));
+    assert!(!html_a.contains("alert("));
+
+    // All 6 built-in `profiles/*.profile.json` files must match canonical `to_json_pretty() + "\n"`
+    // and never emit `"encoding_class"`.
+    for id in FontProfile::builtin_ids() {
+        let profile = FontProfile::builtin_by_id(id).unwrap();
+        let path = format!("{}/profiles/{id}.profile.json", env!("CARGO_MANIFEST_DIR"));
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        let canonical = format!("{}\n", profile.to_json_pretty().unwrap());
+        assert!(
+            !on_disk.contains("\"encoding_class\""),
+            "built-in profile {id} must not contain encoding_class"
+        );
+        assert_eq!(
+            on_disk, canonical,
+            "built-in profile {id} must match canonical to_json_pretty()"
+        );
+    }
+
+    // Legacy JSON carrying `"encoding_class": "unicode"` still loads cleanly and shapes identically.
+    let legacy_utn57 = include_str!("../profiles/utn57.profile.json").replacen(
+        "\"rules\": [",
+        "\"encoding_class\": \"unicode\",\n  \"rules\": [",
+        1,
+    );
+    let parsed_legacy = FontProfile::from_json_str(&legacy_utn57).unwrap();
+    assert_eq!(parsed_legacy, FontProfile::builtin_utn57());
 }
 
 #[test]
@@ -4263,7 +4224,6 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     let shaper = Shaper::builtin_zcode();
     assert_eq!(shaper.font_name(), "builtin:zcode");
     assert_eq!(shaper.profile_id(), "zcode");
-    assert_eq!(shaper.encoding_class(), EncodingClass::Z52);
     assert!(shaper.font().is_none());
     assert_eq!(Shaper::builtin_z52().profile_id(), "zcode");
     assert_eq!(Shaper::zcode().profile_id(), "zcode");
@@ -4893,16 +4853,16 @@ fn builtin_zcode_strict_codepoint_boundaries() {
     }
 }
 
-/// Verify strict per-engine encoding scope in `Engine::Font`:
-/// - `EncodingClass::Unicode` rejects PUA codepoints (`U+E000..=U+F8FF`) with `NotDef` even when a
-///   profile/font contains rules for them;
-/// - `EncodingClass::Pua` rejects Unicode controls and letters (`U+180E`, `U+202F`, `U+200C`,
-///   `U+200D`, `U+FEFF`, `U+1807`, `U+1820..`) with `NotDef`, matching `Shaper::menk_pua()`.
+/// Verify strict per-engine encoding scope:
+/// - External-font Unicode `Shaper` rejects PUA codepoints (`U+E000..=U+F8FF`) with `NotDef` even
+///   when a profile/font contains rules for them;
+/// - Built-in `Shaper::menk_pua()` rejects Unicode controls and letters (`U+180E`, `U+202F`,
+///   `U+200C`, `U+200D`, `U+FEFF`, `U+1807`, `U+1820..`) with `NotDef` while passing `U+25CC`.
 #[test]
 fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     let bytes = noto_bytes();
 
-    // 1. Unicode shaper rejects PUA codepoints (`U+E234`, `U+E2F1`, etc.) with `NotDef`,
+    // 1. Unicode font shaper rejects PUA codepoints (`U+E234`, `U+E2F1`, etc.) with `NotDef`,
     //    even if a rule explicitly tries to map a PUA codepoint on a Unicode profile.
     let mut unicode_profile = FontProfile::builtin_utn57();
     unicode_profile.rules.push(GlyphRuleSpec {
@@ -4916,7 +4876,7 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
         review: false,
         note: "synthetic dual-encoded PUA rule that must stay out of scope on Unicode".to_owned(),
     });
-    let unicode_shaper = Shaper::from_bytes(bytes.clone(), 0, &unicode_profile).unwrap();
+    let unicode_shaper = Shaper::from_bytes(bytes, 0, &unicode_profile).unwrap();
 
     for cp in [0xE000u32, 0xE234, 0xE2F1, 0xF8FF] {
         let ch = char::from_u32(cp).unwrap();
@@ -4958,10 +4918,7 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     let dotted = unicode_shaper.shape_positioned("\u{25CC}").unwrap();
     assert_eq!(dotted.diagnostics.visible_fvs_count, 1);
 
-    // 2. `EncodingClass::Pua` font shaper rejects Unicode controls & letters with `NotDef`,
-    //    matching `Shaper::menk_pua()`.
-    let pua_profile = FontProfile::new("synthetic-pua", EncodingClass::Pua);
-    let pua_font_shaper = Shaper::from_bytes(bytes, 0, &pua_profile).unwrap();
+    // 2. Built-in `Shaper::menk_pua()` rejects Unicode controls & letters with `NotDef`.
     let menk_builtin = Shaper::menk_pua();
 
     for cp in [
@@ -4969,24 +4926,19 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     ] {
         let ch = char::from_u32(cp).unwrap();
         let input = ch.to_string();
-        let font_out = pua_font_shaper.normalize_text(&input).unwrap();
         let builtin_out = menk_builtin.normalize_text(&input).unwrap();
         assert_eq!(
-            font_out.value, builtin_out.value,
-            "Pua font vs MenkPua text for U+{cp:04X}"
+            builtin_out.value, input,
+            "MenkPua passthrough text for U+{cp:04X}"
         );
         assert_eq!(
-            font_out.diagnostics.notdef_count, 1,
-            "Pua font must report NotDef for U+{cp:04X}"
-        );
-        assert_eq!(
-            font_out.diagnostics, builtin_out.diagnostics,
-            "Pua font vs MenkPua diagnostics for U+{cp:04X}"
+            builtin_out.diagnostics.notdef_count, 1,
+            "MenkPua must report NotDef for U+{cp:04X}"
         );
     }
 
-    // `U+25CC` is external passthrough on `Pua` (matching `Shaper::menk_pua()`).
-    let pua_dotted = pua_font_shaper.normalize_text("\u{25CC}").unwrap();
+    // `U+25CC` is external passthrough on `Shaper::menk_pua()`.
+    let pua_dotted = menk_builtin.normalize_text("\u{25CC}").unwrap();
     assert_eq!(pua_dotted.value, "\u{25CC}");
     assert!(pua_dotted.diagnostics.is_clean());
 }
@@ -5134,9 +5086,7 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
 /// 2. Literal `U+25CC` produces 0 `NotDef`/`UnmappedGlyph` on profiles that don't map it (`menk-gb2010`,
 ///    `noto-1x`), while still reporting `VisibleFvs` on profiles that map it (`utn57`, `baiti`);
 /// 3. A `Control(Zwnj)` glyph does not suppress `Mvs` fallback for `U+180E` / `U+202F`;
-/// 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on `EncodingClass::Z52`
-///    even when mapped in the font/profile, and are excluded from Z52 draft profile generation while
-///    overloaded Z52 punctuation (`U+184F..=U+1863`) exports as `RuleKind::Passthrough`.
+/// 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on `Shaper::builtin_zcode()`.
 #[test]
 fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
     let bytes = noto_bytes();
@@ -5227,8 +5177,7 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
             },
         ],
     );
-    let mut zwnj_fallback_profile =
-        FontProfile::new("synthetic-zwnj-fallback", EncodingClass::Unicode);
+    let mut zwnj_fallback_profile = FontProfile::new("synthetic-zwnj-fallback");
     zwnj_fallback_profile.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new(
@@ -5269,96 +5218,14 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
         );
     }
 
-    // 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on
-    //    `EncodingClass::Z52` even if mapped in the font/profile, and are excluded from
-    //    `generate_draft_profile_with_encoding(..., Some(EncodingClass::Z52))`.
+    // 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on built-in `ZCode`.
     let z52_hole_cps = [0x1869u32, 0x1879, 0x1886, 0x18A9];
-    let z52_ttf = build_synthetic_ttf(
-        "SyntheticZ52Scope",
-        &[
-            // Valid Z52 shapes
-            SyntheticGlyphSpec {
-                cps: &[0x1865],
-                has_ink: true,
-                post_name: Some("z52_a_init"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x186A],
-                has_ink: true,
-                post_name: Some("z52_a_medi"),
-            },
-            // Overloaded Z52 punctuation (`U+184F..=U+1863`)
-            SyntheticGlyphSpec {
-                cps: &[0x184F],
-                has_ink: true,
-                post_name: Some("z52_punct_dot"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1852],
-                has_ink: true,
-                post_name: Some("z52_punct_excl"),
-            },
-            // Sparse Z52 holes inside `0x1865..=0x18AA`
-            SyntheticGlyphSpec {
-                cps: &[0x1869],
-                has_ink: true,
-                post_name: Some("hole_1869"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1879],
-                has_ink: true,
-                post_name: Some("hole_1879"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1886],
-                has_ink: true,
-                post_name: Some("hole_1886"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x18A9],
-                has_ink: true,
-                post_name: Some("hole_18A9"),
-            },
-            // Out-of-scope Hudum & PUA codepoints
-            SyntheticGlyphSpec {
-                cps: &[0x1820],
-                has_ink: true,
-                post_name: Some("hudum_1820"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x184E],
-                has_ink: true,
-                post_name: Some("todo_184E"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0xE264],
-                has_ink: true,
-                post_name: Some("pua_E264"),
-            },
-        ],
-    );
-
-    let mut z52_profile = FontProfile::new("synthetic-z52-scope", EncodingClass::Z52);
-    z52_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("A:isol")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: z52_hole_cps
-            .iter()
-            .map(|cp| format!("U+{cp:04X}"))
-            .collect(),
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: "mapped Z52 holes that must still be rejected as OutOfScope".to_owned(),
-    });
-    let z52_shaper = Shaper::from_bytes(z52_ttf.clone(), 0, &z52_profile).unwrap();
+    let zcode_shaper = Shaper::builtin_zcode();
 
     for cp in z52_hole_cps {
         let ch = char::from_u32(cp).unwrap();
         let input = ch.to_string();
-        let out = z52_shaper.normalize_text(&input).unwrap();
+        let out = zcode_shaper.normalize_text(&input).unwrap();
         assert_eq!(out.value, input, "Z52 hole U+{cp:04X} passthrough");
         assert_eq!(
             out.diagnostics.notdef_count, 1,
@@ -5372,49 +5239,13 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
             }]
         );
     }
-
-    let draft_z52 = generate_draft_profile_with_encoding(
-        &z52_ttf,
-        0,
-        Some("synthetic-z52"),
-        Some(EncodingClass::Z52),
-    )
-    .unwrap();
-    let draft_rules_by_cp: std::collections::HashMap<&str, &RuleKind> = draft_z52
-        .rules
-        .iter()
-        .flat_map(|r| r.codepoints.iter().map(move |cp| (cp.as_str(), &r.kind)))
-        .collect();
-
-    assert_eq!(draft_rules_by_cp.get("U+1865"), Some(&&RuleKind::Units));
-    assert_eq!(draft_rules_by_cp.get("U+186A"), Some(&&RuleKind::Units));
-    assert_eq!(
-        draft_rules_by_cp.get("U+184F"),
-        Some(&&RuleKind::Passthrough),
-        "Z52 overloaded punctuation U+184F must export as Passthrough"
-    );
-    assert_eq!(
-        draft_rules_by_cp.get("U+1852"),
-        Some(&&RuleKind::Passthrough),
-        "Z52 overloaded punctuation U+1852 must export as Passthrough"
-    );
-    for excluded in [
-        "U+1869", "U+1879", "U+1886", "U+18A9", "U+1820", "U+184E", "U+E264",
-    ] {
-        assert!(
-            !draft_rules_by_cp.contains_key(excluded),
-            "Z52 draft profile must exclude runtime-rejected {excluded}: {:?}",
-            draft_rules_by_cp
-        );
-    }
 }
 
 /// Verify Menksoft PUA `U+E263` (NNBSP) maps to `Mvs` inside runs directly before Menk letters,
-/// deduplicates cleanly before detached `Aa:isol`, and has full parity between `Engine::MenkPua`
-/// and font-backed `EncodingClass::Pua` (while leaving non-Menk PUA profiles that explicitly map
-/// `U+E263` to `CompiledGlyph::Units` untouched).
+/// deduplicates cleanly before detached `Aa:isol`, and detaches to `U+202F` when not followed by
+/// a Menk letter in `Engine::MenkPua`.
 #[test]
-fn menk_pua_e263_nnbsp_maps_to_mvs_builtin_and_font_pua() {
+fn menk_pua_e263_nnbsp_maps_to_mvs_builtin() {
     let builtin = Shaper::builtin_menk_pua();
     let ref_shaper = utn57_shaper();
 
@@ -5503,207 +5334,35 @@ fn menk_pua_e263_nnbsp_maps_to_mvs_builtin_and_font_pua() {
         builtin.shape_units(chachlag_in).unwrap().value
     );
 
-    // 3. Font-backed `EncodingClass::Pua` parity on `U+E263`:
-    //    a) `U+E263` mapped to a zero-ink Passthrough glyph in a Menk PUA font;
-    //    b) `U+E263` absent from font `cmap` (`.notdef` GID 0) still acts cleanly as `Mvs` / passthrough;
-    //    c) non-Menk PUA profile explicitly mapping `U+E263` to `CompiledGlyph::Units` keeps its units.
-    let menk_pua_letters: &[(u32, &str, &str)] = &[
-        (0xE2F1, "menk_m_init", "M:init"),
-        (0xE291, "menk_o_medi", "O:medi"),
-        (0xE2BD, "menk_ng_medi", "A:medi G:medi"),
-        (0xE2D9, "menk_g_medi", "N:medi N:medi"),
-        (0xE2F9, "menk_l_fina", "L:fina"),
-        (0xE27B, "menk_i_isol", "I:isol"),
-        (0xE289, "menk_o_init", "O:init"),
-        (0xE2B5, "menk_a_fina", "A:fina"),
-        (0xE271, "menk_e_init", "A:init"),
-        (0xE26C, "menk_a_medi", "A:medi"),
-        (0xE2B6, "menk_n_fina", "N:fina"),
-    ];
-
-    let mut letter_specs: Vec<SyntheticGlyphSpec<'_>> = menk_pua_letters
-        .iter()
-        .map(|(cp, name, _)| SyntheticGlyphSpec {
-            cps: std::slice::from_ref(cp),
-            has_ink: true,
-            post_name: Some(name),
-        })
-        .collect();
-    // Detached `Aa` (`U+E26A`) with isol=Aa:isol, fina=Aa:fina
-    letter_specs.push(SyntheticGlyphSpec {
-        cps: &[0xE26A],
-        has_ink: true,
-        post_name: Some("menk_aa"),
-    });
-    // Birga (`U+E234`) passthrough
-    letter_specs.push(SyntheticGlyphSpec {
-        cps: &[0xE234],
-        has_ink: true,
-        post_name: Some("menk_birga"),
-    });
-    let ttf_without_e263 = build_synthetic_ttf("SyntheticMenkPuaNoE263", &letter_specs);
-
-    letter_specs.push(SyntheticGlyphSpec {
-        cps: &[0xE263],
-        has_ink: false,
-        post_name: Some("menk_nnbsp"),
-    });
-    let ttf_with_e263 = build_synthetic_ttf("SyntheticMenkPuaE263", &letter_specs);
-
-    let mut pua_profile = FontProfile::new("synthetic-menk-pua-e263", EncodingClass::Pua);
-    for &(cp, _, unit) in menk_pua_letters {
-        pua_profile.rules.push(GlyphRuleSpec {
-            kind: RuleKind::Units,
-            forms: Some(PositionalForms::uniform(unit)),
-            control: String::new(),
-            glyph_names: Vec::new(),
-            codepoints: vec![format!("U+{cp:04X}")],
-            probes: Vec::new(),
-            gid: None,
-            review: false,
-            note: String::new(),
-        });
-    }
-    pua_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms {
-            isol: "Aa:isol".to_owned(),
-            init: "Aa:fina".to_owned(),
-            medi: "Aa:fina".to_owned(),
-            fina: "Aa:fina".to_owned(),
-        }),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E26A".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    pua_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Passthrough,
-        forms: None,
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E234".to_owned(), "U+E263".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-
-    for (label, ttf) in [
-        ("with-e263-cmap", &ttf_with_e263),
-        ("without-e263-cmap", &ttf_without_e263),
-    ] {
-        let font_shaper = Shaper::from_bytes(ttf.clone(), 0, &pua_profile).unwrap();
-
-        for (pua_in, expected_units_str, expected_norm) in suffix_cases {
-            let u = font_shaper.shape_units_str(pua_in).unwrap();
-            assert!(
-                u.diagnostics.is_clean(),
-                "{label} {pua_in:?}: {:?}",
-                u.diagnostics
-            );
-            assert_eq!(u.value, expected_units_str, "{label} {pua_in:?}");
-
-            let n = font_shaper.normalize_text(pua_in).unwrap();
-            assert!(
-                n.diagnostics.is_clean(),
-                "{label} {pua_in:?}: {:?}",
-                n.diagnostics
-            );
-            assert_eq!(n.value, expected_norm, "{label} {pua_in:?}");
-            assert_eq!(
-                n.value,
-                builtin.normalize_text(pua_in).unwrap().value,
-                "{label} parity with builtin for {pua_in:?}"
-            );
-        }
-
-        let chachlag_u = font_shaper.shape_units_str(chachlag_in).unwrap();
-        assert!(
-            chachlag_u.diagnostics.is_clean(),
-            "{label}: {:?}",
-            chachlag_u.diagnostics
-        );
-        assert_eq!(chachlag_u.value, "A+A+N+Mvs+Aa");
-        assert_eq!(
-            font_shaper.normalize_text(chachlag_in).unwrap().value,
-            chachlag_norm.value
-        );
-
-        for passthrough_case in [
-            "\u{E263}",
+    // 3. Built-in `Engine::MenkPua`: standalone / trailing / pre-digit `U+E263` detaches cleanly to `U+202F`,
+    //    while leading `U+E263` before a Mongolian letter emits `U+180E`.
+    for (input, expected) in [
+        ("\u{E263}", "\u{202F}"),
+        (
             "\u{E263}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}",
+            "\u{180E}ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ",
+        ),
+        (
             "\u{E234}\u{E263}\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}",
+            "᠀\u{180E}ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ",
+        ),
+        (
             "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}2026",
+            "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
+        ),
+        (
             "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E263}",
-        ] {
-            let n = font_shaper.normalize_text(passthrough_case).unwrap();
-            assert!(
-                n.diagnostics.is_clean(),
-                "{label} {passthrough_case:?}: {:?}",
-                n.diagnostics
-            );
-            assert_eq!(
-                n.value,
-                builtin.normalize_text(passthrough_case).unwrap().value,
-                "{label} passthrough parity for {passthrough_case:?}"
-            );
-        }
+            "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}",
+        ),
+    ] {
+        let n = builtin.normalize_text(input).unwrap();
+        assert!(n.diagnostics.is_clean(), "{input:?}: {:?}", n.diagnostics);
+        assert_eq!(n.value, expected, "{input:?}");
     }
-
-    // Explicit `CompiledGlyph::Units` mapping on `U+E263` (e.g. non-Menk PUA font) must win.
-    let mut custom_pua_profile = FontProfile::new("synthetic-custom-pua-e263", EncodingClass::Pua);
-    custom_pua_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("A:init")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E271".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    custom_pua_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("A:medi")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E263".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    custom_pua_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("A:fina")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E2B5".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    let custom_shaper = Shaper::from_bytes(ttf_with_e263, 0, &custom_pua_profile).unwrap();
-    let custom_out = custom_shaper
-        .shape_units_str("\u{E271}\u{E263}\u{E2B5}")
-        .unwrap();
-    assert!(
-        custom_out.diagnostics.is_clean(),
-        "{:?}",
-        custom_out.diagnostics
-    );
-    assert_eq!(custom_out.value, "A+A+A");
 }
 
 /// Verify the unified narrow-space / MVS rule across every engine (`Engine::MenkPua`, `Engine::ZCode`,
-/// `Engine::Font` Unicode `utn57` / `menk-gb2010` / Passthrough-`U+202F`, font-backed `Pua`, and
-/// font-backed `Z52`):
+/// and `Engine::Font` Unicode `utn57` / Passthrough-`U+202F`):
 /// - Followed by a Mongolian letter (even after brackets/digits or across silent `ZWJ`/`FVS`) ->
 ///   stays in the run as `Control::Mvs` (normalizing to UTN #57 `U+180E`, deduplicated before `Aa:isol`);
 /// - Not followed by a Mongolian letter (standalone, trailing, before digits/punctuation, or after `ZWJ`) ->
@@ -5729,105 +5388,6 @@ fn unified_narrow_space_mvs_across_all_engines() {
         }
     }
     let uni_passthrough_202f = Shaper::from_bytes(noto_bytes(), 0, &passthrough_202f_prof).unwrap();
-
-    // Font-backed `EncodingClass::Z52` shaper (without `U+202F` in cmap, matching pure Z52 fonts).
-    let z52_ttf = build_synthetic_ttf(
-        "SyntheticZ52Unified",
-        &[
-            SyntheticGlyphSpec {
-                cps: &[0x188C],
-                has_ink: true,
-                post_name: Some("z52_m_init"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x186D],
-                has_ink: true,
-                post_name: Some("z52_o"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x186A],
-                has_ink: true,
-                post_name: Some("z52_a_medi"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x188A],
-                has_ink: true,
-                post_name: Some("z52_g"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1871],
-                has_ink: true,
-                post_name: Some("z52_n"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1890],
-                has_ink: true,
-                post_name: Some("z52_l_fina"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1867],
-                has_ink: true,
-                post_name: Some("z52_a_fina"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1865],
-                has_ink: true,
-                post_name: Some("z52_a_init"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1887],
-                has_ink: true,
-                post_name: Some("z52_n_fina"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0x1868],
-                has_ink: true,
-                post_name: Some("z52_aa"),
-            },
-        ],
-    );
-    let mut z52_prof = FontProfile::new("synthetic-z52-unified", EncodingClass::Z52);
-    for (cp, forms) in [
-        ("U+188C", PositionalForms::uniform("M:init")),
-        (
-            "U+186D",
-            PositionalForms {
-                isol: "O:init".to_owned(),
-                init: "O:init".to_owned(),
-                medi: "O:medi".to_owned(),
-                fina: "O:fina".to_owned(),
-            },
-        ),
-        ("U+186A", PositionalForms::uniform("A:medi")),
-        ("U+188A", PositionalForms::uniform("G:medi")),
-        ("U+1871", PositionalForms::uniform("N:medi")),
-        ("U+1890", PositionalForms::uniform("L:fina")),
-        ("U+1867", PositionalForms::uniform("A:fina")),
-        ("U+1865", PositionalForms::uniform("A:init")),
-        ("U+1887", PositionalForms::uniform("N:fina")),
-        (
-            "U+1868",
-            PositionalForms {
-                isol: "Aa:isol".to_owned(),
-                init: "Aa:fina".to_owned(),
-                medi: "Aa:fina".to_owned(),
-                fina: "Aa:fina".to_owned(),
-            },
-        ),
-    ] {
-        z52_prof.rules.push(GlyphRuleSpec {
-            kind: RuleKind::Units,
-            forms: Some(forms),
-            control: String::new(),
-            glyph_names: Vec::new(),
-            codepoints: vec![cp.to_owned()],
-            probes: Vec::new(),
-            gid: None,
-            review: false,
-            note: String::new(),
-        });
-    }
-    let z52_font = Shaper::from_bytes(z52_ttf, 0, &z52_prof).unwrap();
 
     // 1. Post-bracket / post-digit / standalone suffix (`!in_mongolian` before narrow space):
     //    - Menk PUA: `《ᠮᠣᠩᠭᠣᠯ》\u{E263}ᠤᠨ` (`U+E259` / `U+E25A` are PUA `《`/`》`)
@@ -5874,17 +5434,19 @@ fn unified_narrow_space_mvs_across_all_engines() {
         );
     }
 
-    //    - ZCode & font-backed Z52: `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`
+    //    - ZCode: `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`
     let zcode_monggol = "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}";
     let zcode_bracket = format!("《{zcode_monggol}》\u{202F}\u{186D}\u{1867}");
-    for (label, sh) in [("builtin-zcode", &zcode), ("font-z52", &z52_font)] {
-        let n = sh.normalize_text(&zcode_bracket).unwrap();
-        assert!(n.diagnostics.is_clean(), "{label}: {:?}", n.diagnostics);
-        assert_eq!(
-            n.value, "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}ᠤ\u{180B}ᠠ\u{180C}",
-            "{label}"
-        );
-    }
+    let zcode_br_norm = zcode.normalize_text(&zcode_bracket).unwrap();
+    assert!(
+        zcode_br_norm.diagnostics.is_clean(),
+        "builtin-zcode: {:?}",
+        zcode_br_norm.diagnostics
+    );
+    assert_eq!(
+        zcode_br_norm.value,
+        "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}ᠤ\u{180B}ᠠ\u{180C}"
+    );
 
     //    - UTN #57 across silent `ZWJ` + `FVS`: `"\u{180E}\u{200D}\u{182D}\u{180C}"`
     let zwj_fvs = utn57
@@ -5893,15 +5455,15 @@ fn unified_narrow_space_mvs_across_all_engines() {
     assert!(zwj_fvs.diagnostics.is_clean(), "{:?}", zwj_fvs.diagnostics);
     assert!(!zwj_fvs.value.contains('\u{202F}'));
 
-    // 2. Detached `Aa:isol` deduplication on font-backed `Z52` matches `Engine::ZCode`.
-    let zcode_chachlag = "\u{1865}\u{186A}\u{1887}\u{202F}\u{1868}";
-    let zf_chachlag = z52_font.shape_units_str(zcode_chachlag).unwrap();
+    // 2. Detached `Aa:isol` deduplication on `Engine::ZCode`.
+    let zcode_chachlag = "\u{1865}\u{186A}\u{1870}\u{202F}\u{1868}";
+    let z_chachlag = zcode.shape_units_str(zcode_chachlag).unwrap();
     assert!(
-        zf_chachlag.diagnostics.is_clean(),
+        z_chachlag.diagnostics.is_clean(),
         "{:?}",
-        zf_chachlag.diagnostics
+        z_chachlag.diagnostics
     );
-    assert_eq!(zf_chachlag.value, "A+A+N+Mvs+Aa");
+    assert_eq!(z_chachlag.value, "A+A+N+Mvs+Aa");
 
     // 3. Non-Mongolian-following contexts detach cleanly to `U+202F` with zero diagnostics:
     //    - Before digits (`"12\u{202F}345"`, `stem + narrow_space + 2026`), standalone, trailing
@@ -5935,18 +5497,6 @@ fn unified_narrow_space_mvs_across_all_engines() {
                 (
                     "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}",
                     "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}",
-                ),
-            ],
-        ),
-        (
-            "font-z52",
-            &z52_font,
-            vec![
-                ("\u{202F}", "\u{202F}"),
-                ("12\u{202F}345", "12\u{202F}345"),
-                (
-                    "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}2026",
-                    "ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ\u{202F}2026",
                 ),
             ],
         ),
@@ -6092,9 +5642,9 @@ fn menk_pua_all_45_non_letter_mappings_and_hole() {
 
 /// Verify that Menk PUA (`U+E263`), ZCode (`U+202F`), and ASCII space (`U+0020`) adjacent to
 /// punctuation are never stripped (strict 1:1 punctuation mapping), `shape_glyphs` reports
-/// `Control(Mvs)` vs `Passthrough` accurately, and font-backed `Pua`/`Z52` match built-ins 1:1.
+/// `Control(Mvs)` vs `Passthrough` accurately on built-in `MenkPua` and `ZCode`.
 #[test]
-fn menk_pua_and_zcode_punctuation_preserves_spaces_and_font_parity() {
+fn menk_pua_and_zcode_punctuation_preserves_spaces() {
     let menk = Shaper::builtin_menk_pua();
     let zcode = Shaper::builtin_zcode();
 
@@ -6219,232 +5769,6 @@ fn menk_pua_and_zcode_punctuation_preserves_spaces_and_font_parity() {
     );
     assert_eq!(zcode_glyphs[2].entry, CompiledGlyph::Passthrough);
     assert_eq!(zcode_glyphs[3].entry, CompiledGlyph::Passthrough);
-
-    // 4. Font-backed `EncodingClass::Pua` and `EncodingClass::Z52` parity with built-in shapers.
-    let pua_ttf = build_synthetic_ttf(
-        "SyntheticMenkPuaPunctParity",
-        &[
-            SyntheticGlyphSpec {
-                post_name: Some("uE271"),
-                cps: &[0xE271],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("uE2B6"),
-                cps: &[0xE2B6],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("uE236"),
-                cps: &[0xE236],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("uE243"),
-                cps: &[0xE243],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("uE259"),
-                cps: &[0xE259],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("uE25A"),
-                cps: &[0xE25A],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("uE263"),
-                cps: &[0xE263],
-                has_ink: false,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("space"),
-                cps: &[0x0020],
-                has_ink: false,
-            },
-        ],
-    );
-    let mut pua_prof = FontProfile::new("synthetic-pua-punct", EncodingClass::Pua);
-    pua_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("A:init")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E271".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    pua_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("N:fina")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E2B6".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    pua_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Passthrough,
-        forms: None,
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec![
-            "U+E236".to_owned(),
-            "U+E243".to_owned(),
-            "U+E259".to_owned(),
-            "U+E25A".to_owned(),
-        ],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    pua_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
-        forms: None,
-        control: "Mvs".to_owned(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+E263".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    let pua_font = Shaper::from_bytes(pua_ttf, 0, &pua_prof).unwrap();
-    for (sample, _) in &menk_cases {
-        assert_eq!(
-            pua_font.normalize_text(sample).unwrap(),
-            menk.normalize_text(sample).unwrap(),
-            "font-backed PUA parity for {sample:?}"
-        );
-    }
-    let pua_font_glyphs = pua_font.shape_glyphs("\u{E271}\u{E263}\u{E236} ").unwrap();
-    assert_eq!(
-        pua_font_glyphs[1].entry,
-        CompiledGlyph::Control(WrittenUnit::Mvs)
-    );
-    assert_eq!(pua_font_glyphs[2].entry, CompiledGlyph::Passthrough);
-
-    let z52_ttf = build_synthetic_ttf(
-        "SyntheticZ52PunctParity",
-        &[
-            SyntheticGlyphSpec {
-                post_name: Some("u186D"),
-                cps: &[0x186D],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("u1870"),
-                cps: &[0x1870],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("u184F"),
-                cps: &[0x184F],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("u1852"),
-                cps: &[0x1852],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("u185B"),
-                cps: &[0x185B],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("u185C"),
-                cps: &[0x185C],
-                has_ink: true,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("u202F"),
-                cps: &[0x202F],
-                has_ink: false,
-            },
-            SyntheticGlyphSpec {
-                post_name: Some("space"),
-                cps: &[0x0020],
-                has_ink: false,
-            },
-        ],
-    );
-    let mut z52_prof = FontProfile::new("synthetic-z52-punct", EncodingClass::Z52);
-    z52_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms {
-            isol: "O:isol".to_owned(),
-            init: "O:init".to_owned(),
-            medi: "O:medi".to_owned(),
-            fina: "O:fina".to_owned(),
-        }),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+186D".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    z52_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::uniform("N:fina")),
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+1870".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    z52_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Passthrough,
-        forms: None,
-        control: String::new(),
-        glyph_names: Vec::new(),
-        codepoints: vec![
-            "U+184F".to_owned(),
-            "U+1852".to_owned(),
-            "U+185B".to_owned(),
-            "U+185C".to_owned(),
-        ],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    z52_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
-        forms: None,
-        control: "Mvs".to_owned(),
-        glyph_names: Vec::new(),
-        codepoints: vec!["U+202F".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    let z52_font = Shaper::from_bytes(z52_ttf, 0, &z52_prof).unwrap();
-    for (sample, _) in &zcode_cases {
-        assert_eq!(
-            z52_font.normalize_text(sample).unwrap(),
-            zcode.normalize_text(sample).unwrap(),
-            "font-backed Z52 parity for {sample:?}"
-        );
-    }
-    let z52_font_glyphs = z52_font.shape_glyphs("\u{186D}\u{202F}\u{1852} ").unwrap();
-    assert_eq!(
-        z52_font_glyphs[1].entry,
-        CompiledGlyph::Control(WrittenUnit::Mvs)
-    );
-    assert_eq!(z52_font_glyphs[2].entry, CompiledGlyph::Passthrough);
 }
 
 /// Regression tests for handling `ZWNJ` (`U+200C`) directly from raw source `chars` without a
@@ -6529,7 +5853,7 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
             },
         ],
     );
-    let mut synth_prof = FontProfile::new("synthetic-zwnj-joiner", EncodingClass::Unicode);
+    let mut synth_prof = FontProfile::new("synthetic-zwnj-joiner");
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
@@ -6711,7 +6035,7 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
             },
         ],
     );
-    let mut notdef_zwnj_prof = FontProfile::new("synthetic-notdef-zwnj", EncodingClass::Unicode);
+    let mut notdef_zwnj_prof = FontProfile::new("synthetic-notdef-zwnj");
     notdef_zwnj_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
@@ -6795,7 +6119,7 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
             },
         ],
     );
-    let mut synth_prof = FontProfile::new("synthetic-joiner-letter", EncodingClass::Unicode);
+    let mut synth_prof = FontProfile::new("synthetic-joiner-letter");
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
@@ -6952,52 +6276,16 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
         broken_out.diagnostics
     );
 
-    // 4. Synthetic PUA font: `Nirugu + Aa` stays in one chain (`Nirugu + Aa:fina`).
-    let pua_ttf = build_synthetic_ttf(
-        "SyntheticPuaNiruguAa",
-        &[
-            SyntheticGlyphSpec {
-                cps: &[0xE23E],
-                has_ink: true,
-                post_name: Some("pua_nirugu"),
-            },
-            SyntheticGlyphSpec {
-                cps: &[0xE268],
-                has_ink: true,
-                post_name: Some("pua_aa"),
-            },
-        ],
+    // 4. Built-in Menk PUA: `Nirugu + Aa` stays in one chain (`Nirugu + Aa:fina`).
+    let menk = Shaper::builtin_menk_pua();
+    let menk_out = menk.shape_positioned("\u{E23E}\u{E269}").unwrap();
+    assert!(
+        menk_out.diagnostics.is_clean(),
+        "{:?}",
+        menk_out.diagnostics
     );
-    let mut pua_prof = FontProfile::new("synthetic-pua-nirugu-aa", EncodingClass::Pua);
-    pua_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
-        forms: None,
-        control: "Nirugu".to_owned(),
-        glyph_names: vec!["pua_nirugu".to_owned()],
-        codepoints: vec!["U+E23E".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    pua_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Units,
-        forms: Some(PositionalForms::new(
-            "Aa:isol", "Aa:isol", "Aa:fina", "Aa:fina",
-        )),
-        control: String::new(),
-        glyph_names: vec!["pua_aa".to_owned()],
-        codepoints: vec!["U+E268".to_owned()],
-        probes: Vec::new(),
-        gid: None,
-        review: false,
-        note: String::new(),
-    });
-    let pua = Shaper::from_bytes(pua_ttf, 0, &pua_prof).unwrap();
-    let pua_out = pua.shape_positioned("\u{E23E}\u{E268}").unwrap();
-    assert!(pua_out.diagnostics.is_clean(), "{:?}", pua_out.diagnostics);
     assert_eq!(
-        pua_out.value,
+        menk_out.value,
         vec![
             PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control),
             PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Fina),

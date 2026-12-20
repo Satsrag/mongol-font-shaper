@@ -12,11 +12,13 @@
 //!
 //! # Overview / 核心能力概览
 //!
-//! - **Arbitrary Font Shaping / 任意外部字体塑形 ([`Shaper`])**:
-//!   Loads any `.ttf` / `.otf` / `.ttc` font file (OpenType `GSUB`, Apple `AAT/morx`, or pure `cmap` PUA/Z52)
-//!   via pure-Rust HarfBuzz (`harfrust`) and maps output glyphs through a human-editable family-level [`FontProfile`].
-//!   通过纯 Rust 版 HarfBuzz（`harfrust`）加载任意 `.ttf` / `.otf` / `.ttc` 字体文件（支持 OpenType `GSUB`、
-//!   Apple `AAT/morx` 以及纯 `cmap` 私用区/Z52 映射），并结合人类可读可编辑的家族级 [`FontProfile`] 还原字形语义。
+//! - **Arbitrary Unicode Font Shaping & Built-in Zero-Font Engines / 任意外部 Unicode 字体塑形与内置免字体引擎 ([`Shaper`])**:
+//!   Loads any Unicode Mongolian `.ttf` / `.otf` / `.ttc` font file (OpenType `GSUB` or Apple `AAT/morx`)
+//!   via pure-Rust HarfBuzz (`harfrust`) and maps output glyphs through a human-editable family-level [`FontProfile`],
+//!   while Menksoft PUA and ZCode/Z52 run as built-in zero-font engines ([`Shaper::builtin_menk_pua`], [`Shaper::builtin_zcode`]).
+//!   通过纯 Rust 版 HarfBuzz（`harfrust`）加载任意 Unicode 蒙古文 `.ttf` / `.otf` / `.ttc` 字体文件（支持 OpenType `GSUB`
+//!   与 Apple `AAT/morx`），结合人类可读可编辑的家族级 [`FontProfile`] 还原字形语义；蒙科立私用区（Menk PUA）与
+//!   ZCode/Z52 则由内置免字体引擎（[`Shaper::builtin_menk_pua`]、[`Shaper::builtin_zcode`]）直接处理。
 //!
 //! - **Three Canonical Outputs / 三种标准输出形态**:
 //!   1. [`Shaper::shape_positioned`] -> `Vec<PositionedWrittenUnit>` (from `mongol-norm`)
@@ -44,9 +46,8 @@ pub use shaper::{menk_pua, zcode};
 
 pub use error::{format_positioned_unit, DiagnosticIssue, Diagnostics, Error};
 pub use init_map::{
-    audit_font_gids, generate_draft_profile, generate_draft_profile_with_encoding, inspect_font,
-    render_calibration_html, CalibrationServer, FontGidAuditReport, FontInspectionReport,
-    GidAuditEntry, GidBucket,
+    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
+    CalibrationServer, FontGidAuditReport, FontInspectionReport, GidAuditEntry, GidBucket,
 };
 pub use menk_pua::{menk_pua_punctuation, MenkShape};
 pub use mongol_norm::{PositionedWrittenUnit, Shaper as Utn57Shaper, UnitPosition, WrittenUnit};
@@ -55,8 +56,8 @@ pub use pool::{
     SingleDetectionResult,
 };
 pub use profile::{
-    EncodingClass, FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind,
-    ShapingProbe, PROFILE_SCHEMA_V1,
+    FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind, ShapingProbe,
+    PROFILE_SCHEMA_V1,
 };
 pub use shaper::{utn57_shaper, ShapedGlyphRecord, ShapedOutput, Shaper};
 pub use zcode::{is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, Z52Shape, ZCodeShape};

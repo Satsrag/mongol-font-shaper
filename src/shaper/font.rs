@@ -15,13 +15,12 @@ use harfrust::{
     shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Script, ShapeOptions, ShapePlan,
     ShaperFont,
 };
-use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
+use mongol_norm::WrittenUnit;
 
 use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
-use super::zcode::{is_zcode_punctuation, ZCodeShape};
-use super::{is_safe_external_passthrough, mapped_punctuation, ShapedGlyphRecord};
+use super::{is_safe_external_passthrough, ShapedGlyphRecord};
 use crate::error::{DiagnosticIssue, Error};
-use crate::profile::{CompiledGlyph, EncodingClass};
+use crate::profile::CompiledGlyph;
 
 pub(super) struct CompiledFont {
     pub font: Font,
@@ -97,7 +96,6 @@ pub(super) fn glyph_records(
 
 pub(super) fn tokenize<'a>(
     cf: &'a CompiledFont,
-    encoding: EncodingClass,
     chars: &[char],
     builder: &mut RunBuilder<'a>,
 ) -> Result<(), Error> {
@@ -109,7 +107,7 @@ pub(super) fn tokenize<'a>(
         builder.passthrough(0..first.start);
     }
     for group in &groups {
-        shape_group(builder, cf, encoding, chars, group, &mut gap);
+        shape_group(builder, cf, chars, group, &mut gap);
     }
 
     Ok(())
@@ -162,29 +160,19 @@ enum CharScope {
     OutOfScope,
 }
 
-fn char_scope(ch: char, encoding: EncodingClass) -> CharScope {
-    if is_safe_external_passthrough(ch, encoding) {
-        return CharScope::ExternalPassthrough;
-    }
-    let cp = ch as u32;
-    let in_scope = match encoding {
-        EncodingClass::Unicode => !matches!(cp, 0xE000..=0xF8FF),
-        EncodingClass::Pua => matches!(cp, 0xE000..=0xF8FF),
-        EncodingClass::Z52 => {
-            ZCodeShape::from_char(ch).is_some() || is_zcode_punctuation(ch) || cp == 0x202F
-        }
-    };
-    if in_scope {
-        CharScope::InScope
-    } else {
+fn char_scope(ch: char) -> CharScope {
+    if is_safe_external_passthrough(ch) {
+        CharScope::ExternalPassthrough
+    } else if matches!(ch as u32, 0xE000..=0xF8FF) {
         CharScope::OutOfScope
+    } else {
+        CharScope::InScope
     }
 }
 
 fn shape_group<'a>(
     builder: &mut RunBuilder<'a>,
     cf: &'a CompiledFont,
-    encoding: EncodingClass,
     chars: &[char],
     group: &ClusterGroup<'_>,
     gap: &mut JoinGap,
@@ -194,12 +182,12 @@ fn shape_group<'a>(
 
     if text
         .iter()
-        .any(|&ch| char_scope(ch, encoding) == CharScope::OutOfScope)
+        .any(|&ch| char_scope(ch) == CharScope::OutOfScope)
     {
         gap.reset();
         for (offset, &ch) in text.iter().enumerate() {
             let idx = group.start + offset;
-            if char_scope(ch, encoding) == CharScope::OutOfScope {
+            if char_scope(ch) == CharScope::OutOfScope {
                 builder.not_def(idx, ch);
             } else {
                 builder.passthrough(idx..idx + 1);
@@ -207,16 +195,14 @@ fn shape_group<'a>(
         }
         return;
     }
-    if char_scope(text[0], encoding) == CharScope::ExternalPassthrough {
+    if char_scope(text[0]) == CharScope::ExternalPassthrough {
         gap.reset();
-        if encoding == EncodingClass::Unicode {
-            for &(gid, _) in group.glyphs {
-                if matches!(cf.table.get(gid as usize), Some(CompiledGlyph::VisibleFvs)) {
-                    builder.report().push(DiagnosticIssue::VisibleFvs {
-                        cluster: group.start,
-                        glyph_id: gid,
-                    });
-                }
+        for &(gid, _) in group.glyphs {
+            if matches!(cf.table.get(gid as usize), Some(CompiledGlyph::VisibleFvs)) {
+                builder.report().push(DiagnosticIssue::VisibleFvs {
+                    cluster: group.start,
+                    glyph_id: gid,
+                });
             }
         }
         builder.passthrough(range);
@@ -226,37 +212,17 @@ fn shape_group<'a>(
     let was_in_mongolian = builder.in_mongolian();
     let first = text[0];
 
-    // On Z52 (`U+202F`) and Menk PUA (`U+E263`, unless explicitly mapped to `Units`), unconditionally
-    // emit `Token::Mvs` without `.notdef` / `UnmappedGlyph`; `RunBuilder::flush` detaches any
-    // trailing `Mvs` not followed by a Mongolian letter as `U+202F`.
-    let is_narrow_space_mvs = (encoding == EncodingClass::Z52 && text == ['\u{202F}'])
-        || (encoding == EncodingClass::Pua
-            && text == ['\u{E263}']
-            && !group.glyphs.iter().any(|&(gid, _)| {
-                matches!(
-                    cf.table.get(gid as usize),
-                    Some(CompiledGlyph::Units { .. })
-                )
-            }));
-    if is_narrow_space_mvs {
-        builder.tokens(range).push(Token::Mvs(group.start));
-        gap.reset();
-        return;
-    }
-
-    // On Unicode, `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) still emit
-    // `Token::Mvs` even if the font produced a silent/passthrough glyph or merged `MVS + A`
-    // into one letter glyph. Only emit the fallback when `group.glyphs` did not already emit a
-    // leading `Mvs`.
+    // `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) still emit `Token::Mvs`
+    // even if the font produced a silent/passthrough glyph or merged `MVS + A` into one letter
+    // glyph. Only emit the fallback when `group.glyphs` did not already emit a leading `Mvs`.
     let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
         matches!(
             cf.table.get(gid as usize).unwrap_or(&NOT_DEF),
             CompiledGlyph::NotDef
         )
     });
-    let needs_mvs_fallback = encoding == EncodingClass::Unicode
-        && matches!(first, '\u{180E}' | '\u{202F}')
-        && (was_in_mongolian || !has_notdef);
+    let needs_mvs_fallback =
+        matches!(first, '\u{180E}' | '\u{202F}') && (was_in_mongolian || !has_notdef);
     let has_leading_mvs = needs_mvs_fallback
         && group
             .glyphs
@@ -270,18 +236,14 @@ fn shape_group<'a>(
             )
             .unwrap_or(false);
 
-    let (leading, trailing) = if encoding == EncodingClass::Unicode {
-        split_cluster_format(text)
-    } else {
-        (&[][..], &[][..])
-    };
+    let (leading, trailing) = split_cluster_format(text);
     let mut has_token = false;
     let mut emit_token = |token: Token<'a>, builder: &mut RunBuilder<'a>, gap: &mut JoinGap| {
         if !has_token {
             has_token = true;
             gap.feed_slice(leading, builder.last_token_mut());
         }
-        gap.push_token(builder.tokens(range.clone()), token, encoding);
+        gap.push_token(builder.tokens(range.clone()), token);
     };
 
     if needs_mvs_fallback && !has_leading_mvs {
@@ -301,7 +263,7 @@ fn shape_group<'a>(
     }
 
     // Does the group belong to the current Mongolian run?
-    let keep_zwnj = was_in_mongolian && encoding == EncodingClass::Unicode && first == '\u{200C}';
+    let keep_zwnj = was_in_mongolian && first == '\u{200C}';
     let in_run =
         has_token || keep_zwnj || (all_silent && (was_in_mongolian || first == '\u{200D}'));
     if in_run {
@@ -315,14 +277,7 @@ fn shape_group<'a>(
         gap.feed_slice(trailing, builder.last_token_mut());
     } else {
         gap.reset();
-        if let Some(mapped) = (!has_notdef && text.len() == 1)
-            .then(|| mapped_punctuation(first, encoding))
-            .flatten()
-        {
-            builder.passthrough_char(mapped);
-        } else {
-            builder.passthrough(range);
-        }
+        builder.passthrough(range);
     }
 }
 
@@ -432,27 +387,14 @@ impl JoinGap {
         }
     }
 
-    fn push_token<'a>(
-        &mut self,
-        tokens: &mut Vec<Token<'a>>,
-        token: Token<'a>,
-        encoding: EncodingClass,
-    ) {
+    fn push_token<'a>(&mut self, tokens: &mut Vec<Token<'a>>, token: Token<'a>) {
         match token {
             Token::Mvs(cluster) => {
                 tokens.push(Token::Mvs(cluster));
                 self.reset();
             }
             Token::Letter(mut letter) => {
-                let join_prev = !self.broken
-                    && matches!(
-                        tokens.last(),
-                        Some(Token::Letter(prev))
-                            if letter.is_nirugu()
-                                || prev.is_nirugu()
-                                || encoding != EncodingClass::Pua
-                                || !pua_pair_cannot_join(prev, &letter.slots)
-                    );
+                let join_prev = !self.broken && matches!(tokens.last(), Some(Token::Letter(_)));
                 if !join_prev {
                     letter.joins_left = self.pending_zwj;
                 }
@@ -484,56 +426,11 @@ fn is_format_char(ch: char) -> bool {
     )
 }
 
-fn pua_pair_cannot_join(prev: &Letter<'_>, curr: &Slots<'_>) -> bool {
-    // The previous glyph only has a closed right side (`only_fina`): nothing can follow it.
-    if prev
-        .slots
-        .select(Position::Medi)
-        .last()
-        .is_some_and(|u| matches!(u.position, UnitPosition::Fina | UnitPosition::Isol))
-    {
-        return true;
-    }
-
-    // The current glyph only has a closed left side (`only_init`, except `Zr`/`Cr`).
-    if curr.select(Position::Medi).first().is_some_and(|u| {
-        matches!(u.position, UnitPosition::Init | UnitPosition::Isol)
-            && !matches!(u.unit, WrittenUnit::Zr | WrittenUnit::Cr)
-    }) {
-        return true;
-    }
-
-    // A lone `Aa` tail joins only an open `A` / `I` / `O`; otherwise it detaches as `Aa:isol`.
-    let is_single_aa = curr.select(Position::Isol)
-        == [PositionedWrittenUnit::new(
-            WrittenUnit::Aa,
-            UnitPosition::Isol,
-        )]
-        && curr.select(Position::Fina)
-            == [PositionedWrittenUnit::new(
-                WrittenUnit::Aa,
-                UnitPosition::Fina,
-            )];
-    if is_single_aa {
-        // The previous glyph is seen as the chain's first letter or a later one.
-        let prev_form = if !prev.joins_left {
-            prev.slots.select(Position::Init)
-        } else {
-            prev.slots.select(Position::Medi)
-        };
-        let joins_aa = prev_form.last().is_some_and(|u| {
-            matches!(u.unit, WrittenUnit::A | WrittenUnit::I | WrittenUnit::O)
-                && matches!(u.position, UnitPosition::Init | UnitPosition::Medi)
-        });
-        return !joins_aa;
-    }
-
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use std::ops::Range;
+
+    use mongol_norm::{PositionedWrittenUnit, UnitPosition};
 
     use super::super::run::Run;
     use super::*;
@@ -568,7 +465,7 @@ mod tests {
         } else {
             gap.feed_slice(leading, builder.last_token_mut());
             for &tok in emitted {
-                gap.push_token(builder.tokens(range.clone()), tok, EncodingClass::Unicode);
+                gap.push_token(builder.tokens(range.clone()), tok);
             }
         }
         gap.feed_slice(trailing, builder.last_token_mut());

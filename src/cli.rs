@@ -8,11 +8,11 @@ use serde::Serialize;
 
 use crate::error::{format_positioned_unit, Diagnostics, Error};
 use crate::init_map::{
-    audit_font_gids, generate_draft_profile, generate_draft_profile_with_encoding, inspect_font,
-    render_calibration_html, CalibrationServer,
+    audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
+    CalibrationServer,
 };
 use crate::pool::ShaperPool;
-use crate::profile::{CompiledGlyph, EncodingClass, FontProfile};
+use crate::profile::{CompiledGlyph, FontProfile};
 use crate::shaper::Shaper;
 
 const HELP_MAIN: &str = "\
@@ -32,8 +32,8 @@ SUBCOMMANDS / 子命令:
              使用多字体池对单条文本或整批词典语料进行错码筛查与字体归属投票鉴定
   init-map   Pre-generate a human-editable *.profile.json (and optional local HTML/SVG calibration page)
              从字体文件预生成可人工修改的家族级 *.profile.json 映射表（及可选本地 HTML 标定页）
-  inspect    Inspect font SFNT tables, glyph names, PUA ranges, and inferred encoding class
-             检查字体内部排版表、字形名覆盖率、PUA 私用区范围及自动推断的编码类别
+  inspect    Inspect font SFNT tables, glyph names, and Mongolian/PUA codepoint ranges
+             检查字体内部排版表、字形名覆盖率及蒙古文/私用区码位分布
 
 GLOBAL OPTIONS / 全局选项:
   -h, --help       Print bilingual help information / 打印中英双语帮助信息
@@ -78,18 +78,16 @@ OPTIONS / 选项:
 ";
 
 const HELP_INIT_MAP: &str = "\
-mongol-font-shaper init-map — Pre-generate a human-editable family FontProfile
-mongol-font-shaper init-map — 预生成可人工修改的家族级 FontProfile 映射配置
+mongol-font-shaper init-map — Pre-generate a human-editable Unicode family FontProfile
+mongol-font-shaper init-map — 预生成可人工修改的家族级 Unicode FontProfile 映射配置
 
 USAGE / 用法:
-  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--encoding <CLASS>] [--html <CALIB.html>] [--serve] [--port <PORT>]
+  mongol-font-shaper init-map <FONT_FILE> -o <OUT.profile.json> [--id <ID>] [--html <CALIB.html>] [--serve] [--port <PORT>]
 
 OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (or pass as first positional arg) / 字体路径
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
-      --id <ID>            Profile identifier (e.g. 'menk-gb2023', 'oyun-gb2023', 'menk-pua') / 配置 ID
-      --encoding <CLASS>   Override encoding class: auto | unicode | pua | z52 (default: auto)
-                           指定编码流派类别：auto（自动推断）| unicode | pua | z52（默认 auto）
+      --id <ID>            Profile identifier (e.g. 'menk-gb2023', 'oyun-gb2023') / 配置 ID
   -o, --output <FILE>      Output path for *.profile.json / 生成的 JSON 配置文件保存路径
       --html <FILE>        Optional local HTML/SVG visual calibration page path (do NOT commit to git!)
                            可选：生成本地离线 HTML/SVG 竖排字形人工标定网页（含轮廓预览，切勿提交公开仓库！）
@@ -101,8 +99,8 @@ OPTIONS / 选项:
 ";
 
 const HELP_INSPECT: &str = "\
-mongol-font-shaper inspect — Inspect font tables, glyph naming, PUA ranges & encoding class
-mongol-font-shaper inspect — 检查字体 SFNT 表、字形名、私用区范围与编码流派
+mongol-font-shaper inspect — Inspect font tables, glyph naming, and Mongolian/PUA codepoint ranges
+mongol-font-shaper inspect — 检查字体 SFNT 表、字形名与蒙古文/私用区码位范围
 
 USAGE / 用法:
   mongol-font-shaper inspect <FONT_FILE> [--face-index <N>] [--json]
@@ -581,7 +579,6 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let mut font_path: Option<String> = None;
     let mut face_index: u32 = 0;
     let mut profile_id: Option<String> = None;
-    let mut encoding_override: Option<EncodingClass> = None;
     let mut output_json: Option<String> = None;
     let mut html_out: Option<String> = None;
     let mut serve_mode = false;
@@ -607,11 +604,6 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
             "--id" => {
                 i += 1;
                 profile_id = Some(next_arg(args, i, "--id")?);
-            }
-            "--encoding" => {
-                i += 1;
-                let enc_val = next_arg(args, i, "--encoding")?;
-                encoding_override = parse_encoding_flag(&enc_val)?;
             }
             "-o" | "--output" => {
                 i += 1;
@@ -662,22 +654,12 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
     let profile = if serve_mode && Path::new(&output_json).is_file() {
         match FontProfile::from_path(&output_json) {
             Ok(existing) => existing,
-            Err(_) => generate_draft_profile_with_encoding(
-                &font_bytes,
-                face_index,
-                profile_id.as_deref(),
-                encoding_override,
-            )
-            .map_err(|e| e.to_string())?,
+            Err(_) => generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
+                .map_err(|e| e.to_string())?,
         }
     } else {
-        generate_draft_profile_with_encoding(
-            &font_bytes,
-            face_index,
-            profile_id.as_deref(),
-            encoding_override,
-        )
-        .map_err(|e| e.to_string())?
+        generate_draft_profile(&font_bytes, face_index, profile_id.as_deref())
+            .map_err(|e| e.to_string())?
     };
 
     let json_text = profile.to_json_pretty().map_err(|e| e.to_string())?;
@@ -704,12 +686,11 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
 
     writeln!(
         stdout,
-        "Generated profile '{}' ({:?}): {} per-GID rules ({} pending review) -> {}\n\
+        "Generated profile '{}': {} per-GID rules ({} pending review) -> {}\n\
          Full-Font GID Audit: Total {} = Mapped {} (Review {}) + Unmapped Hudum {} + PUA-only {} + Excluded/Other {}\n\
-         已生成家族配置 '{}' ({:?})：共 {} 条逐 GID 规则（{} 条待复核）-> {}\n\
+         已生成家族配置 '{}'：共 {} 条逐 GID 规则（{} 条待复核）-> {}\n\
          全字形对账：总计 {} = 已映射胡都木 {}（待复核 {}）+ 未映射胡都木候选 {} + 纯私用区 {} + 其他排除 {}",
         profile.id,
-        profile.encoding_class,
         profile.rules.len(),
         profile.pending_review_count(),
         output_json,
@@ -720,7 +701,6 @@ fn cmd_init_map(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
         audit.pua_only_count,
         audit.excluded_other_count,
         profile.id,
-        profile.encoding_class,
         profile.rules.len(),
         profile.pending_review_count(),
         output_json,
@@ -822,8 +802,7 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
              Tables / 关键排版表:       {}\n\
              Named Glyphs / 具名字形数: {} {}\n\
              Mongolian CPs / 蒙文码位:  {} (Hudum 1820..1842: {}, Extended: {})\n\
-             PUA CPs / 私用区码位:      {} {}\n\
-             Inferred Class / 推断类别: {:?}",
+             PUA CPs / 私用区码位:      {} {}",
             report.font_name,
             report.outline_format,
             report.num_glyphs,
@@ -840,25 +819,12 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
             report.extended_mongolian_count,
             report.pua_codepoint_count,
             report.pua_range.as_deref().unwrap_or(""),
-            report.inferred_encoding_class,
         )
         .map_err(|e| e.to_string())?;
     }
 
     let _ = CompiledGlyph::Silent; // keep import used cleanly
     Ok(())
-}
-
-fn parse_encoding_flag(val: &str) -> Result<Option<EncodingClass>, String> {
-    match val.trim().to_ascii_lowercase().as_str() {
-        "auto" => Ok(None),
-        "unicode" => Ok(Some(EncodingClass::Unicode)),
-        "pua" => Ok(Some(EncodingClass::Pua)),
-        "z52" => Ok(Some(EncodingClass::Z52)),
-        other => Err(format!(
-            "unsupported --encoding '{other}' (expected auto|unicode|pua|z52) / 不支持的编码流派 '{other}'"
-        )),
-    }
 }
 
 fn next_arg(args: &[String], idx: usize, flag: &str) -> Result<String, String> {

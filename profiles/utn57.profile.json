@@ -2,7 +2,6 @@
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
   "description": "Draft family profile generated from NotoSansMongolian-Regular (Unicode, 410 rules) / 基于 NotoSansMongolian-Regular 自动预生成的家族级字形映射配置（Unicode，共 410 条规则）",
-  "encoding_class": "unicode",
   "rules": [
     {
       "kind": "units",

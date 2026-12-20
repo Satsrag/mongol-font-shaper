@@ -20,7 +20,7 @@ The **same Unicode codepoint sequence** often renders completely different visua
 
 `mongol-font-shaper` solves this cleanly in pure Rust:
 
-1. **Arbitrary External Font Shaping (`Shaper`)**: Loads any `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB`, Apple `AAT/morx`, and pure `cmap` PUA/Z52 fonts) and maps glyphs through human-editable family-level `*.profile.json` configurations.
+1. **Arbitrary External Unicode Font Shaping & Built-in Zero-Font Engines (`Shaper`)**: Loads any Unicode Mongolian `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB` and Apple `AAT/morx`) and maps glyphs through human-editable family-level `*.profile.json` configurations, while Menksoft PUA and ZCode/Z52 run as built-in zero-font code-table engines (`Shaper::builtin_menk_pua()`, `Shaper::builtin_zcode()`).
 2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.1` with `default-features = false`):
    - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.1`;
    - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
@@ -35,7 +35,7 @@ The **same Unicode codepoint sequence** often renders completely different visua
 Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun ship 20–90 stylistically different weights and calligraphic fonts sharing the exact same glyph naming and `GSUB` architecture), `mongol-font-shaper` uses **portable family-level `*.profile.json` files** that resolve glyph IDs (`GID`) dynamically in four priority tiers:
 
 1. **`glyph_names`** — Matches `post` / `CFF` glyph names (e.g. `uni1820.A.isol`, `u1820.A.isol`, `U1820_ISOL`, `a_1.isol`) across all weights of a vendor family.
-2. **`codepoints`** — Resolves `cmap` entries directly (`U+E234..` Menk-PUA, `U+E000..` ZvvnMod, or `U+1877..` Z52).
+2. **`codepoints`** — Resolves `cmap` Unicode entries directly (such as control codepoints `U+180A`, `U+180E`, `U+202F`).
 3. **`probes` (`ShapingProbe`)** — Shapes canonical miniature Mongolian contexts at load time and matches `(cluster, end_cluster)` spans, binding **100% of contextual glyphs even on nameless `post v3.0` `.otf` / `.ttf` fonts** (such as Noto OTF, `DraftNew-Regular.otf`, and Microsoft `Mongolian Baiti`).
 4. **`gid` + `overrides`** — Optional fallback GID or per-font PostScript-name override for rare single-font quirks.
 
@@ -66,7 +66,6 @@ Every `kind: "units"` rule specifies four **non-empty** `PositionalForms` slots 
 {
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
-  "encoding_class": "unicode",
   "rules": [
     {
       "kind": "units",
@@ -211,7 +210,7 @@ mongol-font-shaper detect \
 ### 4. Pre-Generate Editable Profile & Visual Calibration Studio (`init-map` & `inspect`)
 
 ```bash
-# Inspect font SFNT tables, glyph names, PUA ranges, and inferred encoding class
+# Inspect font SFNT tables, glyph names, and Mongolian/PUA codepoint ranges
 mongol-font-shaper inspect "/path/to/FontFile.ttf"
 
 # Pre-generate a human-editable family profile JSON + local offline SVG calibration studio

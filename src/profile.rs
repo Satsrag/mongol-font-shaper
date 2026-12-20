@@ -16,27 +16,6 @@ use crate::error::{format_positioned_unit, Error};
 /// 人类可读可编辑的 JSON 配置文件 Schema 版本标识。
 pub const PROFILE_SCHEMA_V1: &str = "mongol-font-shaper-profile-v1";
 
-/// Script/encoding class of a font profile, controlling how [`ShaperPool`](crate::ShaperPool)
-/// schedules it during automatic detection.
-///
-/// 字体画像的编码归属类别，用于控制 [`ShaperPool`](crate::ShaperPool) 在自动探测时的调度策略。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EncodingClass {
-    /// Standard Unicode Mongolian (`U+1800..U+18AF` + `U+200C/200D/202F`), e.g. UTN #57, Menk, Oyun, Delehi, Baiti.
-    /// 标准 Unicode 蒙古文编码体系（如 UTN #57、蒙科立 GB2010/2023、奥云、德力海、微软 Baiti）。
-    #[default]
-    Unicode,
-
-    /// Private Use Area shape-code fonts (`U+E000..U+F8FF`), e.g. Menk-PUA (FangZheng/GLT/CMs), ZvvnMod, Delehi-PUA.
-    /// 私用区字形码字体体系（如方正/GLT/CMs 等 Menk-PUA `0xE234..`、ZvvnMod `0xE000..`、德力海 PUA）。
-    Pua,
-
-    /// Borrowed Mongolian block codepoints (`U+184A..U+18AA`), e.g. Z52 pseudo-Unicode fonts.
-    /// 借用托忒/锡伯/满文码位存放胡都木字形的编码体系（如 Z52 字体家族）。
-    Z52,
-}
-
 /// Four non-empty UTN #57 `PositionedWrittenUnit` sequence slots for a `RuleKind::Units` glyph,
 /// selected dynamically by [`Shaper`](crate::Shaper) according to where the glyph sits
 /// inside its connected Mongolian subchain (`isol`, `init`, `medi`, `fina`).
@@ -172,8 +151,8 @@ pub struct GlyphRuleSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub glyph_names: Vec<String>,
 
-    /// Candidate `cmap` Unicode/PUA codepoints formatted as `"U+E264"` or `"U+1865"`.
-    /// 候选 `cmap` 码位列表（格式如 `"U+E264"` 或 `"U+1865"`，通吃 Menk-PUA、ZvvnMod、Z52）。
+    /// Candidate `cmap` Unicode codepoints formatted as `"U+180A"` or `"U+202F"`.
+    /// 候选 `cmap` Unicode 码位列表（格式如 `"U+180A"` 或 `"U+202F"`）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codepoints: Vec<String>,
 
@@ -217,8 +196,8 @@ pub struct FontOverrideSpec {
     pub rules: Vec<GlyphRuleSpec>,
 }
 
-/// Portable family-level font mapping profile (`*.profile.json`).
-/// 可移植的家族级字体映射配置（`*.profile.json`）。
+/// Portable family-level Unicode Mongolian font mapping profile (`*.profile.json`).
+/// 可移植的家族级 Unicode 蒙古文字体映射配置（`*.profile.json`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FontProfile {
     /// Schema identifier (`"mongol-font-shaper-profile-v1"`).
@@ -226,19 +205,14 @@ pub struct FontProfile {
     #[serde(default = "default_schema")]
     pub schema: String,
 
-    /// Short identifier of this profile (e.g. `"utn57"`, `"menk-gb2023"`, `"menk-pua"`).
-    /// 家族配置短标识名（如 `"utn57"`、`"menk-gb2023"`、`"menk-pua"`）。
+    /// Short identifier of this profile (e.g. `"utn57"`, `"menk-gb2010"`, `"baiti"`).
+    /// 家族配置短标识名（如 `"utn57"`、`"menk-gb2010"`、`"baiti"`）。
     pub id: String,
 
     /// Human-readable bilingual description.
     /// 人类可读的中英双语描述。
     #[serde(default)]
     pub description: String,
-
-    /// Encoding category of this font family.
-    /// 该字体家族所属的编码类别。
-    #[serde(default)]
-    pub encoding_class: EncodingClass,
 
     /// Base family rules resolved dynamically against each loaded font.
     /// 针对所加载字体动态解析的基础家族字形规则列表。
@@ -255,14 +229,13 @@ fn default_schema() -> String {
 }
 
 impl FontProfile {
-    /// Create a new empty [`FontProfile`] with the given identifier and [`EncodingClass`].
-    /// 使用给定的标识符与编码类别 [`EncodingClass`] 创建一个新的空 [`FontProfile`]。
-    pub fn new(id: impl Into<String>, encoding_class: EncodingClass) -> Self {
+    /// Create a new empty [`FontProfile`] with the given identifier.
+    /// 使用给定的标识符创建一个新的空 [`FontProfile`]。
+    pub fn new(id: impl Into<String>) -> Self {
         Self {
             schema: default_schema(),
             id: id.into(),
             description: String::new(),
-            encoding_class,
             rules: Vec::new(),
             overrides: Vec::new(),
         }
@@ -574,20 +547,6 @@ pub fn compile_profile_for_font(
     // 2. Prepare charmap & shaping helper for `codepoints` and `probes`.
     // 2. 准备 `cmap` 映射与 `harfrust` 探针执行环境。
     let charmap = font.charmap();
-    let mut gid_has_pua_cp = vec![false; num_glyphs];
-    let mut gid_has_non_pua_cp = vec![false; num_glyphs];
-    if profile.encoding_class == EncodingClass::Pua {
-        for (cp, gid) in charmap.iter_unicodes() {
-            let g = gid.to_u32() as usize;
-            if g > 0 && g < num_glyphs {
-                if (0xE000..=0xF8FF).contains(&cp) {
-                    gid_has_pua_cp[g] = true;
-                } else {
-                    gid_has_non_pua_cp[g] = true;
-                }
-            }
-        }
-    }
     let shaper_font = ShaperFont::new(font);
 
     let mut bound_count = 0usize;
@@ -597,52 +556,22 @@ pub fn compile_profile_for_font(
         let mut matched_gids: Vec<u16> = Vec::new();
         let mut from_probe = false;
 
-        if profile.encoding_class == EncodingClass::Pua {
-            // For PUA profiles, PUA codepoints (`U+E000..=U+F8FF`) are the primary cross-font anchor
-            // so GIDs and non-PUA Unicode/ASCII codepoints on dual-encoded fonts never collide.
-            // 对私用区（PUA）配置，优先严格按 PUA 码位（`U+E000..=U+F8FF`）匹配，防止双编码字体上的 Unicode/ASCII 码位或字形名串绑。
-            let mut has_pua_spec_cp = false;
+        // Anchor Priority 1: `post` / `CFF` glyph names.
+        // 优先级 1：按 `post` / `CFF` 字形名匹配。
+        for gname in &spec.glyph_names {
+            if let Some(gids) = name_to_gids.get(gname) {
+                matched_gids.extend(gids.iter().copied());
+            }
+        }
+
+        // Anchor Priority 2: `cmap` Unicode codepoints.
+        // 优先级 2：按 `cmap` Unicode 码位匹配。
+        if matched_gids.is_empty() {
             for cp_str in &spec.codepoints {
                 let cp = parse_codepoint_str(cp_str)?;
-                if (0xE000..=0xF8FF).contains(&cp) {
-                    has_pua_spec_cp = true;
-                    if let Some(gid) = charmap.map_unicode(cp) {
-                        if (gid.to_u32() as usize) < num_glyphs && gid.to_u32() != 0 {
-                            matched_gids.push(gid.to_u32() as u16);
-                        }
-                    }
-                }
-            }
-            if matched_gids.is_empty() && !has_pua_spec_cp {
-                for gname in &spec.glyph_names {
-                    if let Some(gids) = name_to_gids.get(gname) {
-                        for &gid in gids {
-                            let g = gid as usize;
-                            if is_override || gid_has_pua_cp[g] || !gid_has_non_pua_cp[g] {
-                                matched_gids.push(gid);
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            // Anchor Priority 1: `post` / `CFF` glyph names.
-            // 优先级 1：按 `post` / `CFF` 字形名匹配。
-            for gname in &spec.glyph_names {
-                if let Some(gids) = name_to_gids.get(gname) {
-                    matched_gids.extend(gids.iter().copied());
-                }
-            }
-
-            // Anchor Priority 2: `cmap` Unicode / PUA / ASCII codepoints.
-            // 优先级 2：按 `cmap` 码位（标准区 / PUA 私用区 / Z52 / ASCII）匹配。
-            if matched_gids.is_empty() {
-                for cp_str in &spec.codepoints {
-                    let cp = parse_codepoint_str(cp_str)?;
-                    if let Some(gid) = charmap.map_unicode(cp) {
-                        if (gid.to_u32() as usize) < num_glyphs {
-                            matched_gids.push(gid.to_u32() as u16);
-                        }
+                if let Some(gid) = charmap.map_unicode(cp) {
+                    if (gid.to_u32() as usize) < num_glyphs {
+                        matched_gids.push(gid.to_u32() as u16);
                     }
                 }
             }
@@ -650,7 +579,7 @@ pub fn compile_profile_for_font(
 
         // Anchor Priority 3: Dynamic shaping probes (handles `post v3.0` nameless fonts!).
         // 优先级 3：运行动态塑形探针（在剥离了全部字形名的 `post v3.0` 黑盒字体上照样精确命中！）。
-        if matched_gids.is_empty() && profile.encoding_class != EncodingClass::Pua {
+        if matched_gids.is_empty() {
             from_probe = true;
             for probe in &spec.probes {
                 if let Some(gid) = run_single_probe(font, &shaper_font, probe) {
@@ -669,13 +598,7 @@ pub fn compile_profile_for_font(
             && spec.probes.is_empty()
         {
             if let Some(gid) = spec.gid {
-                let g = gid as usize;
-                if g < num_glyphs
-                    && (profile.encoding_class != EncodingClass::Pua
-                        || is_override
-                        || gid_has_pua_cp[g]
-                        || !gid_has_non_pua_cp[g])
-                {
+                if (gid as usize) < num_glyphs {
                     matched_gids.push(gid);
                 }
             }
@@ -815,25 +738,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_json_with_language_deserializes_and_serializes_without_language() {
+    fn legacy_json_with_encoding_class_and_language_deserializes_and_omits_both() {
         let legacy_json = r#"{
             "schema": "mongol-font-shaper-profile-v1",
             "id": "legacy-test",
-            "description": "Legacy profile with language field",
+            "description": "Legacy profile with encoding_class and language fields",
             "encoding_class": "unicode",
             "language": "mn",
             "rules": []
         }"#;
 
-        let profile =
-            FontProfile::from_json_str(legacy_json).expect("legacy JSON with language should load");
+        let profile = FontProfile::from_json_str(legacy_json)
+            .expect("legacy JSON with encoding_class and language should load");
         assert_eq!(profile.id, "legacy-test");
-        assert_eq!(profile.encoding_class, EncodingClass::Unicode);
         assert!(profile.rules.is_empty());
 
         let serialized = profile
             .to_json_pretty()
             .expect("profile should serialize cleanly");
+        assert!(
+            !serialized.contains("\"encoding_class\""),
+            "serialized profile JSON must not contain removed encoding_class field: {serialized}"
+        );
         assert!(
             !serialized.contains("\"language\""),
             "serialized profile JSON must not contain redundant language field: {serialized}"

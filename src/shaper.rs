@@ -67,13 +67,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{DiagnosticIssue, Diagnostics, Error};
 use crate::profile::{
-    compile_profile_for_font, extract_font_identity_name, CompiledGlyph, EncodingClass, FontProfile,
+    compile_profile_for_font, extract_font_identity_name, CompiledGlyph, FontProfile,
 };
 use builtin::BuiltinTable;
 use font::CompiledFont;
-use menk_pua::menk_pua_punctuation;
 use run::{Run, RunBuilder};
-use zcode::zcode_punctuation;
 
 pub(crate) use font::mongolian_buffer;
 
@@ -123,16 +121,16 @@ enum Engine {
     ZCode,
 }
 
-/// Universal Mongolian shaper & UTN #57 normalizer supporting external fonts via [`FontProfile`]
-/// as well as built-in zero-font Menksoft PUA and ZCode/Z52 engines (`Send + Sync`).
+/// Universal Mongolian shaper & UTN #57 normalizer supporting external Unicode Mongolian fonts
+/// via [`FontProfile`] as well as built-in zero-font Menksoft PUA and ZCode/Z52 engines
+/// (`Send + Sync`).
 ///
-/// 通用蒙古文塑形与 UTN #57 规范化器，支持外部字体 + [`FontProfile`] 及内置免字体
+/// 通用蒙古文塑形与 UTN #57 规范化器，支持外部 Unicode 蒙古文字体 + [`FontProfile`] 及内置免字体
 /// 蒙科立私用区 / ZCode 引擎（线程安全 `Send + Sync`）。
 pub struct Shaper {
     engine: Engine,
     font_name: String,
     profile_id: String,
-    encoding_class: EncodingClass,
     bound_rule_count: usize,
 }
 
@@ -144,7 +142,6 @@ impl Shaper {
             engine: Engine::MenkPua,
             font_name: "builtin:menk-pua".to_owned(),
             profile_id: "menk-pua".to_owned(),
-            encoding_class: EncodingClass::Pua,
             bound_rule_count: 284,
         }
     }
@@ -162,7 +159,6 @@ impl Shaper {
             engine: Engine::ZCode,
             font_name: "builtin:zcode".to_owned(),
             profile_id: "zcode".to_owned(),
-            encoding_class: EncodingClass::Z52,
             bound_rule_count: 73,
         }
     }
@@ -179,8 +175,8 @@ impl Shaper {
         Self::builtin_zcode()
     }
 
-    /// Build a [`Shaper`] from in-memory `.ttf` / `.otf` / `.ttc` bytes and a [`FontProfile`].
-    /// 从内存中的 `.ttf` / `.otf` / `.ttc` 字节切片与 [`FontProfile`] 构建 [`Shaper`]。
+    /// Build a [`Shaper`] from in-memory `.ttf` / `.otf` / `.ttc` bytes and a Unicode [`FontProfile`].
+    /// 从内存中的 `.ttf` / `.otf` / `.ttc` 字节切片与 Unicode [`FontProfile`] 构建 [`Shaper`]。
     pub fn from_bytes(
         font_bytes: impl Into<Vec<u8>>,
         face_index: u32,
@@ -195,8 +191,8 @@ impl Shaper {
         Self::from_font(font, profile)
     }
 
-    /// Build a [`Shaper`] from font file path and [`FontProfile`].
-    /// 从磁盘字体文件路径与 [`FontProfile`] 构建 [`Shaper`]。
+    /// Build a [`Shaper`] from font file path and Unicode [`FontProfile`].
+    /// 从磁盘字体文件路径与 Unicode [`FontProfile`] 构建 [`Shaper`]。
     pub fn from_path(
         font_path: impl AsRef<Path>,
         face_index: u32,
@@ -206,8 +202,8 @@ impl Shaper {
         Self::from_bytes(bytes, face_index, profile)
     }
 
-    /// Build a [`Shaper`] from an already-parsed `harfrust::Font`.
-    /// 从已解析的 `harfrust::Font` 实例构建 [`Shaper`]。
+    /// Build a [`Shaper`] from an already-parsed `harfrust::Font` and Unicode [`FontProfile`].
+    /// 从已解析的 `harfrust::Font` 实例与 Unicode [`FontProfile`] 构建 [`Shaper`]。
     pub fn from_font(font: Font, profile: &FontProfile) -> Result<Self, Error> {
         let font_name = extract_font_identity_name(&font);
         let (table, bound_rule_count) = compile_profile_for_font(&font, profile)?;
@@ -222,7 +218,6 @@ impl Shaper {
             engine: Engine::Font(Box::new(CompiledFont { font, plan, table })),
             font_name,
             profile_id: profile.id.clone(),
-            encoding_class: profile.encoding_class,
             bound_rule_count,
         })
     }
@@ -237,12 +232,6 @@ impl Shaper {
     /// 当前绑定的家族 Profile ID。
     pub fn profile_id(&self) -> &str {
         &self.profile_id
-    }
-
-    /// Encoding class of the bound profile.
-    /// 当前绑定配置的编码类别。
-    pub fn encoding_class(&self) -> EncodingClass {
-        self.encoding_class
     }
 
     /// Number of glyph/codepoint slots matched by this shaper.
@@ -396,7 +385,7 @@ impl Shaper {
         }
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
-            Engine::Font(cf) => font::tokenize(cf, self.encoding_class, chars, &mut builder)?,
+            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder)?,
             Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
             Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
         }
@@ -407,7 +396,7 @@ impl Shaper {
         let mut table = B::default();
         for (idx, &ch) in chars.iter().enumerate() {
             if !table.step(idx, ch, builder) {
-                if is_safe_external_passthrough(ch, self.encoding_class) {
+                if is_safe_external_passthrough(ch) {
                     builder.passthrough_char(ch);
                 } else {
                     builder.not_def(idx, ch);
@@ -422,7 +411,7 @@ impl Shaper {
             .enumerate()
             .map(|(idx, &ch)| {
                 let (glyph_name, entry) = B::describe(ch).unwrap_or_else(|| {
-                    let entry = if is_safe_external_passthrough(ch, self.encoding_class) {
+                    let entry = if is_safe_external_passthrough(ch) {
                         CompiledGlyph::Passthrough
                     } else {
                         CompiledGlyph::NotDef
@@ -441,34 +430,21 @@ impl Shaper {
     }
 }
 
-/// Returns `true` when `ch` is clearly outside the active Mongolian encoding's code space.
-/// 判断字符 `ch` 是否明确属于当前蒙文编码字形空间之外的常规透传字符。
-pub(super) fn is_safe_external_passthrough(ch: char, encoding: EncodingClass) -> bool {
+/// Returns `true` when `ch` is clearly outside the Mongolian shaping code space.
+/// 判断字符 `ch` 是否明确属于蒙文塑形字形空间之外的常规透传字符。
+pub(super) fn is_safe_external_passthrough(ch: char) -> bool {
     let cp = ch as u32;
     if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
         return true;
     }
-    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`),
-    // plus `U+1807` on Z52 (which passes through all `U+1800..=U+1809`).
-    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819)
-        || (encoding == EncodingClass::Z52 && cp == 0x1807)
-    {
+    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`).
+    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819) {
         return true;
     }
     !matches!(
         cp,
         0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF | 0xFEFF
     )
-}
-
-/// Translate an encoding-specific punctuation / non-letter codepoint to standard Unicode.
-/// 将特定编码的标点/非字母码位还原为标准 Unicode 字符。
-pub(super) const fn mapped_punctuation(ch: char, encoding: EncodingClass) -> Option<char> {
-    match encoding {
-        EncodingClass::Pua => menk_pua_punctuation(ch),
-        EncodingClass::Z52 => zcode_punctuation(ch),
-        EncodingClass::Unicode => None,
-    }
 }
 
 fn canonical_mongolian_run(
