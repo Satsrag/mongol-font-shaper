@@ -785,8 +785,6 @@ impl BuiltinTable for ZCode {
             Some(NativeChar::Letters(shape))
         } else if ch == '\u{202F}' {
             Some(NativeChar::Nnbsp)
-        } else if ch == '\u{1807}' {
-            Some(NativeChar::Punctuation('\u{1807}'))
         } else {
             zcode_punctuation(ch).map(NativeChar::Punctuation)
         }

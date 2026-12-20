@@ -4857,7 +4857,8 @@ fn builtin_zcode_strict_codepoint_boundaries() {
 /// - External-font Unicode `Shaper` rejects PUA codepoints (`U+E000..=U+F8FF`) with `NotDef` even
 ///   when a profile/font contains rules for them;
 /// - Built-in `Shaper::menk_pua()` rejects Unicode controls and letters (`U+180E`, `U+202F`,
-///   `U+200C`, `U+200D`, `U+FEFF`, `U+1807`, `U+1820..`) with `NotDef` while passing `U+25CC`.
+///   `U+200C`, `U+200D`, `U+FEFF`, `U+1820..`) with `NotDef` while passing `U+25CC` and all
+///   standard Mongolian punctuation (`U+1800..=U+1809`).
 #[test]
 fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     let bytes = noto_bytes();
@@ -4921,9 +4922,7 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     // 2. Built-in `Shaper::menk_pua()` rejects Unicode controls & letters with `NotDef`.
     let menk_builtin = Shaper::menk_pua();
 
-    for cp in [
-        0x1807u32, 0x180E, 0x1820, 0x1828, 0x200C, 0x200D, 0x202F, 0xFEFF,
-    ] {
+    for cp in [0x180Eu32, 0x1820, 0x1828, 0x200C, 0x200D, 0x202F, 0xFEFF] {
         let ch = char::from_u32(cp).unwrap();
         let input = ch.to_string();
         let builtin_out = menk_builtin.normalize_text(&input).unwrap();
@@ -4935,6 +4934,27 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
             builtin_out.diagnostics.notdef_count, 1,
             "MenkPua must report NotDef for U+{cp:04X}"
         );
+    }
+
+    // Standard Mongolian punctuation (`U+1800..=U+1809`, including `U+1807`) passes through cleanly
+    // across Unicode font, built-in Menk PUA, and built-in ZCode shapers.
+    let zcode_builtin = Shaper::builtin_zcode();
+    for cp in 0x1800u32..=0x1809 {
+        let ch = char::from_u32(cp).unwrap();
+        let input = ch.to_string();
+        for (label, shaper) in [
+            ("unicode", &unicode_shaper),
+            ("menk-pua", &menk_builtin),
+            ("zcode", &zcode_builtin),
+        ] {
+            let out = shaper.normalize_text(&input).unwrap();
+            assert_eq!(out.value, input, "{label} passthrough text for U+{cp:04X}");
+            assert!(
+                out.diagnostics.is_clean(),
+                "{label} must pass U+{cp:04X} cleanly: {:?}",
+                out.diagnostics
+            );
+        }
     }
 
     // `U+25CC` is external passthrough on `Shaper::menk_pua()`.

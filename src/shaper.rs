@@ -437,8 +437,8 @@ pub(super) fn is_safe_external_passthrough(ch: char) -> bool {
     if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
         return true;
     }
-    // Standard Mongolian punctuation & digits (`U+1800..U+1806`, `U+1808..U+1809`, `U+1810..U+1819`).
-    if matches!(cp, 0x1800..=0x1806 | 0x1808..=0x1809 | 0x1810..=0x1819) {
+    // Standard Mongolian punctuation & digits (`U+1800..=U+1809`, `U+1810..=U+1819`).
+    if matches!(cp, 0x1800..=0x1809 | 0x1810..=0x1819) {
         return true;
     }
     !matches!(
