@@ -275,19 +275,17 @@ fn shape_group<'a>(
     } else {
         (&[][..], &[][..])
     };
-    let mut fed_leading = false;
+    let mut has_token = false;
     let mut emit_token = |token: Token<'a>, builder: &mut RunBuilder<'a>, gap: &mut JoinGap| {
-        if !fed_leading {
-            fed_leading = true;
+        if !has_token {
+            has_token = true;
             gap.feed_slice(leading, builder.last_token_mut());
         }
         gap.push_token(builder.tokens(range.clone()), token, encoding);
     };
 
-    let mut has_token = false;
     if needs_mvs_fallback && !has_leading_mvs {
         emit_token(Token::Mvs(group.start), builder, gap);
-        has_token = true;
     }
 
     let mut all_silent = true;
@@ -299,7 +297,6 @@ fn shape_group<'a>(
         all_silent &= matches!(entry, CompiledGlyph::Silent);
         if let Some(token) = glyph_token(entry, group.start) {
             emit_token(token, builder, gap);
-            has_token = true;
         }
     }
 
@@ -447,16 +444,15 @@ impl JoinGap {
                 self.reset();
             }
             Token::Letter(mut letter) => {
-                let is_nirugu = Token::Letter(letter).is_nirugu();
                 let join_prev = !self.broken
-                    && match tokens.last() {
-                        Some(prev) if is_nirugu || prev.is_nirugu() => true,
-                        Some(Token::Letter(prev)) => {
-                            encoding != EncodingClass::Pua
+                    && matches!(
+                        tokens.last(),
+                        Some(Token::Letter(prev))
+                            if letter.is_nirugu()
+                                || prev.is_nirugu()
+                                || encoding != EncodingClass::Pua
                                 || !pua_pair_cannot_join(prev, &letter.slots)
-                        }
-                        _ => false,
-                    };
+                    );
                 if !join_prev {
                     letter.joins_left = self.pending_zwj;
                 }
@@ -806,6 +802,21 @@ mod tests {
                     (1..2, vec![Token::Mvs(1)]),
                     (2..3, vec![]),
                     (3..4, vec![b(3)]),
+                ]
+            ),
+            vec![(false, false), (true, false)]
+        );
+
+        // `a + MVS + ZWJ + Nirugu`: `Nirugu` after `MVS + ZWJ` still picks up `joins_left`.
+        let chars = ['ᠠ', '\u{180E}', '\u{200D}', '\u{180A}'];
+        assert_eq!(
+            letter_joins(
+                &chars,
+                &[
+                    (0..1, vec![a(0)]),
+                    (1..2, vec![Token::Mvs(1)]),
+                    (2..3, vec![]),
+                    (3..4, vec![Token::Letter(Letter::nirugu(3))]),
                 ]
             ),
             vec![(false, false), (true, false)]

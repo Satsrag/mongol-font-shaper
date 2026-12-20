@@ -83,6 +83,15 @@ pub(super) struct Letter<'a> {
     pub defect: Option<Defect>,
 }
 
+impl Letter<'_> {
+    pub(super) fn is_nirugu(&self) -> bool {
+        matches!(
+            self.slots,
+            Slots::Single([unit, ..]) if unit.unit == WrittenUnit::Nirugu
+        )
+    }
+}
+
 impl Letter<'static> {
     /// A `Nirugu` spine extender as a joinable chain element writing `Nirugu:Control`.
     /// 作为可连写子链元素的 `Nirugu` 延音符，各位置均写出 `Nirugu:Control`。
@@ -114,13 +123,7 @@ impl Token<'_> {
     }
 
     pub(super) fn is_nirugu(&self) -> bool {
-        matches!(
-            self,
-            Self::Letter(Letter {
-                slots: Slots::Single([unit, ..]),
-                ..
-            }) if unit.unit == WrittenUnit::Nirugu
-        )
+        matches!(self, Self::Letter(letter) if letter.is_nirugu())
     }
 
     fn is_mvs(&self) -> bool {
