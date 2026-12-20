@@ -22,8 +22,8 @@
 
 ## 核心特性
 
-1. **纯 Rust 任意外部字体加载与塑形 (`Shaper`)**  
-   基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB`、Apple `AAT/morx` 状态机或纯 `cmap` 映射表。
+1. **纯 Rust 任意外部 Unicode 字体塑形与内置免字体引擎 (`Shaper`)**  
+   基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意外部 Unicode 蒙古文 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB` 与 Apple `AAT/morx` 状态机；蒙科立私用区（Menk PUA）与 ZCode/Z52 则由内置免字体码表引擎（`Shaper::builtin_menk_pua()`、`Shaper::builtin_zcode()`）直接处理。
 2. **三种标准输出形态 (`mongol-norm 0.5.1`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.1`，不耦合内置硬编码字库）：
    - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.1` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
    - **输出 2 (`Shaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
@@ -31,7 +31,7 @@
 3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
    针对同一厂商数十款字重/美术体共享同一套字形架构的特点，采用人类可读可改的 `*.profile.json`（每条 `units` 规则均具备 `isol`/`init`/`medi`/`fina` 四个非空位置槽位，彻底移除旧版 `Join` / `joining` 标记），支持 **4 级动态字形绑定**：
    - `glyph_names`（字形名称匹配，自动兼容 `uni1820.` 与 `u1820.` 等家族别名）；
-   - `codepoints`（`cmap` 码位直连，专治 PUA 私用区与 Z52 字体）；
+   - `codepoints`（`cmap` Unicode 码位直连，如控制符 `U+180A`、`U+180E`、`U+202F`）；
    - `probes`（字符簇锚定的动态塑形探针 `ShapingProbe`，**原生通吃剥离了全部字形名的 `post v3.0` `.otf` / `.ttf` 黑盒字体**，如 Noto OTF、`DraftNew-Regular.otf`、`monbaiti.ttf`）；
    - `gid` 兜底与 `overrides` 单字体微调覆盖。
 4. **多字体池错码筛查与整本词典语料投票 (`ShaperPool`)**  
@@ -72,7 +72,6 @@
 {
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
-  "encoding_class": "unicode",
   "rules": [
     {
       "kind": "units",
@@ -204,7 +203,7 @@ mongol-font-shaper detect \
 ### 4. 字体结构体检、全字形审计与可视化标定台 (`inspect` & `init-map`)
 
 ```bash
-# 检查字体 SFNT 表、具名字形比例、PUA 码位区间与自动推断的编码类别
+# 检查字体 SFNT 表、具名字形比例及蒙古文/私用区码位分布
 mongol-font-shaper inspect "/path/to/FontFile.ttf"
 
 # 预生成可人工修改的 *.profile.json 家族配置，并输出本地离线 SVG 标定网页（注意：HTML 请仅保存在 gitignored 的 var/ 目录）

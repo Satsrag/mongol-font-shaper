@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{format_positioned_unit, Error};
 use crate::profile::{
     compile_profile_for_font, extract_font_identity_name, format_positioned_unit_list,
-    glyph_has_ink, parse_positioned_unit_list, EncodingClass, FontProfile, GlyphRuleSpec,
-    PositionalForms, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
+    glyph_has_ink, parse_positioned_unit_list, FontProfile, GlyphRuleSpec, PositionalForms,
+    RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
 };
 use crate::shaper::utn57_shaper;
 
@@ -59,12 +59,10 @@ pub struct FontInspectionReport {
     pub pua_range: Option<String>,
     /// Count of mapped printable ASCII codepoints in `0x21..=0x7E` / 可见 ASCII 区域映射码位数。
     pub ascii_codepoint_count: usize,
-    /// Automatically inferred [`EncodingClass`] / 自动推断的编码流派类别。
-    pub inferred_encoding_class: EncodingClass,
 }
 
-/// Inspect a font binary and summarize its tables, naming coverage, codepoint ranges, and encoding class.
-/// 检查字体二进制结构，汇总其排版表、字形名覆盖度、码位分布及推断的编码类别。
+/// Inspect a font binary and summarize its tables, naming coverage, and codepoint ranges.
+/// 检查字体二进制结构，汇总其排版表、字形名覆盖度与码位分布。
 pub fn inspect_font(font_bytes: &[u8], face_index: u32) -> Result<FontInspectionReport, Error> {
     let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
         Error::InvalidFont(format!(
@@ -141,16 +139,6 @@ pub fn inspect_font(font_bytes: &[u8], face_index: u32) -> Result<FontInspection
         }
     }
 
-    let has_dynamic_layout = layout_tables.iter().any(|t| t == "GSUB" || t == "morx");
-
-    let inferred_encoding_class = infer_encoding_class(
-        &font_name,
-        has_dynamic_layout,
-        hudum_letter_count,
-        extended_mongolian_count,
-        pua_codepoint_count,
-    );
-
     let pua_range = match (pua_min, pua_max) {
         (Some(lo), Some(hi)) => Some(format!("U+{lo:04X}..U+{hi:04X}")),
         _ => None,
@@ -170,69 +158,25 @@ pub fn inspect_font(font_bytes: &[u8], face_index: u32) -> Result<FontInspection
         pua_codepoint_count,
         pua_range,
         ascii_codepoint_count,
-        inferred_encoding_class,
     })
 }
 
-fn infer_encoding_class(
-    font_name: &str,
-    has_dynamic_layout: bool,
-    hudum_letter_count: usize,
-    extended_mongolian_count: usize,
-    pua_codepoint_count: usize,
-) -> EncodingClass {
-    let lower = font_name.to_ascii_lowercase();
-    if lower.contains("z52")
-        || (!has_dynamic_layout && extended_mongolian_count >= 40 && hudum_letter_count >= 20)
-    {
-        return EncodingClass::Z52;
-    }
-    if hudum_letter_count >= 25 && has_dynamic_layout {
-        return EncodingClass::Unicode;
-    }
-    if pua_codepoint_count >= 50 {
-        return EncodingClass::Pua;
-    }
-    if hudum_letter_count > 0 {
-        EncodingClass::Unicode
-    } else {
-        EncodingClass::Pua
-    }
-}
-
-/// Pre-generate a human-editable [`FontProfile`] from a `.ttf` / `.otf` / `.ttc` font binary.
+/// Pre-generate a human-editable Unicode Mongolian [`FontProfile`] from a `.ttf` / `.otf` / `.ttc` font binary.
 ///
 /// Strategy:
 /// 1. Parse explicit `post` / `CFF` glyph names (Noto / `mongfontbuilder` exact names + vendor control names);
 /// 2. Run a built-in canonical Mongolian probe vocabulary through `harfrust` + `mongol-norm` token alignment
-///    to populate portable `probes` AND infer glyph units on vendor/nameless Unicode fonts;
-/// 3. For `Pua` / `Z52` fonts, enumerate mapped `cmap` codepoints into editable rules.
+///    to populate portable `probes` AND infer glyph units on vendor/nameless Unicode fonts.
 ///
-/// 从 `.ttf` / `.otf` / `.ttc` 字体二进制预生成人类可读、可手工编辑的家族级 [`FontProfile`]：
+/// 从 `.ttf` / `.otf` / `.ttc` 字体二进制预生成人类可读、可手工编辑的家族级 Unicode 蒙古文 [`FontProfile`]：
 /// 1. 解析 `post` / `CFF` 字形名（对 Noto / `mongfontbuilder` 标准命名及控制符直接给出 100% 精确规则）；
-/// 2. 在字体上实测内置蒙古文标准探针词表，自动补充跨 `.ttf`/无名字形 `.otf` 通用的 `probes`，并为蒙科立/奥云/德力海/Baiti 等字体自动推断字形单元映射；
-/// 3. 对 `Pua` / `Z52` 等纯码位字体，按 `cmap` 码位导出待人工核对的规则骨架。
+/// 2. 在字体上实测内置蒙古文标准探针词表，自动补充跨 `.ttf`/无名字形 `.otf` 通用的 `probes`，并为蒙科立/奥云/德力海/Baiti 等字体自动推断字形单元映射。
 pub fn generate_draft_profile(
     font_bytes: &[u8],
     face_index: u32,
     profile_id_opt: Option<&str>,
 ) -> Result<FontProfile, Error> {
-    generate_draft_profile_with_encoding(font_bytes, face_index, profile_id_opt, None)
-}
-
-/// Pre-generate a human-editable [`FontProfile`] with an optional explicit [`EncodingClass`] override
-/// (e.g. `Some(EncodingClass::Pua)` to extract the Menksoft `U+E234..U+E34F` PUA profile even from a
-/// dual-encoded Unicode + PUA font).
-///
-/// 按可选显式指定的 [`EncodingClass`]（如在双编码字体上强制指定 `Some(EncodingClass::Pua)`）预生成家族级 [`FontProfile`]。
-pub fn generate_draft_profile_with_encoding(
-    font_bytes: &[u8],
-    face_index: u32,
-    profile_id_opt: Option<&str>,
-    encoding_override: Option<EncodingClass>,
-) -> Result<FontProfile, Error> {
     let report = inspect_font(font_bytes, face_index)?;
-    let effective_encoding_class = encoding_override.unwrap_or(report.inferred_encoding_class);
     let font = Font::new(font_bytes.to_vec(), face_index)
         .ok_or_else(|| Error::InvalidFont("failed to load font / 无法加载字体".to_owned()))?;
 
@@ -274,26 +218,13 @@ pub fn generate_draft_profile_with_encoding(
         ))
     })?;
 
-    let rules = match effective_encoding_class {
-        EncodingClass::Unicode => {
-            generate_unicode_rules(&font, &font_ref, num_glyphs, &gid_to_name, &gid_to_cps)?
-        }
-        EncodingClass::Pua | EncodingClass::Z52 => generate_codepoint_rules(
-            &font,
-            num_glyphs,
-            effective_encoding_class,
-            &gid_to_name,
-            &gid_to_cps,
-        )?,
-    };
+    let rules = generate_unicode_rules(&font, &font_ref, num_glyphs, &gid_to_name, &gid_to_cps)?;
 
     let description = format!(
-        "Draft family profile generated from {} ({:?}, {} rules) / 基于 {} 自动预生成的家族级字形映射配置（{:?}，共 {} 条规则）",
+        "Draft family profile generated from {} (Unicode, {} rules) / 基于 {} 自动预生成的家族级字形映射配置（Unicode，共 {} 条规则）",
         report.font_name,
-        effective_encoding_class,
         rules.len(),
         report.font_name,
-        effective_encoding_class,
         rules.len(),
     );
 
@@ -301,7 +232,6 @@ pub fn generate_draft_profile_with_encoding(
         schema: PROFILE_SCHEMA_V1.to_owned(),
         id: profile_id,
         description,
-        encoding_class: effective_encoding_class,
         rules,
         overrides: Vec::new(),
     })
@@ -506,8 +436,8 @@ pub enum GidBucket {
     /// Unmapped Hudum candidate (Hudum `cmap`, Hudum glyph name, or `GSUB`-reachable from pure Hudum inputs).
     /// 未被探针命中的胡都木候选字形（含胡都木 `cmap`、胡都木字形名、或从纯胡都木码位经 `GSUB` 可达的变体）。
     UnmappedHudum,
-    /// Mapped exclusively via Private Use Area `U+E000..=U+F8FF` on a `Unicode` font (handled by `builtin_menk_pua` or a standalone PUA profile).
-    /// 在 `Unicode` 字体中仅绑定了私用区 `U+E000..=U+F8FF` 码位、与 Unicode 胡都木塑形无关的字形（由内置 `menk-pua` 或独立 PUA 配置处理）。
+    /// Mapped exclusively via Private Use Area `U+E000..=U+F8FF` on a Unicode font (handled by `builtin_menk_pua`).
+    /// 在 Unicode 字体中仅绑定了私用区 `U+E000..=U+F8FF` 码位、与 Unicode 胡都木塑形无关的字形（由内置 `menk-pua` 处理）。
     PuaOnly,
     /// `.notdef` (`GID #0`), whitespace, punctuation/digits, Latin/CJK, or Extended Mongolian (`U+1843..U+18AA`).
     /// `.notdef`（`GID #0`）、空白、标点数字、拉丁/汉字，或非纯胡都木可达的托忒/锡伯/满/阿礼嘎礼扩展字形。
@@ -560,8 +490,6 @@ pub struct GidAuditEntry {
 pub struct FontGidAuditReport {
     /// Internal PostScript or family name / 字体内部标识名称。
     pub font_name: String,
-    /// Profile encoding class / 配置编码流派类别。
-    pub encoding_class: EncodingClass,
     /// Total glyph count (`entries.len()`) / 字体总字形数。
     pub num_glyphs: usize,
     /// Count of GIDs in [`GidBucket::MappedHudum`] / 已映射胡都木字形数。
@@ -1580,176 +1508,6 @@ fn generate_unicode_rules(
     }
 
     Ok(out_rules)
-}
-
-fn generate_codepoint_rules(
-    font: &Font,
-    num_glyphs: usize,
-    encoding_class: EncodingClass,
-    gid_to_name: &HashMap<u16, String>,
-    gid_to_cps: &HashMap<u16, Vec<u32>>,
-) -> Result<Vec<GlyphRuleSpec>, Error> {
-    if encoding_class == EncodingClass::Pua {
-        let hud_inventory: HashSet<(WrittenUnit, Position)> = utn57_shaper()
-            .positioned_written_units()?
-            .into_iter()
-            .collect();
-        let hudum_vocab = build_hudum_unit_vocab();
-        let mut rules = Vec::new();
-
-        // Emit one rule per PUA-mapped GID in strict ascending GID order, matching exclusively by
-        // PUA codepoints (`U+E000..=U+F8FF`) without font-specific GIDs, non-PUA cmap aliases, or
-        // vendor `glyphNNNNN` post names so a PUA profile works identically across pure PUA,
-        // subset, and dual-encoded fonts without colliding with standard Unicode `cmap` entries.
-        // 按严格升序遍历全部绑定了私用区码位（`U+E000..=U+F8FF`）的 GID（包含零墨水 PUA 空白字符），
-        // 仅输出纯私用区 `codepoints` 锚点，确保配置跨纯 PUA、子集与双编码字体通用且不误碰标准 Unicode。
-        for gid in 1..(num_glyphs.min(u16::MAX as usize) as u16) {
-            let Some(cps) = gid_to_cps.get(&gid) else {
-                continue;
-            };
-            let pua_cps: Vec<u32> = cps
-                .iter()
-                .copied()
-                .filter(|&cp| (0xE000..=0xF8FF).contains(&cp))
-                .collect();
-            if pua_cps.is_empty() {
-                continue;
-            }
-            let primary_cp = pua_cps[0];
-            let gname_opt = gid_to_name.get(&gid);
-
-            let (kind, forms, control, review, note) = if let Some(target) = gname_opt
-                .and_then(|n| parse_known_glyph_name(font, gid, n, &hudum_vocab, &hud_inventory))
-            {
-                let gname = gname_opt.map(String::as_str).unwrap_or("");
-                match target {
-                    ExactTarget::Units(f) => (
-                        RuleKind::Units,
-                        Some(f),
-                        String::new(),
-                        false,
-                        format!(
-                            "U+{primary_cp:04X}: inferred from glyph name '{gname}' / 由字形名自动解析"
-                        ),
-                    ),
-                    ExactTarget::Control(u) => (
-                        RuleKind::Control,
-                        None,
-                        u.as_str().to_owned(),
-                        false,
-                        format!(
-                            "U+{primary_cp:04X}: control inferred from glyph name '{gname}' / 由字形名解析控制符"
-                        ),
-                    ),
-                    ExactTarget::NonUnit(k) => (
-                        k,
-                        None,
-                        String::new(),
-                        false,
-                        format!(
-                            "U+{primary_cp:04X}: inferred from glyph name '{gname}' / 由字形名自动解析"
-                        ),
-                    ),
-                }
-            } else if !glyph_has_ink(font, GlyphId::new(u32::from(gid)))
-                || gname_opt.is_some_and(|n| n.to_ascii_lowercase().contains("birga"))
-            {
-                (
-                    RuleKind::Passthrough,
-                    None,
-                    String::new(),
-                    true,
-                    format!(
-                        "PUA punctuation or zero-ink space candidate U+{primary_cp:04X} / 疑似私用区标点或空白码位，请核对"
-                    ),
-                )
-            } else {
-                (
-                    RuleKind::Units,
-                    Some(PositionalForms::uniform("A:isol")),
-                    String::new(),
-                    true,
-                    format!(
-                        "TODO: fill 4-slot PositionedWrittenUnits for U+{primary_cp:04X} / 待填写该私用区码位对应的四槽位字形单元"
-                    ),
-                )
-            };
-
-            rules.push(GlyphRuleSpec {
-                kind,
-                forms,
-                control,
-                glyph_names: Vec::new(),
-                codepoints: pua_cps.iter().map(|cp| format!("U+{cp:04X}")).collect(),
-                probes: Vec::new(),
-                gid: None,
-                review,
-                note,
-            });
-        }
-        return Ok(rules);
-    }
-
-    let mut cp_entries: Vec<(u32, u16)> = Vec::new();
-    for (&gid, cps) in gid_to_cps {
-        for &cp in cps {
-            let include = match encoding_class {
-                EncodingClass::Pua => (0xE000..=0xF8FF).contains(&cp),
-                EncodingClass::Z52 => char::from_u32(cp).is_some_and(|ch| {
-                    crate::zcode::ZCodeShape::from_char(ch).is_some()
-                        || crate::zcode::is_zcode_punctuation(ch)
-                }),
-                EncodingClass::Unicode => false,
-            };
-            if include && glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-                cp_entries.push((cp, gid));
-            }
-        }
-    }
-    cp_entries.sort_unstable();
-
-    let mut rules = Vec::with_capacity(cp_entries.len());
-    for (cp, gid) in cp_entries {
-        let gname_opt = gid_to_name.get(&gid).cloned();
-        let is_zcode_punct = encoding_class == EncodingClass::Z52
-            && char::from_u32(cp).is_some_and(crate::zcode::is_zcode_punctuation);
-        let is_known_punct = is_zcode_punct
-            || matches!(cp, 0xE234..=0xE243)
-            || gname_opt
-                .as_deref()
-                .is_some_and(|n| n.to_ascii_lowercase().contains("birga"));
-
-        let (kind, forms, review, note) = if is_known_punct {
-            let note = if is_zcode_punct {
-                format!("Z52 overloaded punctuation U+{cp:04X} / Z52 重载标点码位，请核对")
-            } else {
-                format!("PUA punctuation candidate U+{cp:04X} / 疑似标点码位，请核对")
-            };
-            (RuleKind::Passthrough, None, true, note)
-        } else {
-            (
-                RuleKind::Units,
-                Some(PositionalForms::uniform("A:isol")),
-                true,
-                format!(
-                    "TODO: fill 4-slot PositionedWrittenUnits for U+{cp:04X} (gid #{gid}) / 待填写该码位对应的四槽位字形单元"
-                ),
-            )
-        };
-
-        rules.push(GlyphRuleSpec {
-            kind,
-            forms,
-            control: String::new(),
-            glyph_names: gname_opt.into_iter().collect(),
-            codepoints: vec![format!("U+{cp:04X}")],
-            probes: Vec::new(),
-            gid: None,
-            review,
-            note,
-        });
-    }
-    Ok(rules)
 }
 
 fn is_multi_vowel_ligature_gid(
@@ -3319,28 +3077,7 @@ pub fn audit_font_gids(
         cps.dedup();
     }
 
-    let hudum_gsub_closure = if profile.encoding_class == EncodingClass::Unicode {
-        compute_hudum_gsub_closure(&font_ref, &gid_to_cps)
-    } else {
-        HashSet::new()
-    };
-
-    let mut gid_has_pua_cp = vec![false; num_glyphs];
-    let mut gid_has_non_pua_cp = vec![false; num_glyphs];
-    if profile.encoding_class == EncodingClass::Pua {
-        for (&gid, cps) in &gid_to_cps {
-            let g = gid as usize;
-            if g > 0 && g < num_glyphs {
-                for &cp in cps {
-                    if (0xE000..=0xF8FF).contains(&cp) {
-                        gid_has_pua_cp[g] = true;
-                    } else {
-                        gid_has_non_pua_cp[g] = true;
-                    }
-                }
-            }
-        }
-    }
+    let hudum_gsub_closure = compute_hudum_gsub_closure(&font_ref, &gid_to_cps);
 
     #[derive(Clone)]
     struct BoundRuleInfo {
@@ -3359,53 +3096,24 @@ pub fn audit_font_gids(
         let mut matched_gids: Vec<u16> = Vec::new();
         let mut from_probe = false;
 
-        if profile.encoding_class == EncodingClass::Pua {
-            let mut has_pua_spec_cp = false;
+        for gname in &spec.glyph_names {
+            if let Some(gids) = name_to_gids.get(gname) {
+                matched_gids.extend(gids.iter().copied());
+            }
+        }
+        if matched_gids.is_empty() {
             for cp_s in &spec.codepoints {
                 let cp = crate::profile::parse_codepoint_str(cp_s)?;
-                if (0xE000..=0xF8FF).contains(&cp) {
-                    has_pua_spec_cp = true;
-                    if let Some(gid) = charmap.map_unicode(cp) {
-                        if let Ok(id16) = u16::try_from(gid.to_u32()) {
-                            if (id16 as usize) < num_glyphs && id16 != 0 {
-                                matched_gids.push(id16);
-                            }
-                        }
-                    }
-                }
-            }
-            if matched_gids.is_empty() && !has_pua_spec_cp {
-                for gname in &spec.glyph_names {
-                    if let Some(gids) = name_to_gids.get(gname) {
-                        for &gid in gids {
-                            let g = gid as usize;
-                            if is_override || gid_has_pua_cp[g] || !gid_has_non_pua_cp[g] {
-                                matched_gids.push(gid);
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
-            for gname in &spec.glyph_names {
-                if let Some(gids) = name_to_gids.get(gname) {
-                    matched_gids.extend(gids.iter().copied());
-                }
-            }
-            if matched_gids.is_empty() {
-                for cp_s in &spec.codepoints {
-                    let cp = crate::profile::parse_codepoint_str(cp_s)?;
-                    if let Some(gid) = charmap.map_unicode(cp) {
-                        if let Ok(id16) = u16::try_from(gid.to_u32()) {
-                            if (id16 as usize) < num_glyphs && id16 != 0 {
-                                matched_gids.push(id16);
-                            }
+                if let Some(gid) = charmap.map_unicode(cp) {
+                    if let Ok(id16) = u16::try_from(gid.to_u32()) {
+                        if (id16 as usize) < num_glyphs && id16 != 0 {
+                            matched_gids.push(id16);
                         }
                     }
                 }
             }
         }
-        if matched_gids.is_empty() && profile.encoding_class != EncodingClass::Pua {
+        if matched_gids.is_empty() {
             from_probe = true;
             for p in &spec.probes {
                 if let Some(gid) = crate::profile::run_single_probe(&font, &shaper_font, p) {
@@ -3421,14 +3129,7 @@ pub fn audit_font_gids(
             && spec.probes.is_empty()
         {
             if let Some(gid) = spec.gid {
-                let g = gid as usize;
-                if g < num_glyphs
-                    && gid != 0
-                    && (profile.encoding_class != EncodingClass::Pua
-                        || is_override
-                        || gid_has_pua_cp[g]
-                        || !gid_has_non_pua_cp[g])
-                {
+                if (gid as usize) < num_glyphs && gid != 0 {
                     matched_gids.push(gid);
                 }
             }
@@ -3502,14 +3203,10 @@ pub fn audit_font_gids(
         let has_ink = gid_usize != 0 && glyph_has_ink(&font, GlyphId::new(gid_usize as u32));
         let in_gsub = hudum_gsub_closure.contains(&gid);
         let glyph_name = gid_to_name.get(&gid).cloned();
-        let rule_glyph_names = if profile.encoding_class == EncodingClass::Pua {
-            Vec::new()
-        } else {
-            glyph_name
-                .as_deref()
-                .map(build_portable_glyph_names)
-                .unwrap_or_default()
-        };
+        let rule_glyph_names = glyph_name
+            .as_deref()
+            .map(build_portable_glyph_names)
+            .unwrap_or_default();
         let cps = gid_to_cps.get(&gid).cloned().unwrap_or_default();
         let cmap_codepoints: Vec<String> = cps.iter().map(|c| format!("U+{c:04X}")).collect();
 
@@ -3556,51 +3253,10 @@ pub fn audit_font_gids(
             continue;
         }
 
-        if profile.encoding_class == EncodingClass::Pua {
-            if cps.iter().any(|&c| (0xE000..=0xF8FF).contains(&c)) {
-                unmapped_hudum_count += 1;
-                entries.push(GidAuditEntry {
-                    gid,
-                    bucket: GidBucket::UnmappedHudum,
-                    glyph_name,
-                    rule_glyph_names,
-                    cmap_codepoints,
-                    has_ink,
-                    in_hudum_gsub_closure: false,
-                    kind: None,
-                    forms: None,
-                    control: String::new(),
-                    probes: Vec::new(),
-                    review: true,
-                    note: "Unmapped PUA glyph: mapped in PUA cmap (U+E000..U+F8FF) without a profile rule — assign 4-slot units, control, or passthrough! / 未映射私用区字形：请核对轮廓并填写四槽位单元、控制符或标点透传！".to_owned(),
-                });
-            } else {
-                excluded_other_count += 1;
-                entries.push(GidAuditEntry {
-                    gid,
-                    bucket: GidBucket::ExcludedOther,
-                    glyph_name,
-                    rule_glyph_names,
-                    cmap_codepoints,
-                    has_ink,
-                    in_hudum_gsub_closure: false,
-                    kind: None,
-                    forms: None,
-                    control: String::new(),
-                    probes: Vec::new(),
-                    review: false,
-                    note: "Excluded: Non-PUA glyph (ASCII / Unicode / helper, outside PUA profile scope) / 非私用区字形（ASCII / 标准 Unicode / 辅助字形，不在 PUA 配置范围内）".to_owned(),
-                });
-            }
-            continue;
-        }
-
         let has_hudum_cmap = cps.iter().any(|&c| is_hudum_unicode_cp(c));
         let has_hudum_name = glyph_name.as_deref().is_some_and(is_pure_hudum_glyph_name);
 
-        if profile.encoding_class == EncodingClass::Unicode
-            && (has_hudum_cmap || in_gsub || has_hudum_name)
-        {
+        if has_hudum_cmap || in_gsub || has_hudum_name {
             unmapped_hudum_count += 1;
             let reason = if cps.iter().any(|&c| (0x1820..=0x1842).contains(&c)) {
                 "Unmapped Hudum: nominal base cmap glyph (normally substituted by GSUB isol/init/medi/fina) / 胡都木基础码位默认字形（正常由 GSUB 替换；若需兜底可填四槽位单元）"
@@ -3627,10 +3283,7 @@ pub fn audit_font_gids(
             continue;
         }
 
-        if profile.encoding_class == EncodingClass::Unicode
-            && !cps.is_empty()
-            && cps.iter().all(|&c| (0xE000..=0xF8FF).contains(&c))
-        {
+        if !cps.is_empty() && cps.iter().all(|&c| (0xE000..=0xF8FF).contains(&c)) {
             pua_only_count += 1;
             entries.push(GidAuditEntry {
                 gid,
@@ -3645,7 +3298,7 @@ pub fn audit_font_gids(
                 control: String::new(),
                 probes: Vec::new(),
                 review: false,
-                note: "PUA-only glyph (handled by builtin menk-pua or standalone PUA profile) / 纯私用区字形（由内置 menk-pua 或独立 PUA 配置处理）".to_owned(),
+                note: "PUA-only glyph (handled by builtin menk-pua) / 纯私用区字形（由内置 menk-pua 处理）".to_owned(),
             });
             continue;
         }
@@ -3699,7 +3352,6 @@ pub fn audit_font_gids(
 
     Ok(FontGidAuditReport {
         font_name,
-        encoding_class: profile.encoding_class,
         num_glyphs,
         mapped_hudum_count,
         review_mapped_count,
@@ -3874,7 +3526,6 @@ fn render_calibration_html_with_options(
         schema: &'a str,
         id: &'a str,
         description: &'a str,
-        encoding_class: EncodingClass,
         overrides: &'a [crate::profile::FontOverrideSpec],
         font_fingerprint: String,
     }
@@ -3946,7 +3597,6 @@ fn render_calibration_html_with_options(
         schema: &profile.schema,
         id: &profile.id,
         description: &profile.description,
-        encoding_class: profile.encoding_class,
         overrides: &profile.overrides,
         font_fingerprint: font_bytes_fingerprint(font_bytes, face_index),
     };
@@ -3967,28 +3617,15 @@ fn render_calibration_html_with_options(
         Some(n) => format!(" nonce=\"{}\"", html_escape(n)),
         None => String::new(),
     };
-    let filter_options_html = if profile.encoding_class == EncodingClass::Pua {
-        format!(
-            "      <option value=\"hudum_all\" selected>All Hudum PUA (Letters + Controls + 🚨 Unmapped) / 全部胡都木私用区</option>\n\
-                   <option value=\"review_unmapped\">Needs Review + 🚨 Unmapped PUA / 仅看需复核与未映射</option>\n\
-                   <option value=\"unmapped_only\">🚨 Unmapped PUA Only / 仅看未映射私用区</option>\n\
-                   <option value=\"mapped_only\">Mapped Hudum PUA Only / 仅看已映射胡都木私用区</option>\n\
-                   <option value=\"pua_punct\">PUA Punctuation &amp; Symbols / 私用区标点·数字·空白</option>\n\
-                   <option value=\"pua_ext\">Todo / Sibe / Manchu / Ali Gali PUA / 托忒·锡伯·满·阿礼嘎礼私用区</option>\n\
-                   <option value=\"excluded_other\">Non-PUA / ASCII / Helpers / 非私用区辅助字形</option>\n\
-                   <option value=\"all_gids\">All {total_gids} GIDs (0 .. N-1) / 全字体总表</option>"
-        )
-    } else {
-        format!(
-            "      <option value=\"hudum_all\" selected>All Hudum (Mapped + 🚨 Unmapped) / 全部胡都木字形</option>\n\
-                   <option value=\"review_unmapped\">Needs Review + 🚨 Unmapped Only / 仅看需复核与未映射</option>\n\
-                   <option value=\"unmapped_only\">🚨 Unmapped Hudum Only / 仅看未映射胡都木候选</option>\n\
-                   <option value=\"mapped_only\">Mapped Hudum Only / 仅看已映射胡都木</option>\n\
-                   <option value=\"pua_only\">PUA-Only (Deferred to menk-pua) / 仅看纯私用区字形</option>\n\
-                   <option value=\"excluded_other\">Excluded / Non-Hudum / 其他非胡都木字形</option>\n\
-                   <option value=\"all_gids\">All {total_gids} GIDs (0 .. N-1) / 全字体总表</option>"
-        )
-    };
+    let filter_options_html = format!(
+        "      <option value=\"hudum_all\" selected>All Hudum (Mapped + 🚨 Unmapped) / 全部胡都木字形</option>\n\
+               <option value=\"review_unmapped\">Needs Review + 🚨 Unmapped Only / 仅看需复核与未映射</option>\n\
+               <option value=\"unmapped_only\">🚨 Unmapped Hudum Only / 仅看未映射胡都木候选</option>\n\
+               <option value=\"mapped_only\">Mapped Hudum Only / 仅看已映射胡都木</option>\n\
+               <option value=\"pua_only\">PUA-Only (Deferred to menk-pua) / 仅看纯私用区字形</option>\n\
+               <option value=\"excluded_other\">Excluded / Non-Hudum / 其他非胡都木字形</option>\n\
+               <option value=\"all_gids\">All {total_gids} GIDs (0 .. N-1) / 全字体总表</option>"
+    );
 
     // TODO(security): Standalone offline local calibration HTML (`file://`) embeds an inline `<script>`
     // so it operates with zero network dependencies; when served over `http://127.0.0.1` via `--serve`,
@@ -4625,7 +4262,6 @@ fn render_calibration_html_with_options(
 <script{nonce_attr}>
 const PROFILE_META = {meta_json};
 const CARDS = {cards_json};
-const IS_PUA_PROFILE = PROFILE_META.encoding_class === 'pua';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const LEGACY_STORAGE_KEY = 'mongol-font-shaper:calib:v3:' + (PROFILE_META.id || 'draft');
 const STORAGE_KEY = LEGACY_STORAGE_KEY + (PROFILE_META.font_fingerprint ? (':' + PROFILE_META.font_fingerprint) : '');
@@ -4701,7 +4337,6 @@ for (let i = 0; i < CARDS.length; i++) {{
 }}
 
 const GID_TO_CARD = new Map();
-const CP_TO_CARD = new Map();
 const CP_TO_CARDS = new Map();
 for (let i = 0; i < CARDS.length; i++) {{
   const c = CARDS[i];
@@ -4710,7 +4345,6 @@ for (let i = 0; i < CARDS.length; i++) {{
     for (const cpStr of c.cps) {{
       const normCp = String(cpStr || '').toUpperCase();
       if (!normCp) continue;
-      if (!CP_TO_CARD.has(normCp)) CP_TO_CARD.set(normCp, c);
       let list = CP_TO_CARDS.get(normCp);
       if (!list) {{
         list = [];
@@ -4719,39 +4353,6 @@ for (let i = 0; i < CARDS.length; i++) {{
       list.push(c);
     }}
   }}
-}}
-
-function parseCpHex(s) {{
-  const hex = String(s || '').replace(/^U\+/i, '').replace(/^0x/i, '');
-  const cp = parseInt(hex, 16);
-  return Number.isNaN(cp) ? -1 : cp;
-}}
-
-function cardPuaCodepoints(c) {{
-  if (!Array.isArray(c.cps)) return [];
-  return c.cps.filter(s => {{
-    const cp = parseCpHex(s);
-    return cp >= 0xE000 && cp <= 0xF8FF;
-  }});
-}}
-
-function isExtendedMongolianPuaCp(cp) {{
-  return (cp >= 0xE23A && cp <= 0xE23D) || (cp >= 0xE350 && cp <= 0xE71D) || (cp >= 0x1843 && cp <= 0x18AA);
-}}
-
-function puaLedgerCategory(c) {{
-  const puaStrs = cardPuaCodepoints(c);
-  const puaNums = puaStrs.map(parseCpHex).filter(n => n >= 0);
-  if (!c.kind || c.kind === 'ignore') {{
-    return puaNums.length > 0 ? 'pua_unmapped' : 'excluded_other';
-  }}
-  if (puaNums.length > 0 && puaNums.every(isExtendedMongolianPuaCp)) {{
-    return 'pua_ext';
-  }}
-  if (c.kind === 'passthrough') {{
-    return 'pua_punct';
-  }}
-  return 'pua_hudum';
 }}
 
 function formatTimeHMS(d) {{
@@ -4801,10 +4402,8 @@ function computeCardDiff(c) {{
     && (c.note || '') === base.note
     && (!!c.review) === base.review;
   if (same) return null;
-  const puaCps = cardPuaCodepoints(c);
   return {{
     gname: c.gname || '',
-    pua_cp: puaCps.length > 0 ? puaCps[0].toUpperCase() : '',
     kind: c.kind || 'ignore',
     forms: {{
       isol: f.isol || '',
@@ -4908,11 +4507,6 @@ function canSafelyMigrateLegacySnapshot(parsed) {{
     if (ed && typeof ed === 'object') {{
       if (ed.gname && card.gname && ed.gname !== card.gname) return false;
       if (ed.gname && !card.gname && !GNAME_TO_GID.has(ed.gname)) return false;
-      if (ed.pua_cp) {{
-        const normPua = String(ed.pua_cp).toUpperCase();
-        const cardPuas = cardPuaCodepoints(card).map(s => s.toUpperCase());
-        if (!cardPuas.includes(normPua)) return false;
-      }}
     }}
   }}
   return true;
@@ -4956,13 +4550,7 @@ function restoreFromLocalStorage() {{
     for (const [gidStr, ed] of Object.entries(editsObj)) {{
       const gidNum = Number(gidStr);
       let target = (!fpMismatch && Number.isInteger(gidNum)) ? GID_TO_CARD.get(gidNum) : null;
-      if (ed && ed.pua_cp) {{
-        const normPua = String(ed.pua_cp).toUpperCase();
-        const targetPuas = target ? cardPuaCodepoints(target).map(s => s.toUpperCase()) : [];
-        if (!target || !targetPuas.includes(normPua)) {{
-          target = CP_TO_CARD.get(normPua) || null;
-        }}
-      }} else if (target && ed && ed.gname && target.gname && ed.gname !== target.gname) {{
+      if (target && ed && ed.gname && target.gname && ed.gname !== target.gname) {{
         const byNameGid = GNAME_TO_GID.get(ed.gname);
         target = byNameGid !== undefined ? GID_TO_CARD.get(byNameGid) : null;
       }} else if (!target && ed && ed.gname) {{
@@ -5017,7 +4605,7 @@ function computeGroupKey(c) {{
   // Never lump `ignore` / unmapped candidates with different outlines together:
   // only group strictly by 100% identical non-empty SVG path + bbox within the same bucket.
   if (c.svg && Array.isArray(c.bbox)) {{
-    const bTag = IS_PUA_PROFILE ? puaLedgerCategory(c) : effectiveBucket(c);
+    const bTag = effectiveBucket(c);
     return 'ignore|' + bTag + '|svg:' + c.svg + '|' + c.bbox.join(',');
   }}
   return null;
@@ -5096,54 +4684,6 @@ function countGroupedStats(cardsSubset) {{
 }}
 
 function updateLedger() {{
-  if (IS_PUA_PROFILE) {{
-    let hudum = 0, unmapped = 0, punct = 0, ext = 0, other = 0, totalReview = 0;
-    const hudumCards = [];
-    for (let i = 0; i < CARDS.length; i++) {{
-      const c = CARDS[i];
-      const cat = puaLedgerCategory(c);
-      if (cat === 'pua_hudum') {{
-        hudum++;
-        hudumCards.push(c);
-      }} else if (cat === 'pua_unmapped') {{
-        unmapped++;
-      }} else if (cat === 'pua_punct') {{
-        punct++;
-      }} else if (cat === 'pua_ext') {{
-        ext++;
-      }} else {{
-        other++;
-      }}
-      if (c.kind && c.kind !== 'ignore' && c.review) totalReview++;
-    }}
-    const grpStats = countGroupedStats(hudumCards);
-    ledgerBar.replaceChildren();
-    ledgerBar.appendChild(makePill('Total GIDs: ' + CARDS.length, '', 'all_gids'));
-    const eq = document.createElement('span');
-    eq.textContent = '=';
-    ledgerBar.appendChild(eq);
-    ledgerBar.appendChild(makePill('Hudum PUA: ' + hudum, 'm-pill-mapped', 'mapped_only'));
-    ledgerBar.appendChild(makePill('🔗 Groups: ' + grpStats.totalGroups + ' (← ' + hudum + ' GIDs)', 'm-pill-group', 'mapped_only'));
-    ledgerBar.appendChild(makePill('Review: ' + totalReview + ' GIDs / ' + grpStats.reviewGroups + ' groups (+' + unmapped + ' unmapped)', 'm-pill-review', 'review_unmapped'));
-    const p1 = document.createElement('span');
-    p1.textContent = '+';
-    ledgerBar.appendChild(p1);
-    ledgerBar.appendChild(makePill('🚨 Unmapped PUA: ' + unmapped, 'm-pill-unmapped', 'unmapped_only'));
-    const p2 = document.createElement('span');
-    p2.textContent = '+';
-    ledgerBar.appendChild(p2);
-    ledgerBar.appendChild(makePill('PUA Punct/Symbols: ' + punct, 'm-pill-pua', 'pua_punct'));
-    const p3 = document.createElement('span');
-    p3.textContent = '+';
-    ledgerBar.appendChild(p3);
-    ledgerBar.appendChild(makePill('Todo/Sibe/Manchu/AliGali PUA: ' + ext, 'm-pill-pua', 'pua_ext'));
-    const p4 = document.createElement('span');
-    p4.textContent = '+';
-    ledgerBar.appendChild(p4);
-    ledgerBar.appendChild(makePill('Non-PUA/Other: ' + other, '', 'excluded_other'));
-    return;
-  }}
-
   let mapped = 0, reviewMapped = 0, unmapped = 0, pua = 0, other = 0;
   const mappedCards = [];
   for (let i = 0; i < CARDS.length; i++) {{
@@ -5185,17 +4725,6 @@ function updateLedger() {{
 }}
 
 function matchesFilter(c, mode) {{
-  if (IS_PUA_PROFILE) {{
-    const cat = puaLedgerCategory(c);
-    if (mode === 'hudum_all') return cat === 'pua_hudum' || cat === 'pua_unmapped';
-    if (mode === 'review_unmapped') return cat === 'pua_unmapped' || (c.kind && c.kind !== 'ignore' && !!c.review);
-    if (mode === 'unmapped_only') return cat === 'pua_unmapped';
-    if (mode === 'mapped_only') return cat === 'pua_hudum';
-    if (mode === 'pua_punct') return cat === 'pua_punct';
-    if (mode === 'pua_ext') return cat === 'pua_ext';
-    if (mode === 'excluded_other') return cat === 'excluded_other';
-    return true;
-  }}
   const b = effectiveBucket(c);
   if (mode === 'hudum_all') return b === 'mapped_hudum' || b === 'unmapped_hudum';
   if (mode === 'review_unmapped') return b === 'unmapped_hudum' || (b === 'mapped_hudum' && c.review);
@@ -5288,74 +4817,37 @@ function derivePositionalFormsJs(spec) {{
 
 function syncCardAppearance(cardEl, badgeWrap, c) {{
   badgeWrap.replaceChildren();
-  const puaCps = cardPuaCodepoints(c);
-  if (IS_PUA_PROFILE) {{
-    const cat = puaLedgerCategory(c);
-    cardEl.className = 'm-card'
-      + (cat === 'pua_unmapped' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
-    if (puaCps.length > 0) {{
-      const cpSpan = document.createElement('span');
-      cpSpan.className = 'm-badge b-pua';
-      cpSpan.textContent = 'PUA ' + puaCps.join(', ');
-      badgeWrap.appendChild(cpSpan);
-    }}
-    const bSpan = document.createElement('span');
-    if (cat === 'pua_hudum') {{
-      bSpan.className = 'm-badge b-mapped';
-      bSpan.textContent = c.kind === 'control' ? 'Control' : 'Hudum';
-    }} else if (cat === 'pua_unmapped') {{
-      bSpan.className = 'm-badge b-unmapped';
-      bSpan.textContent = '🚨 Unmapped PUA';
-    }} else if (cat === 'pua_punct') {{
-      bSpan.className = 'm-badge b-mapped';
-      bSpan.textContent = 'Punct / Symbol';
-    }} else if (cat === 'pua_ext') {{
-      bSpan.className = 'm-badge b-pua';
-      bSpan.textContent = 'Ext Mongolian';
-    }} else {{
-      bSpan.className = 'm-badge';
-      bSpan.textContent = 'Non-PUA';
-    }}
-    badgeWrap.appendChild(bSpan);
-    if (c.review) {{
-      const rSpan = document.createElement('span');
-      rSpan.className = 'm-badge b-review';
-      rSpan.textContent = 'Review';
-      badgeWrap.appendChild(rSpan);
-    }}
+  const b = effectiveBucket(c);
+  cardEl.className = 'm-card'
+    + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
+
+  const bSpan = document.createElement('span');
+  if (b === 'mapped_hudum') {{
+    bSpan.className = 'm-badge b-mapped';
+    bSpan.textContent = 'Mapped';
+  }} else if (b === 'unmapped_hudum') {{
+    bSpan.className = 'm-badge b-unmapped';
+    bSpan.textContent = '🚨 Unmapped Hudum';
+  }} else if (b === 'pua_only') {{
+    bSpan.className = 'm-badge b-pua';
+    bSpan.textContent = 'PUA-only';
   }} else {{
-    const b = effectiveBucket(c);
-    cardEl.className = 'm-card'
-      + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
+    bSpan.className = 'm-badge';
+    bSpan.textContent = 'Excluded';
+  }}
+  badgeWrap.appendChild(bSpan);
 
-    const bSpan = document.createElement('span');
-    if (b === 'mapped_hudum') {{
-      bSpan.className = 'm-badge b-mapped';
-      bSpan.textContent = 'Mapped';
-    }} else if (b === 'unmapped_hudum') {{
-      bSpan.className = 'm-badge b-unmapped';
-      bSpan.textContent = '🚨 Unmapped Hudum';
-    }} else if (b === 'pua_only') {{
-      bSpan.className = 'm-badge b-pua';
-      bSpan.textContent = 'PUA-only';
-    }} else {{
-      bSpan.className = 'm-badge';
-      bSpan.textContent = 'Excluded';
-    }}
-    badgeWrap.appendChild(bSpan);
-
-    if (c.gsub) {{
-      const gSpan = document.createElement('span');
-      gSpan.className = 'm-badge b-gsub';
-      gSpan.textContent = 'GSUB';
-      badgeWrap.appendChild(gSpan);
-    }}
-    if (c.review) {{
-      const rSpan = document.createElement('span');
-      rSpan.className = 'm-badge b-review';
-      rSpan.textContent = 'Review';
-      badgeWrap.appendChild(rSpan);
-    }}
+  if (c.gsub) {{
+    const gSpan = document.createElement('span');
+    gSpan.className = 'm-badge b-gsub';
+    gSpan.textContent = 'GSUB';
+    badgeWrap.appendChild(gSpan);
+  }}
+  if (c.review) {{
+    const rSpan = document.createElement('span');
+    rSpan.className = 'm-badge b-review';
+    rSpan.textContent = 'Review';
+    badgeWrap.appendChild(rSpan);
   }}
   if (detachedGids.has(c.gid)) {{
     const rejoinBtn = document.createElement('button');
@@ -5411,15 +4903,8 @@ function buildCardElement(c) {{
   const meta = document.createElement('div');
   meta.className = 'm-meta-line';
   const namePart = c.gname ? c.gname : '(nameless)';
-  const puaPart = cardPuaCodepoints(c);
-  if (IS_PUA_PROFILE && puaPart.length > 0) {{
-    const nonPua = (c.cps || []).filter(s => !isPuaCodepointStr(s));
-    const aliasPart = nonPua.length > 0 ? (' · non-PUA cmap: ' + nonPua.join(', ')) : '';
-    meta.textContent = 'PUA ' + puaPart.join(', ') + ' · ' + namePart + aliasPart;
-  }} else {{
-    const cpPart = (c.cps && c.cps.length) ? (' · cmap: ' + c.cps.join(', ')) : '';
-    meta.textContent = namePart + cpPart;
-  }}
+  const cpPart = (c.cps && c.cps.length) ? (' · cmap: ' + c.cps.join(', ')) : '';
+  meta.textContent = namePart + cpPart;
   card.appendChild(meta);
 
   if (c.probes && c.probes.length > 0) {{
@@ -5620,7 +5105,7 @@ function syncGroupCardAppearance(cardEl, badgeWrap, members) {{
   badgeWrap.replaceChildren();
   const anyReview = members.some(m => !!m.review);
   const revCount = members.filter(m => !!m.review).length;
-  const anyUnmapped = members.some(m => IS_PUA_PROFILE ? puaLedgerCategory(m) === 'pua_unmapped' : effectiveBucket(m) === 'unmapped_hudum');
+  const anyUnmapped = members.some(m => effectiveBucket(m) === 'unmapped_hudum');
   const anyGsub = members.some(m => !!m.gsub);
   cardEl.className = 'm-card is-group'
     + (members.length >= 4 ? ' is-group-wide' : '')
@@ -5739,10 +5224,7 @@ function buildGroupCardElement(group) {{
 
     const tName = document.createElement('div');
     tName.className = 'm-tile-name';
-    const puaList = cardPuaCodepoints(m);
-    const labelText = (IS_PUA_PROFILE && puaList.length > 0)
-      ? (puaList[0] + (m.gname ? (' ' + m.gname) : ''))
-      : (m.gname || ((m.cps && m.cps.length > 0) ? m.cps.join(',') : '(nameless)'));
+    const labelText = m.gname || ((m.cps && m.cps.length > 0) ? m.cps.join(',') : '(nameless)');
     tName.textContent = labelText;
     tName.title = labelText + ((m.cps && m.cps.length > 0) ? (' · cmap: ' + m.cps.join(', ')) : '');
     tile.appendChild(tName);
@@ -6100,31 +5582,11 @@ function buildExportProfileResult() {{
       }}
     }}
 
-    let rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
-    let probes = Array.isArray(c.probes) ? [...c.probes] : [];
+    const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
+    const probes = Array.isArray(c.probes) ? [...c.probes] : [];
     let codepoints = [];
-    if (PROFILE_META.encoding_class === 'pua') {{
-      // Strictly export ONLY Private Use Area codepoints (`U+E000..=U+F8FF`) for `encoding_class: "pua"`,
-      // stripping non-PUA cmap aliases, font-specific glyph names, probes, and raw GID matchers so a single
-      // PUA profile works identically across pure PUA, subset, and dual-encoded fonts!
-      rnames = [];
-      probes = [];
-      codepoints = cardPuaCodepoints(c);
-      if (codepoints.length === 0) {{
-        return {{
-          ok: false,
-          gid: c.gid,
-          gname: c.gname || 'nameless',
-          slot: 'codepoints',
-          error: 'GID #' + c.gid + ' (' + (c.gname || 'nameless') + ') has no PUA codepoint (U+E000..U+F8FF) and cannot be exported in an encoding_class="pua" profile (set Kind to "ignore"). / GID #' + c.gid + ' 无私用区码位，不可导出至 PUA 配置（请设为 ignore）！'
-        }};
-      }}
-    }} else if (PROFILE_META.encoding_class === 'unicode') {{
-      if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
-        codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
-      }}
-    }} else if (Array.isArray(c.cps)) {{
-      codepoints = [...c.cps];
+    if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
+      codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
     }}
 
     const rule = {{ kind: c.kind }};
@@ -6158,7 +5620,6 @@ function buildExportProfileResult() {{
     schema: PROFILE_META.schema || 'mongol-font-shaper-profile-v1',
     id: PROFILE_META.id || 'draft',
     description: PROFILE_META.description || '',
-    encoding_class: PROFILE_META.encoding_class || 'unicode',
     rules: exportedRules
   }};
   if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{
@@ -6341,15 +5802,6 @@ function findMatchingCardsForImportedRule(rule) {{
       out.push(c);
     }}
   }}
-  if (IS_PUA_PROFILE && Array.isArray(rule.codepoints) && rule.codepoints.some(isPuaCodepointStr)) {{
-    for (const cpStr of rule.codepoints) {{
-      if (isPuaCodepointStr(cpStr)) {{
-        const list = CP_TO_CARDS.get(String(cpStr).toUpperCase()) || [];
-        for (const c of list) addCard(c);
-      }}
-    }}
-    return out;
-  }}
   if (typeof rule.gid === 'number' && GID_TO_CARD.has(rule.gid)) {{
     addCard(GID_TO_CARD.get(rule.gid));
   }}
@@ -6455,13 +5907,7 @@ function applyImportedJsonText(rawText) {{
     for (const [gidStr, ed] of Object.entries(editsMap)) {{
       const gidNum = Number(gidStr);
       let card = (!fpMismatch && Number.isInteger(gidNum)) ? GID_TO_CARD.get(gidNum) : null;
-      if (ed && ed.pua_cp) {{
-        const normPua = String(ed.pua_cp).toUpperCase();
-        const cardPuas = card ? cardPuaCodepoints(card).map(s => s.toUpperCase()) : [];
-        if (!card || !cardPuas.includes(normPua)) {{
-          card = CP_TO_CARD.get(normPua) || null;
-        }}
-      }} else if (card && ed && ed.gname && card.gname && ed.gname !== card.gname) {{
+      if (card && ed && ed.gname && card.gname && ed.gname !== card.gname) {{
         const g = GNAME_TO_GID.get(ed.gname);
         card = g !== undefined ? GID_TO_CARD.get(g) : null;
       }} else if (!card && ed && ed.gname) {{
