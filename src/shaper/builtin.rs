@@ -2,13 +2,12 @@
 //!
 //! 内置免字体码表引擎的共用接口与辅助函数。
 //!
-//! Each built-in code-table module implements [`BuiltinTable`] for its own native letters
-//! (including `Nirugu`), `Nnbsp`, and 1:1 mapped punctuation, plus its sub-chain joining rules.
-//! Any non-native character resets the open sub-chain state and is handed back to `shaper.rs` for
-//! external character classification.
+//! Each built-in code-table module implements [`BuiltinTable`] with its own complete character
+//! classification ([`CharClass`]: native letters including `Nirugu`, `Nnbsp`, passthrough text /
+//! mapped punctuation, and out-of-scope `NotDef`) plus its sub-chain joining rules.
 //!
-//! 各内置码表模块分别实现 [`BuiltinTable`]，仅处理各自原生字母（含 `Nirugu`）、`Nnbsp`、一对一映射标点
-//! 与子链连写规则；任何非原生字符都会先重置当前子链状态，再交由 `shaper.rs` 统一归类。
+//! 各内置码表模块分别实现 [`BuiltinTable`]，各自负责完整的字符分类（[`CharClass`]：原生字母含
+//! `Nirugu`、`Nnbsp`、透传字符/映射标点以及域外 `NotDef`）与子链连写规则。
 
 use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
 
@@ -22,15 +21,17 @@ const POSITIONS: [Position; 4] = [
     Position::Fina,
 ];
 
-/// Classification of a character belonging to a built-in code table.
-/// 内置码表原生字符的分类结果。
-pub(super) enum NativeChar<L> {
+/// Complete classification of an input character for a built-in code-table engine.
+/// 内置码表引擎对输入字符的完整分类结果。
+pub(super) enum CharClass<L> {
     Letters(L),
     /// Emits `Token::Mvs`; any trailing `Mvs` without a following Mongolian letter is detached
     /// as `U+202F` by `RunBuilder::flush`.
     Nnbsp,
-    /// Encoding-specific non-letter codepoint, written out as its standard Unicode char.
-    Punctuation(char),
+    /// Character emitted verbatim as passthrough (mapped encoding punctuation or safe external text).
+    Passthrough(char),
+    /// Out-of-scope or unassigned codepoint reported as `.notdef` and passed through verbatim.
+    NotDef,
 }
 
 /// Stateful interface implemented by each built-in zero-font code table.
@@ -38,7 +39,7 @@ pub(super) enum NativeChar<L> {
 pub(super) trait BuiltinTable: Default {
     type Letters;
 
-    fn classify(ch: char) -> Option<NativeChar<Self::Letters>>;
+    fn classify(ch: char) -> CharClass<Self::Letters>;
 
     fn push_letters(
         &mut self,
@@ -52,42 +53,39 @@ pub(super) trait BuiltinTable: Default {
 
     fn reset(&mut self);
 
-    /// Consume one character if it belongs to this built-in table; returns `false` for any
-    /// non-native character after resetting the open sub-chain state.
+    /// Consume one character according to this built-in table's classification, resetting the
+    /// open sub-chain state whenever a non-letter character is encountered.
     ///
-    /// 若字符属于当前内置码表则消费之；对非本码表字符先重置当前子链状态再返回 `false`。
-    fn step(&mut self, idx: usize, ch: char, builder: &mut RunBuilder<'_>) -> bool {
-        let Some(kind) = Self::classify(ch) else {
-            self.reset();
-            return false;
-        };
+    /// 按当前内置码表的分类结果消费单个字符；遇到非字母字符时重置当前子链状态。
+    fn step(&mut self, idx: usize, ch: char, builder: &mut RunBuilder<'_>) {
         let range = idx..idx + 1;
-        match kind {
-            NativeChar::Letters(letters) => {
+        match Self::classify(ch) {
+            CharClass::Letters(letters) => {
                 self.push_letters(builder.tokens(range), idx, ch, letters);
-                return true;
+                return;
             }
-            NativeChar::Nnbsp => builder.tokens(range).push(Token::Mvs(idx)),
-            NativeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
+            CharClass::Nnbsp => builder.tokens(range).push(Token::Mvs(idx)),
+            CharClass::Passthrough(mapped) => builder.passthrough_char(mapped),
+            CharClass::NotDef => builder.not_def(idx, ch),
         }
         self.reset();
-        true
     }
 
-    /// Describe a single native character for `shape_glyphs`, or `None` if `ch` is non-native.
-    /// 为 `shape_glyphs` 描述单个原生码表字符；非原生字符返回 `None`。
-    fn describe(ch: char) -> Option<(Option<String>, CompiledGlyph)> {
-        Self::classify(ch).map(|kind| match kind {
-            NativeChar::Letters(letters) => {
+    /// Describe a single character for `shape_glyphs`.
+    /// 为 `shape_glyphs` 描述单个字符。
+    fn describe(ch: char) -> (Option<String>, CompiledGlyph) {
+        match Self::classify(ch) {
+            CharClass::Letters(letters) => {
                 let (name, glyph) = Self::describe_letters(letters);
                 (Some(name), glyph)
             }
-            NativeChar::Nnbsp => (
+            CharClass::Nnbsp => (
                 Some("Mvs".to_owned()),
                 CompiledGlyph::Control(WrittenUnit::Mvs),
             ),
-            NativeChar::Punctuation(_) => (None, CompiledGlyph::Passthrough),
-        })
+            CharClass::Passthrough(_) => (None, CompiledGlyph::Passthrough),
+            CharClass::NotDef => (None, CompiledGlyph::NotDef),
+        }
     }
 }
 

@@ -260,8 +260,8 @@ impl Shaper {
         }
         match &self.engine {
             Engine::Font(cf) => font::glyph_records(cf, &chars),
-            Engine::MenkPua => Ok(self.builtin_glyph_records::<menk_pua::MenkPua>(&chars)),
-            Engine::ZCode => Ok(self.builtin_glyph_records::<zcode::ZCode>(&chars)),
+            Engine::MenkPua => Ok(builtin_glyph_records::<menk_pua::MenkPua>(&chars)),
+            Engine::ZCode => Ok(builtin_glyph_records::<zcode::ZCode>(&chars)),
         }
     }
 
@@ -386,65 +386,35 @@ impl Shaper {
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
             Engine::Font(cf) => font::tokenize(cf, chars, &mut builder)?,
-            Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
-            Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
+            Engine::MenkPua => tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
+            Engine::ZCode => tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
         }
         Ok(builder.finish())
     }
+}
 
-    fn tokenize_builtin<B: BuiltinTable>(&self, chars: &[char], builder: &mut RunBuilder<'_>) {
-        let mut table = B::default();
-        for (idx, &ch) in chars.iter().enumerate() {
-            if !table.step(idx, ch, builder) {
-                if is_safe_external_passthrough(ch) {
-                    builder.passthrough_char(ch);
-                } else {
-                    builder.not_def(idx, ch);
-                }
-            }
-        }
-    }
-
-    fn builtin_glyph_records<B: BuiltinTable>(&self, chars: &[char]) -> Vec<ShapedGlyphRecord> {
-        chars
-            .iter()
-            .enumerate()
-            .map(|(idx, &ch)| {
-                let (glyph_name, entry) = B::describe(ch).unwrap_or_else(|| {
-                    let entry = if is_safe_external_passthrough(ch) {
-                        CompiledGlyph::Passthrough
-                    } else {
-                        CompiledGlyph::NotDef
-                    };
-                    (None, entry)
-                });
-                ShapedGlyphRecord {
-                    glyph_id: u16::try_from(ch as u32).unwrap_or(0),
-                    glyph_name,
-                    cluster: idx,
-                    ch,
-                    entry,
-                }
-            })
-            .collect()
+fn tokenize_builtin<B: BuiltinTable>(chars: &[char], builder: &mut RunBuilder<'_>) {
+    let mut table = B::default();
+    for (idx, &ch) in chars.iter().enumerate() {
+        table.step(idx, ch, builder);
     }
 }
 
-/// Returns `true` when `ch` is clearly outside the Mongolian shaping code space.
-/// 判断字符 `ch` 是否明确属于蒙文塑形字形空间之外的常规透传字符。
-pub(super) fn is_safe_external_passthrough(ch: char) -> bool {
-    let cp = ch as u32;
-    if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
-        return true;
-    }
-    // Standard Mongolian punctuation & digits (`U+1800..=U+1809`, `U+1810..=U+1819`).
-    if matches!(cp, 0x1800..=0x1809 | 0x1810..=0x1819) {
-        return true;
-    }
-    !matches!(
-        cp,
-        0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF | 0xFEFF
-    )
+fn builtin_glyph_records<B: BuiltinTable>(chars: &[char]) -> Vec<ShapedGlyphRecord> {
+    chars
+        .iter()
+        .enumerate()
+        .map(|(idx, &ch)| {
+            let (glyph_name, entry) = B::describe(ch);
+            ShapedGlyphRecord {
+                glyph_id: u16::try_from(ch as u32).unwrap_or(0),
+                glyph_name,
+                cluster: idx,
+                ch,
+                entry,
+            }
+        })
+        .collect()
 }
 
 fn canonical_mongolian_run(

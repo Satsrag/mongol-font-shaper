@@ -8,7 +8,7 @@
 
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
-use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
+use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, CharClass};
 use super::run::{push_letter, Token};
 use crate::profile::CompiledGlyph;
 
@@ -874,15 +874,27 @@ pub(super) struct MenkPua {
 impl BuiltinTable for MenkPua {
     type Letters = &'static [MenkShape];
 
-    fn classify(ch: char) -> Option<NativeChar<Self::Letters>> {
+    fn classify(ch: char) -> CharClass<Self::Letters> {
         if let Some(shapes) = menk_char_shapes(ch) {
-            Some(NativeChar::Letters(shapes))
+            CharClass::Letters(shapes)
         } else if is_menk_pua_nirugu(ch) {
-            Some(NativeChar::Letters(&[MenkShape::Nirugu]))
+            CharClass::Letters(&[MenkShape::Nirugu])
         } else if is_menk_pua_nnbsp(ch) {
-            Some(NativeChar::Nnbsp)
+            CharClass::Nnbsp
+        } else if let Some(mapped) = menk_pua_punctuation(ch) {
+            CharClass::Passthrough(mapped)
+        } else if matches!(
+            ch as u32,
+            0x180A..=0x180F
+                | 0x181A..=0x18AF
+                | 0x200C..=0x200D
+                | 0x202F
+                | 0xE000..=0xF8FF
+                | 0xFEFF
+        ) {
+            CharClass::NotDef
         } else {
-            menk_pua_punctuation(ch).map(NativeChar::Punctuation)
+            CharClass::Passthrough(ch)
         }
     }
 
