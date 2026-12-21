@@ -17,7 +17,7 @@ use harfrust::{
 };
 use mongol_norm::WrittenUnit;
 
-use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
+use super::run::{push_letter, LeftJoin, Letter, RunBuilder, Slots, Token};
 use super::{ShapedGlyphRecord, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ};
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::CompiledGlyph;
@@ -384,12 +384,17 @@ impl JoinGap {
                 tokens.push(Token::Mvs(cluster));
                 self.reset();
             }
-            Token::Letter(mut letter) => {
-                let join_prev = !self.broken && matches!(tokens.last(), Some(Token::Letter(_)));
-                if !join_prev {
-                    letter.joins_left = self.pending_zwj;
-                }
-                push_letter(tokens, letter, join_prev);
+            Token::Letter(letter) => {
+                // When `pending_zwj` is set, `feed_slice` already marked `prev.joins_right` if
+                // `!self.broken`, so only the new letter's `joins_left` needs to be set.
+                let join = if self.pending_zwj {
+                    LeftJoin::LeftOnly
+                } else if !self.broken {
+                    LeftJoin::WithPrev
+                } else {
+                    LeftJoin::None
+                };
+                push_letter(tokens, letter, join);
                 self.reset();
             }
         }

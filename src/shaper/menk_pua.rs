@@ -9,7 +9,7 @@
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
 use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
-use super::run::{push_letter, Token};
+use super::run::{push_letter, LeftJoin, Token};
 use crate::profile::CompiledGlyph;
 
 /// Returns `true` when `ch` is the Menksoft PUA Nirugu character (`U+E23E`, `≡ U+180A ᠊`).
@@ -905,11 +905,16 @@ impl BuiltinTable for MenkPua {
             self.prev = None;
         }
         for &shape in shapes {
-            let join_prev = self.prev.is_some()
+            let join = if self.prev.is_some()
                 && !(shape == MenkShape::Aa
-                    && matches!(self.prev, Some(MenkShape::G | MenkShape::B | MenkShape::K)));
+                    && matches!(self.prev, Some(MenkShape::G | MenkShape::B | MenkShape::K)))
+            {
+                LeftJoin::WithPrev
+            } else {
+                LeftJoin::None
+            };
             let slots = single_slots(|pos| shape.to_utn57(pos));
-            push_letter(tokens, letter(cluster, slots), join_prev);
+            push_letter(tokens, letter(cluster, slots), join);
             self.prev = Some(shape);
         }
         if is_menk_char_only_fina(ch) {

@@ -119,21 +119,42 @@ impl Token<'_> {
     }
 }
 
-/// Append `letter` to `tokens`; when `join_prev` is `true` and the last token is a
-/// [`Token::Letter`], link both sides (`prev.joins_right = true`, `letter.joins_left = true`).
+/// How a newly pushed [`Letter`] connects on its left side.
 ///
-/// 向 `tokens` 追加 `letter`；当 `join_prev` 为真且前一个 token 是 [`Token::Letter`] 时，
-/// 建立双侧连写（`prev.joins_right = true`、`letter.joins_left = true`）。
-pub(super) fn push_letter<'a>(
-    tokens: &mut Vec<Token<'a>>,
-    mut letter: Letter<'a>,
-    join_prev: bool,
-) {
-    if join_prev {
-        if let Some(Token::Letter(prev)) = tokens.last_mut() {
-            prev.joins_right = true;
-            letter.joins_left = true;
+/// 新推入的 [`Letter`] 左侧如何连写。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeftJoin {
+    /// Detached on the left (`letter.joins_left = false`, previous token untouched).
+    /// 左侧断开（`letter.joins_left = false`，不改前一个 token）。
+    None,
+    /// Only this letter joins left (`letter.joins_left = true`, previous token untouched).
+    /// 仅当前字母向左连写（`letter.joins_left = true`，不改前一个 token）。
+    LeftOnly,
+    /// Link both sides with the preceding [`Token::Letter`] (`prev.joins_right = true`,
+    /// `letter.joins_left = true`); detached (`letter.joins_left = false`) when there is no
+    /// preceding letter.
+    /// 与前一个 [`Token::Letter`] 双侧相连（`prev.joins_right = true`、`letter.joins_left = true`）；
+    /// 前面没有字母时则左侧断开（`letter.joins_left = false`）。
+    WithPrev,
+}
+
+/// Append `letter` to `tokens`, setting `letter.joins_left` (and `prev.joins_right` for
+/// [`LeftJoin::WithPrev`]) according to `join`.
+///
+/// 向 `tokens` 追加 `letter`，并按 `join` 设置 `letter.joins_left`（在 [`LeftJoin::WithPrev`]
+/// 且前一个 token 是 [`Token::Letter`] 时同时设置 `prev.joins_right = true`）。
+pub(super) fn push_letter<'a>(tokens: &mut Vec<Token<'a>>, mut letter: Letter<'a>, join: LeftJoin) {
+    match join {
+        LeftJoin::WithPrev => {
+            if let Some(Token::Letter(prev)) = tokens.last_mut() {
+                prev.joins_right = true;
+                letter.joins_left = true;
+            } else {
+                letter.joins_left = false;
+            }
         }
+        LeftJoin::LeftOnly => letter.joins_left = true,
+        LeftJoin::None => letter.joins_left = false,
     }
     tokens.push(Token::Letter(letter));
 }
@@ -797,7 +818,7 @@ mod tests {
                 joins_right: false,
                 defect: None,
             },
-            false,
+            LeftJoin::None,
         );
         builder.tokens(1..2).push(Token::Mvs(1));
         let (runs, diag, handled) = builder.finish();
@@ -809,5 +830,67 @@ mod tests {
             Run::Mongolian { units, .. } if units == &[p(WrittenUnit::A, UnitPosition::Isol)]
         ));
         assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
+    }
+
+    #[test]
+    fn push_letter_left_join_variants() {
+        let mk = |cluster: usize, joins_left: bool| Letter {
+            cluster,
+            slots: Slots::Single([
+                p(WrittenUnit::A, UnitPosition::Isol),
+                p(WrittenUnit::A, UnitPosition::Init),
+                p(WrittenUnit::A, UnitPosition::Medi),
+                p(WrittenUnit::A, UnitPosition::Fina),
+            ]),
+            joins_left,
+            joins_right: false,
+            defect: None,
+        };
+        let joins = |tokens: &[Token<'_>]| -> Vec<(bool, bool)> {
+            tokens
+                .iter()
+                .filter_map(|t| match t {
+                    Token::Letter(l) => Some((l.joins_left, l.joins_right)),
+                    Token::Mvs(_) => None,
+                })
+                .collect()
+        };
+
+        // `WithPrev` on empty resets incoming `joins_left: true` to `false`.
+        let mut tokens = Vec::new();
+        push_letter(&mut tokens, mk(0, true), LeftJoin::WithPrev);
+        assert_eq!(joins(&tokens), vec![(false, false)]);
+
+        // `WithPrev` after `Letter` links both sides.
+        push_letter(&mut tokens, mk(1, false), LeftJoin::WithPrev);
+        assert_eq!(joins(&tokens), vec![(false, true), (true, false)]);
+
+        // `WithPrev` after `Mvs` stays detached and resets incoming `joins_left: true` to `false`.
+        tokens.push(Token::Mvs(2));
+        push_letter(&mut tokens, mk(3, true), LeftJoin::WithPrev);
+        assert_eq!(
+            joins(&tokens),
+            vec![(false, true), (true, false), (false, false)]
+        );
+
+        // `LeftOnly` without a preceding `Letter` (empty and after `Mvs`) sets `joins_left = true`.
+        let mut tokens = Vec::new();
+        push_letter(&mut tokens, mk(0, false), LeftJoin::LeftOnly);
+        tokens.push(Token::Mvs(1));
+        push_letter(&mut tokens, mk(2, false), LeftJoin::LeftOnly);
+        assert_eq!(joins(&tokens), vec![(true, false), (true, false)]);
+
+        // `LeftOnly` after `Letter` sets `joins_left = true` without touching `prev.joins_right`.
+        push_letter(&mut tokens, mk(3, false), LeftJoin::LeftOnly);
+        assert_eq!(
+            joins(&tokens),
+            vec![(true, false), (true, false), (true, false)]
+        );
+
+        // `None` overwrites incoming `joins_left: true` back to `false` without touching `prev.joins_right`.
+        let mut tokens = Vec::new();
+        push_letter(&mut tokens, mk(0, true), LeftJoin::None);
+        push_letter(&mut tokens, mk(1, true), LeftJoin::None);
+        assert_eq!(joins(&tokens), vec![(false, false), (false, false)]);
     }
 }

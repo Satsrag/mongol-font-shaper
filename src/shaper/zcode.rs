@@ -14,7 +14,7 @@ use std::fmt;
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
 use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
-use super::run::{push_letter, Defect, Letter, Slots, Token};
+use super::run::{push_letter, Defect, LeftJoin, Letter, Slots, Token};
 use super::NNBSP;
 use crate::profile::CompiledGlyph;
 
@@ -819,18 +819,27 @@ impl BuiltinTable for ZCode {
                         joins_right: false,
                         defect: Some(Defect::StrayZCodeTail),
                     },
-                    self.prev.is_some(),
+                    if self.prev.is_some() {
+                        LeftJoin::WithPrev
+                    } else {
+                        LeftJoin::None
+                    },
                 ),
             }
             self.prev = None;
             return;
         }
 
-        let join_prev = self.prev.is_some()
+        let join = if self.prev.is_some()
             && !shape.is_only_init()
-            && !(shape == ZCodeShape::Aa && self.prev.is_some_and(ZCodeShape::splits_before_aa));
+            && !(shape == ZCodeShape::Aa && self.prev.is_some_and(ZCodeShape::splits_before_aa))
+        {
+            LeftJoin::WithPrev
+        } else {
+            LeftJoin::None
+        };
         let slots = single_slots(|pos| shape.to_utn57(pos));
-        push_letter(tokens, letter(cluster, slots), join_prev);
+        push_letter(tokens, letter(cluster, slots), join);
         self.prev = (!shape.is_only_fina()).then_some(shape);
     }
 
