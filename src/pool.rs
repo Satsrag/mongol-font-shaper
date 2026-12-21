@@ -1,10 +1,20 @@
 //! Multi-font pool (`ShaperPool`) for automatic encoding/font discrimination and corpus-level voting.
 //!
+//! Because individual [`Shaper`] engines are strictly positive (claiming only their own characters
+//! and passing everything else through without `NotDef`), `ShaperPool` computes the union of
+//! characters claimed by any candidate on each input and records [`DiagnosticIssue::NotDef`] on
+//! every candidate that left a claimed character unhandled. Characters unclaimed by every
+//! candidate remain neutral passthrough with zero `NotDef`.
+//!
 //! 多字体池（`ShaperPool`）：实现共识捷径、单条错码排除与整本词典/语料级批量编码投票鉴定。
+//!
+//! 由于单个 [`Shaper`] 引擎严格采用正向认领（仅认领自身支持的字符，其余原样透传且不报 `NotDef`），
+//! `ShaperPool` 会在池内对每条输入取所有候选已认领字符的并集，对未认领该字符的候选追加
+//! [`DiagnosticIssue::NotDef`]；所有候选均未认领的字符保持中性透传、零 `NotDef`。
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{Diagnostics, Error};
+use crate::error::{DiagnosticIssue, Diagnostics, Error};
 use crate::shaper::Shaper;
 
 /// Resolution status when evaluating a single input string against a [`ShaperPool`].
@@ -177,17 +187,29 @@ impl ShaperPool {
     /// Evaluate a single piece of text across active fonts in the pool.
     /// 对单条文本运行多字体判别（自动完成共识检查、错码剔除与分歧提示）。
     pub fn detect_text(&self, text: &str) -> Result<SingleDetectionResult, Error> {
-        let mut candidates = Vec::with_capacity(self.entries.len());
+        let chars: Vec<char> = text.chars().collect();
+        let mut evaluated = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
-            let out = entry.shaper.normalize_text(text)?;
-            candidates.push(CandidateEvaluation {
-                label: entry.label.clone(),
-                profile_id: entry.shaper.profile_id().to_owned(),
-                font_name: entry.shaper.font_name().to_owned(),
-                normalized_text: out.value,
-                diagnostics: out.diagnostics,
-            });
+            let (out, handled) = entry.shaper.normalize_with_coverage(&chars, true)?;
+            evaluated.push((
+                CandidateEvaluation {
+                    label: entry.label.clone(),
+                    profile_id: entry.shaper.profile_id().to_owned(),
+                    font_name: entry.shaper.font_name().to_owned(),
+                    normalized_text: out.value,
+                    diagnostics: out.diagnostics,
+                },
+                handled,
+            ));
         }
+        apply_pool_coverage(
+            &chars,
+            &mut evaluated,
+            |(cand, handled)| (&mut cand.diagnostics, handled.as_slice()),
+            true,
+        );
+        let mut candidates: Vec<CandidateEvaluation> =
+            evaluated.into_iter().map(|(cand, _)| cand).collect();
 
         // Sort: prefer candidates that actually shaped >= 1 Mongolian unit and have the lowest penalty.
         // 排序规则：优先选择确实产出了蒙古文字形单元且错码罚分最低的候选字体。
@@ -272,6 +294,7 @@ impl ShaperPool {
             })
             .collect();
 
+        let mut line_evals = Vec::with_capacity(self.entries.len());
         let mut total_lines = 0usize;
         for line in lines {
             let trimmed = line.trim();
@@ -279,18 +302,28 @@ impl ShaperPool {
                 continue;
             }
             total_lines += 1;
-            for (idx, entry) in self.entries.iter().enumerate() {
-                let out = entry.shaper.evaluate_fast(trimmed)?;
-                let rank = &mut ranks[idx];
-                if out.diagnostics.is_clean() {
-                    if out.diagnostics.shaped_unit_count > 0 {
+            let chars: Vec<char> = trimmed.chars().collect();
+            line_evals.clear();
+            for entry in &self.entries {
+                let (out, handled) = entry.shaper.normalize_with_coverage(&chars, false)?;
+                line_evals.push((out.diagnostics, handled));
+            }
+            apply_pool_coverage(
+                &chars,
+                &mut line_evals,
+                |(diag, handled)| (diag, handled.as_slice()),
+                false,
+            );
+            for (rank, (diagnostics, _)) in ranks.iter_mut().zip(&line_evals) {
+                if diagnostics.is_clean() {
+                    if diagnostics.shaped_unit_count > 0 {
                         rank.clean_mongolian_lines += 1;
                     }
                 } else {
                     rank.defective_lines += 1;
                 }
-                rank.total_penalty += out.diagnostics.penalty_score();
-                rank.total_diagnostics.accumulate(&out.diagnostics);
+                rank.total_penalty += diagnostics.penalty_score();
+                rank.total_diagnostics.accumulate(diagnostics);
             }
         }
 
@@ -315,5 +348,40 @@ impl ShaperPool {
             winner_label,
             rankings: ranks,
         })
+    }
+}
+
+/// Union-based cross-encoding `NotDef` attribution across pool candidates for one input:
+/// any character claimed (`handled[idx] == true`) by at least one candidate is reported as
+/// [`DiagnosticIssue::NotDef`] on every candidate that left it unhandled (`!handled[idx]`).
+///
+/// 池内单条输入的跨编码并集 `NotDef` 归因：凡被至少一个候选认领（`handled[idx] == true`）的字符，
+/// 其余未认领（`!handled[idx]`）的候选均在该位置追加一条 [`DiagnosticIssue::NotDef`]。
+fn apply_pool_coverage<T>(
+    chars: &[char],
+    items: &mut [T],
+    mut parts: impl FnMut(&mut T) -> (&mut Diagnostics, &[bool]),
+    keep_detail: bool,
+) {
+    let mut claimed_by_any = vec![false; chars.len()];
+    for item in items.iter_mut() {
+        let (_, handled) = parts(item);
+        for (claimed, &is_handled) in claimed_by_any.iter_mut().zip(handled) {
+            *claimed |= is_handled;
+        }
+    }
+    for item in items.iter_mut() {
+        let (diagnostics, handled) = parts(item);
+        for (idx, &ch) in chars.iter().enumerate() {
+            if claimed_by_any[idx] && !handled[idx] {
+                diagnostics.push(
+                    DiagnosticIssue::NotDef {
+                        cluster: idx,
+                        codepoint: ch as u32,
+                    },
+                    keep_detail,
+                );
+            }
+        }
     }
 }

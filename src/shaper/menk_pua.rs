@@ -33,12 +33,14 @@ pub const fn is_menk_pua_nnbsp(ch: char) -> bool {
 /// `U+E23F..=U+E261`) to its standard UTN #57 / Unicode character.
 ///
 /// Note that `U+E23E` is Menk PUA Nirugu (handled by [`is_menk_pua_nirugu`]), `U+E262` is an
-/// unmapped hole (returns `None` -> `NotDef`), and `U+E263` is Menk PUA NNBSP (handled by
+/// unmapped hole (returns `None`: passed through unhandled by `Shaper`, and reported as
+/// `CompiledGlyph::NotDef` by `shape_glyphs`), and `U+E263` is Menk PUA NNBSP (handled by
 /// [`is_menk_pua_nnbsp`]).
 ///
 /// 将蒙科立私用区的 45 个非字母码位（`U+E234..=U+E23D` 或 `U+E23F..=U+E261`）映射为标准
 /// UTN #57 / Unicode 字符。注意 `U+E23E` 为延音符 Nirugu（由 [`is_menk_pua_nirugu`] 处理），
-/// `U+E262` 为空洞（返回 `None` -> `NotDef`），`U+E263` 为窄不断行空格（由 [`is_menk_pua_nnbsp`] 处理）。
+/// `U+E262` 为未分配空洞（返回 `None`：单个 `Shaper` 透传且不认领，`shape_glyphs` 报
+/// `CompiledGlyph::NotDef`），`U+E263` 为窄不断行空格（由 [`is_menk_pua_nnbsp`] 处理）。
 pub const fn menk_pua_punctuation(ch: char) -> Option<char> {
     match ch {
         // 0xE234..=0xE23D: 10 Mongolian punctuation marks (U+1800..=U+1809)

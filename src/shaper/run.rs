@@ -194,7 +194,8 @@ impl Report {
 /// single word (including any narrow-space-joined suffix).
 ///
 /// [`Run::Passthrough`] holds text emitted without shaping: spaces, punctuation, digits,
-/// non-Mongolian text, mapped punctuation, detached trailing `U+202F`, and `NotDef` characters.
+/// non-Mongolian or unsupported text, mapped punctuation, detached trailing `U+202F`, and
+/// font-level `.notdef` characters.
 ///
 /// 输入文本切分出的一段 `Run`：要么是原样透传的文本，要么是已塑形的蒙文 run。
 ///
@@ -204,12 +205,12 @@ impl Report {
 /// `FVS1–FVS4`、`ZWNJ`、`ZWJ` 以及已开启的蒙文 run 内部的域内静默字形），因此通常对应单个词
 /// （含窄空格连接的后缀）。
 ///
-/// [`Run::Passthrough`] 存放不经塑形直接输出的文本：空格、标点、数字、非蒙文文本、还原后的标点、
-/// 从词尾拆出的独立 `U+202F` 以及 `NotDef` 字符。
+/// [`Run::Passthrough`] 存放不经塑形直接输出的文本：空格、标点、数字、非蒙文或当前引擎不支持的文本、
+/// 还原后的标点、从词尾拆出的独立 `U+202F` 以及字体级 `.notdef` 字符。
 pub(super) enum Run {
-    /// Text emitted without shaping (spaces, punctuation, digits, non-Mongolian text, mapped
-    /// punctuation, detached trailing `U+202F`, and `NotDef` chars).
-    /// 不经塑形直接输出的文本（空格、标点、数字、非蒙文、还原标点、拆出的末尾 `U+202F` 及 `NotDef`）。
+    /// Text emitted without shaping (spaces, punctuation, digits, unsupported text, mapped
+    /// punctuation, detached trailing `U+202F`, and font-level `.notdef` chars).
+    /// 不经塑形直接输出的文本（空格、标点、数字、不支持的字符、还原标点、拆出的末尾 `U+202F` 及字体级 `.notdef`）。
     Passthrough(String),
     /// A shaped Mongolian run covering `chars[start..end]`.
     /// 覆盖 `chars[start..end]` 的已塑形蒙文 run。
@@ -228,6 +229,9 @@ pub(super) struct RunBuilder<'a> {
     chars: &'a [char],
     runs: Vec<Run>,
     report: Report,
+    /// Per-char coverage bitmap: `true` at every input index claimed by this engine.
+    /// 逐字符覆盖位图：当前引擎正向认领的输入下标置为 `true`。
+    handled: Vec<bool>,
     /// Source char range of the pending Mongolian run. `flush` always clears `tokens` when taking it.
     /// 待收尾蒙文 run 的源字符范围。`flush` 取出该范围时总会清空 `tokens`。
     range: Option<Range<usize>>,
@@ -240,6 +244,7 @@ impl<'a> RunBuilder<'a> {
             chars,
             runs: Vec::new(),
             report: Report::new(keep_detail),
+            handled: vec![false; chars.len()],
             range: None,
             tokens: Vec::new(),
         }
@@ -257,10 +262,17 @@ impl<'a> RunBuilder<'a> {
         self.tokens.last_mut()
     }
 
+    /// Record `chars[range]` as claimed/handled by this engine.
+    /// 将 `chars[range]` 标记为已被当前引擎正向认领。
+    pub(super) fn mark_handled(&mut self, range: Range<usize>) {
+        self.handled[range].fill(true);
+    }
+
     /// Token list of the current Mongolian run (opened if needed), whose source text now reaches
     /// `chars[range]`.
     /// 当前蒙文 run 的 token 列表（必要时新开），其原文延伸到 `chars[range]`。
     pub(super) fn tokens(&mut self, range: Range<usize>) -> &mut Vec<Token<'a>> {
+        self.handled[range.clone()].fill(true);
         match &mut self.range {
             Some(current) => current.end = range.end,
             None => self.range = Some(range),
@@ -286,18 +298,6 @@ impl<'a> RunBuilder<'a> {
     /// 结束当前蒙文 run，并透传字符 `ch`（可与输入字符不同）。
     pub(super) fn passthrough_char(&mut self, ch: char) {
         self.flush();
-        let mut buf = [0u8; 4];
-        self.push_text(ch.encode_utf8(&mut buf));
-    }
-
-    /// Close the current Mongolian run, report a `.notdef` at `cluster`, and pass `ch` through.
-    /// 结束当前蒙文 run，在 `cluster` 报 `.notdef` 并透传 `ch`。
-    pub(super) fn not_def(&mut self, cluster: usize, ch: char) {
-        self.flush();
-        self.report.push(DiagnosticIssue::NotDef {
-            cluster,
-            codepoint: ch as u32,
-        });
         let mut buf = [0u8; 4];
         self.push_text(ch.encode_utf8(&mut buf));
     }
@@ -343,9 +343,9 @@ impl<'a> RunBuilder<'a> {
         }
     }
 
-    pub(super) fn finish(mut self) -> (Vec<Run>, Diagnostics) {
+    pub(super) fn finish(mut self) -> (Vec<Run>, Diagnostics, Vec<bool>) {
         self.flush();
-        (self.runs, self.report.diagnostics)
+        (self.runs, self.report.diagnostics, self.handled)
     }
 
     fn push_passthrough(&mut self, range: Range<usize>) {
@@ -795,8 +795,9 @@ mod tests {
             false,
         );
         builder.tokens(1..2).push(Token::Mvs(1));
-        let (runs, diag) = builder.finish();
+        let (runs, diag, handled) = builder.finish();
         assert!(diag.is_clean(), "{diag:?}");
+        assert_eq!(handled, vec![true, true]);
         assert_eq!(runs.len(), 2);
         assert!(matches!(
             &runs[0],

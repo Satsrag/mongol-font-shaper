@@ -18,7 +18,7 @@ use harfrust::{
 use mongol_norm::WrittenUnit;
 
 use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
-use super::{is_safe_external_passthrough, ShapedGlyphRecord};
+use super::ShapedGlyphRecord;
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::CompiledGlyph;
 
@@ -153,21 +153,18 @@ fn group_by_cluster(glyphs: &[(u16, u32)], char_len: usize) -> Vec<ClusterGroup<
 // One group / 单个分组
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CharScope {
-    InScope,
-    ExternalPassthrough,
-    OutOfScope,
-}
-
-fn char_scope(ch: char) -> CharScope {
-    if is_safe_external_passthrough(ch) {
-        CharScope::ExternalPassthrough
-    } else if matches!(ch as u32, 0xE000..=0xF8FF) {
-        CharScope::OutOfScope
-    } else {
-        CharScope::InScope
-    }
+/// Positive predicate for characters owned by the Unicode Hudum Mongolian font engine:
+/// Nirugu (`U+180A`), FVS1–FVS4 (`U+180B..=U+180D`, `U+180F`), MVS (`U+180E`),
+/// Hudum letters (`U+1820..=U+1842`), ZWNJ/ZWJ (`U+200C..=U+200D`), and NNBSP (`U+202F`).
+///
+/// Unicode 胡都木蒙古文字体引擎的正向支持字符判定：
+/// 延音符（`U+180A`）、变体选择符 FVS1–FVS4（`U+180B..=U+180D`、`U+180F`）、MVS（`U+180E`）、
+/// 胡都木字母（`U+1820..=U+1842`）、零宽连接控制符（`U+200C..=U+200D`）与 NNBSP（`U+202F`）。
+fn is_supported_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x180A..=0x180F | 0x1820..=0x1842 | 0x200C..=0x200D | 0x202F
+    )
 }
 
 fn shape_group<'a>(
@@ -180,22 +177,7 @@ fn shape_group<'a>(
     let text = &chars[group.start..group.end];
     let range = group.start..group.end;
 
-    if text
-        .iter()
-        .any(|&ch| char_scope(ch) == CharScope::OutOfScope)
-    {
-        gap.reset();
-        for (offset, &ch) in text.iter().enumerate() {
-            let idx = group.start + offset;
-            if char_scope(ch) == CharScope::OutOfScope {
-                builder.not_def(idx, ch);
-            } else {
-                builder.passthrough(idx..idx + 1);
-            }
-        }
-        return;
-    }
-    if char_scope(text[0]) == CharScope::ExternalPassthrough {
+    if text.iter().any(|&ch| !is_supported_char(ch)) {
         gap.reset();
         for &(gid, _) in group.glyphs {
             if matches!(cf.table.get(gid as usize), Some(CompiledGlyph::VisibleFvs)) {
@@ -205,9 +187,20 @@ fn shape_group<'a>(
                 });
             }
         }
+        for (offset, &ch) in text.iter().enumerate() {
+            if is_supported_char(ch) {
+                let idx = group.start + offset;
+                builder.mark_handled(idx..idx + 1);
+            }
+        }
         builder.passthrough(range);
         return;
     }
+
+    // All chars in this cluster belong to Unicode Hudum Mongolian; claim them up front so a
+    // genuine font missing-glyph `.notdef` reported via `glyph_issue` is never double-counted by
+    // `ShaperPool`.
+    builder.mark_handled(range.clone());
 
     let was_in_mongolian = builder.in_mongolian();
     let first = text[0];
@@ -340,7 +333,7 @@ fn glyph_issue(
 }
 
 fn is_ignorable_mongolian_control(ch: char) -> bool {
-    matches!(ch as u32, 0x180B..=0x180F | 0x200C | 0x200D | 0xFEFF)
+    matches!(ch as u32, 0x180B..=0x180F | 0x200C | 0x200D)
 }
 
 // ----------------------------------------------------------------------------
@@ -679,7 +672,7 @@ mod tests {
         for (range, emitted) in clusters {
             feed_cluster(&mut builder, &mut gap, chars, range.clone(), emitted);
         }
-        let (runs, diag) = builder.finish();
+        let (runs, diag, _) = builder.finish();
         assert!(diag.is_clean(), "{diag:?}");
         runs
     }
