@@ -2,13 +2,14 @@
 //!
 //! 内置免字体码表引擎的共用接口与辅助函数。
 //!
-//! Each built-in code-table module implements [`BuiltinTable`] for its own native letters
-//! (including `Nirugu`), `Nnbsp`, and 1:1 mapped punctuation, plus its sub-chain joining rules.
-//! Any non-native character resets the open sub-chain state and is handed back to `shaper.rs` for
-//! external character classification.
+//! Each built-in code-table module implements [`BuiltinTable`] purely positively for its own
+//! native letters (including `Nirugu`), `Nnbsp`, and 1:1 mapped punctuation, plus its sub-chain
+//! joining rules. Any character outside the table resets the open sub-chain state and passes
+//! through verbatim without setting `handled` (cross-encoding `NotDef` is decided by `ShaperPool`).
 //!
-//! 各内置码表模块分别实现 [`BuiltinTable`]，仅处理各自原生字母（含 `Nirugu`）、`Nnbsp`、一对一映射标点
-//! 与子链连写规则；任何非原生字符都会先重置当前子链状态，再交由 `shaper.rs` 统一归类。
+//! 各内置码表模块分别实现正向的 [`BuiltinTable`]，仅处理各自原生字母（含 `Nirugu`）、`Nnbsp`、
+//! 一对一映射标点与子链连写规则；任何码表之外的字符都会先重置当前子链状态，再原样透传且不置位
+//! `handled`（跨编码 `NotDef` 由 `ShaperPool` 统一判定）。
 
 use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
 
@@ -52,42 +53,45 @@ pub(super) trait BuiltinTable: Default {
 
     fn reset(&mut self);
 
-    /// Consume one character if it belongs to this built-in table; returns `false` for any
-    /// non-native character after resetting the open sub-chain state.
+    /// Consume one character: native letters/controls/punctuation mark `handled[idx] = true`, while
+    /// any character outside the table resets the open sub-chain state and passes through verbatim
+    /// with `handled[idx] = false` (no `NotDef` under a standalone `Shaper`).
     ///
-    /// 若字符属于当前内置码表则消费之；对非本码表字符先重置当前子链状态再返回 `false`。
-    fn step(&mut self, idx: usize, ch: char, builder: &mut RunBuilder<'_>) -> bool {
-        let Some(kind) = Self::classify(ch) else {
-            self.reset();
-            return false;
-        };
+    /// 消费单个字符：原生字母/控制符/标点会置位 `handled[idx] = true`；码表之外的字符先重置当前子链
+    /// 状态再原样透传，保持 `handled[idx] = false`（单个 `Shaper` 下不报 `NotDef`）。
+    fn step(&mut self, idx: usize, ch: char, builder: &mut RunBuilder<'_>) {
         let range = idx..idx + 1;
-        match kind {
-            NativeChar::Letters(letters) => {
+        match Self::classify(ch) {
+            Some(NativeChar::Letters(letters)) => {
                 self.push_letters(builder.tokens(range), idx, ch, letters);
-                return true;
+                return;
             }
-            NativeChar::Nnbsp => builder.tokens(range).push(Token::Mvs(idx)),
-            NativeChar::Punctuation(mapped) => builder.passthrough_char(mapped),
+            Some(NativeChar::Nnbsp) => builder.tokens(range).push(Token::Mvs(idx)),
+            Some(NativeChar::Punctuation(mapped)) => {
+                builder.mark_handled(range);
+                builder.passthrough_char(mapped);
+            }
+            None => builder.passthrough_char(ch),
         }
         self.reset();
-        true
     }
 
-    /// Describe a single native character for `shape_glyphs`, or `None` if `ch` is non-native.
-    /// 为 `shape_glyphs` 描述单个原生码表字符；非原生字符返回 `None`。
-    fn describe(ch: char) -> Option<(Option<String>, CompiledGlyph)> {
-        Self::classify(ch).map(|kind| match kind {
-            NativeChar::Letters(letters) => {
+    /// Describe a single character for `shape_glyphs`; anything outside the built-in table reports
+    /// [`CompiledGlyph::NotDef`].
+    /// 为 `shape_glyphs` 描述单个字符；内置码表之外的字符一律返回 [`CompiledGlyph::NotDef`]。
+    fn describe(ch: char) -> (Option<String>, CompiledGlyph) {
+        match Self::classify(ch) {
+            Some(NativeChar::Letters(letters)) => {
                 let (name, glyph) = Self::describe_letters(letters);
                 (Some(name), glyph)
             }
-            NativeChar::Nnbsp => (
+            Some(NativeChar::Nnbsp) => (
                 Some("Mvs".to_owned()),
                 CompiledGlyph::Control(WrittenUnit::Mvs),
             ),
-            NativeChar::Punctuation(_) => (None, CompiledGlyph::Passthrough),
-        })
+            Some(NativeChar::Punctuation(_)) => (None, CompiledGlyph::Passthrough),
+            None => (None, CompiledGlyph::NotDef),
+        }
     }
 }
 

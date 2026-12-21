@@ -2883,10 +2883,16 @@ fn all_236_menk_codepoints_and_45_shapes_are_consistent() {
     assert_eq!(init_count, 39);
     assert_eq!(fina_count, 48);
 
-    // Out-of-inventory standard Mongolian codepoint triggers `NotDef`.
-    let notdef = menk_shaper.shape_positioned("ᠮ").unwrap();
-    assert_eq!(notdef.diagnostics.notdef_count, 1);
-    assert!(notdef.value.is_empty());
+    // Out-of-inventory standard Mongolian codepoint passes through unhandled under standalone
+    // `MenkPua` (`notdef_count == 0`) while reporting `CompiledGlyph::NotDef` in `shape_glyphs`.
+    let out_of_table = menk_shaper.shape_positioned("ᠮ").unwrap();
+    assert!(out_of_table.diagnostics.is_clean());
+    assert!(out_of_table.value.is_empty());
+    assert_eq!(menk_shaper.normalize_text("ᠮ").unwrap().value, "ᠮ");
+    assert_eq!(
+        menk_shaper.shape_glyphs("ᠮ").unwrap()[0].entry,
+        CompiledGlyph::NotDef
+    );
 }
 
 /// Test dynamic `MenkShape::Aa` joining vs Chachlag detachment (`U+E269`, `U+E26A`, `U+E274`),
@@ -3313,12 +3319,20 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
     assert_eq!(glyphs[1].glyph_id, 0xE26B);
     assert_eq!(glyphs[2].glyph_id, 0xE23E);
 
-    // Stray standard Unicode Mongolian letters (`U+18xx`) flag `NotDef` on `builtin_menk_pua`
-    // so `ShaperPool` immediately disqualifies `menk-pua` on Unicode corpora.
+    // Standalone `builtin_menk_pua` is strictly positive: standard Unicode Mongolian letters
+    // (`U+18xx`) pass through verbatim with 0 `NotDef` (reporting `CompiledGlyph::NotDef` in
+    // `shape_glyphs`); cross-encoding `NotDef` is attributed by `ShaperPool`.
     let uni_probe = shaper.normalize_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
-    assert_eq!(uni_probe.diagnostics.notdef_count, 6);
+    assert_eq!(uni_probe.value, "ᠮᠣᠩᠭᠣᠯ");
+    assert_eq!(uni_probe.diagnostics.notdef_count, 0);
+    assert_eq!(uni_probe.diagnostics.shaped_unit_count, 0);
+    assert!(shaper
+        .shape_glyphs("ᠮᠣᠩᠭᠣᠯ")
+        .unwrap()
+        .iter()
+        .all(|g| g.entry == CompiledGlyph::NotDef));
 
-    // `ShaperPool` discriminates zero-font `menk-pua` vs Unicode `utn57` & `menk-gb2010` cleanly.
+    // `ShaperPool` discriminates zero-font `menk-pua` vs Unicode `utn57` cleanly via union coverage.
     let mut pool = ShaperPool::new();
     pool.push(
         "utn57",
@@ -3332,10 +3346,16 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         .unwrap();
     assert_eq!(det_pua.status, DetectionStatus::Exact);
     assert_eq!(det_pua.candidates[0].label, "menk-pua");
+    assert_eq!(det_pua.candidates[0].diagnostics.notdef_count, 0);
+    assert_eq!(det_pua.candidates[1].label, "utn57");
+    assert_eq!(det_pua.candidates[1].diagnostics.notdef_count, 6);
 
     let det_uni = pool.detect_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
     assert_eq!(det_uni.status, DetectionStatus::Exact);
     assert_eq!(det_uni.candidates[0].label, "utn57");
+    assert_eq!(det_uni.candidates[0].diagnostics.notdef_count, 0);
+    assert_eq!(det_uni.candidates[1].label, "menk-pua");
+    assert_eq!(det_uni.candidates[1].diagnostics.notdef_count, 6);
 
     let det_corpus = pool
         .detect_corpus([
@@ -3649,10 +3669,15 @@ fn all_52_zcode_codepoints_are_bijective_and_named() {
         );
     }
 
-    // Out-of-inventory standard Mongolian character emits `NotDef` via `Shaper::builtin_zcode()`.
+    // Out-of-inventory standard Mongolian character passes through unhandled under standalone
+    // `Shaper::builtin_zcode()` (`notdef_count == 0`) while `shape_glyphs` reports `NotDef`.
     let zcode_shaper = Shaper::builtin_zcode();
     let invalid = zcode_shaper.shape_positioned("\u{1865}\u{1820}").unwrap();
-    assert_eq!(invalid.diagnostics.notdef_count, 1);
+    assert_eq!(invalid.diagnostics.notdef_count, 0);
+    assert_eq!(
+        zcode_shaper.shape_glyphs("\u{1865}\u{1820}").unwrap()[1].entry,
+        CompiledGlyph::NotDef
+    );
 
     // All 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) map cleanly inside `zcode`.
     let z52_punct = "\u{184F}\u{1850}\u{1851}\u{1852}\u{1853}\u{1854}\u{1855}\u{1856}\u{1857}\u{1858}\u{1859}\u{185A}\u{185B}\u{185C}\u{185D}\u{185E}\u{185F}\u{1860}\u{1861}\u{1862}\u{1863}";
@@ -3667,11 +3692,17 @@ fn all_52_zcode_codepoints_are_bijective_and_named() {
     assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
     assert_eq!(norm.value, expected_punct);
 
-    // Outside `zcode` (e.g. `menk-pua`), `U+184F..=U+1863` are NOT remapped to punctuation.
+    // Outside `zcode` (e.g. standalone `menk-pua`), `U+184F..=U+1863` are NOT remapped to punctuation:
+    // they pass through verbatim with 0 `NotDef` and report `CompiledGlyph::NotDef` in `shape_glyphs`.
     let menk_shaper = Shaper::builtin_menk_pua();
     let outside = menk_shaper.normalize_text("\u{1852}\u{1853}").unwrap();
     assert_eq!(outside.value, "\u{1852}\u{1853}");
-    assert_eq!(outside.diagnostics.notdef_count, 2);
+    assert_eq!(outside.diagnostics.notdef_count, 0);
+    assert!(menk_shaper
+        .shape_glyphs("\u{1852}\u{1853}")
+        .unwrap()
+        .iter()
+        .all(|g| g.entry == CompiledGlyph::NotDef));
 }
 
 /// Verify ZCode `Aa` (`U+1868`) Chachlag (`Aa:isol`) vs cursive (`Aa:fina`), `Tail` (`U+1866`)
@@ -3866,7 +3897,8 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     }
 
     // Explicit NNBSP (`U+202F`) before `Aa` deduplicates cleanly without `RedundantChachlagMvs`,
-    // while standard Unicode MVS (`U+180E`) is rejected as `NotDef` under strict ZCode boundaries.
+    // while standard Unicode MVS (`U+180E`) is outside ZCode's table (passes through verbatim with
+    // `notdef_count == 0` standalone, `CompiledGlyph::NotDef` in `shape_glyphs`, and flagged by `ShaperPool`).
     let nnbsp_chachlag = shaper
         .normalize_text("\u{1865}\u{186A}\u{1887}\u{202F}\u{1868}")
         .unwrap();
@@ -3878,10 +3910,17 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
             .unwrap()
             .value
     );
-    let mvs_rejected = shaper
+    let mvs_passthrough = shaper
         .normalize_text("\u{1865}\u{186A}\u{1887}\u{180E}\u{1868}")
         .unwrap();
-    assert_eq!(mvs_rejected.diagnostics.notdef_count, 1);
+    assert_eq!(mvs_passthrough.diagnostics.notdef_count, 0);
+    assert_eq!(
+        shaper
+            .shape_glyphs("\u{1865}\u{186A}\u{1887}\u{180E}\u{1868}")
+            .unwrap()[3]
+            .entry,
+        CompiledGlyph::NotDef
+    );
 
     // ZCode `K` / `K_ROUND` / `K_FINA` (`U+18A3..=U+18A5`) normalize to `ᠺ` (`U+183A`, `K2`), not `ᠻ` (`U+183B`).
     for zcode_k2 in [
@@ -4279,23 +4318,20 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     assert_eq!(glyphs[1].glyph_name.as_deref(), Some("Nirugu"));
     assert_eq!(glyphs[2].glyph_name.as_deref(), Some("Aa"));
 
-    // Standard Unicode Mongolian (`U+1820..=U+1842`) and Menk PUA (`U+E264..=U+E34F`) emit `NotDef`.
-    assert_eq!(
-        shaper
-            .normalize_text(utn57_monggol)
+    // Standalone `zcode` is strictly positive: standard Unicode Mongolian (`U+1820..=U+1842`) and
+    // Menk PUA (`U+E264..=U+E34F`) pass through verbatim with 0 `NotDef` (`CompiledGlyph::NotDef`
+    // in `shape_glyphs`), while `ShaperPool` assigns cross-encoding `NotDef` via union coverage.
+    for other in [utn57_monggol, menk_monggol] {
+        let out = shaper.normalize_text(other).unwrap();
+        assert_eq!(out.value, other);
+        assert_eq!(out.diagnostics.notdef_count, 0);
+        assert_eq!(out.diagnostics.shaped_unit_count, 0);
+        assert!(shaper
+            .shape_glyphs(other)
             .unwrap()
-            .diagnostics
-            .notdef_count,
-        6
-    );
-    assert_eq!(
-        shaper
-            .normalize_text(menk_monggol)
-            .unwrap()
-            .diagnostics
-            .notdef_count,
-        6
-    );
+            .iter()
+            .all(|g| g.entry == CompiledGlyph::NotDef));
+    }
 
     // `ShaperPool` cleanly discriminates `zcode` vs `menk-pua` vs `utn57`!
     let mut pool = ShaperPool::new();
@@ -4310,15 +4346,28 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     let det_z = pool.detect_text(zcode_monggol).unwrap();
     assert_eq!(det_z.status, DetectionStatus::Exact);
     assert_eq!(det_z.candidates[0].label, "zcode");
+    assert_eq!(det_z.candidates[0].diagnostics.notdef_count, 0);
     assert_eq!(det_z.best_text, z_norm.value);
+    for loser in &det_z.candidates[1..] {
+        assert_eq!(
+            loser.diagnostics.notdef_count,
+            zcode_monggol.chars().count()
+        );
+    }
 
     let det_m = pool.detect_text(menk_monggol).unwrap();
     assert_eq!(det_m.status, DetectionStatus::Exact);
     assert_eq!(det_m.candidates[0].label, "menk-pua");
+    for loser in &det_m.candidates[1..] {
+        assert_eq!(loser.diagnostics.notdef_count, 6);
+    }
 
     let det_u = pool.detect_text(utn57_monggol).unwrap();
     assert_eq!(det_u.status, DetectionStatus::Exact);
     assert_eq!(det_u.candidates[0].label, "utn57");
+    for loser in &det_u.candidates[1..] {
+        assert_eq!(loser.diagnostics.notdef_count, 6);
+    }
 
     let det_corpus = pool
         .detect_corpus([
@@ -4379,10 +4428,14 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     assert!(report_json.contains("\"winner_label\": \"z52\""));
 }
 
-/// Strictly verify `Engine::MenkPua` codepoint boundaries across `shape_glyphs`, `shape_positioned`,
-/// and `normalize_text`:
-/// - Allowed: `U+E23E` (PUA Nirugu), `U+E263` (PUA NNBSP / MVS), `U+E234..=U+E23D`, `U+E23F..=U+E261`.
-/// - Rejected (`NotDef`): `U+180A`, `U+180E`, `U+202F`, `U+200C`, `U+200D`, `U+FEFF`, `U+E262`.
+/// Strictly verify `Engine::MenkPua` positive codepoint boundaries across `shape_glyphs`,
+/// `shape_positioned`, `normalize_text`, and `ShaperPool`:
+/// - Native: `U+E23E` (PUA Nirugu), `U+E263` (PUA NNBSP / MVS), `U+E234..=U+E23D`, `U+E23F..=U+E261`.
+/// - Non-native (`U+180A`, `U+180E`, `U+202F`, `U+200C`, `U+200D`, `U+FEFF`, `U+E262`):
+///   report `CompiledGlyph::NotDef` in `shape_glyphs` and pass through verbatim with
+///   `notdef_count == 0` under standalone `Shaper`; in `ShaperPool`, the Unicode controls
+///   (`U+180A`, `U+180E`, `U+202F`, `U+200C`, `U+200D`) trigger `DiagnosticIssue::NotDef` on
+///   `menk-pua` while unclaimed `U+FEFF` and `U+E262` stay at 0 `NotDef`.
 #[test]
 fn builtin_menk_pua_strict_codepoint_boundaries() {
     let shaper = Shaper::builtin_menk_pua();
@@ -4526,18 +4579,30 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
         assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
     }
 
-    // 2. Forbidden cross-encoding controls and unassigned PUA hole `U+E262` must all produce `NotDef`.
-    let forbidden: &[char] = &[
-        '\u{180A}', // Standard Unicode Nirugu
-        '\u{180E}', // MVS
-        '\u{202F}', // NNBSP
-        '\u{200C}', // ZWNJ
-        '\u{200D}', // ZWJ
-        '\u{FEFF}', // BOM
-        '\u{E262}', // Unassigned MenkShape hole
+    // 2. Non-native controls and unassigned PUA hole `U+E262` report `CompiledGlyph::NotDef` in
+    //    `shape_glyphs` and pass through verbatim with `notdef_count == 0` under standalone `Shaper`.
+    //    In `ShaperPool`, Unicode controls (`U+180A`, `U+180E`, `U+202F`, `U+200C`, `U+200D`) are
+    //    flagged as `DiagnosticIssue::NotDef` on `menk-pua`, while unclaimed `U+FEFF` and `U+E262`
+    //    remain neutral (`notdef_count == 0`).
+    let mut pool = ShaperPool::new();
+    pool.push(
+        "utn57",
+        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
+    );
+    pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
+
+    let non_native: &[(char, bool)] = &[
+        ('\u{180A}', true),  // Standard Unicode Nirugu (claimed by utn57)
+        ('\u{180E}', true),  // MVS (claimed by utn57)
+        ('\u{202F}', true),  // NNBSP (claimed by utn57 & zcode)
+        ('\u{200C}', true),  // ZWNJ (claimed by utn57)
+        ('\u{200D}', true),  // ZWJ (claimed by utn57)
+        ('\u{FEFF}', false), // BOM (unclaimed by any engine)
+        ('\u{E262}', false), // Unassigned MenkShape hole (unclaimed by any engine)
     ];
 
-    for &ch in forbidden {
+    for &(ch, expected_pool_notdef) in non_native {
         let cp = ch as u32;
         let standalone = ch.to_string();
 
@@ -4551,33 +4616,18 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
 
         let pos = shaper.shape_positioned(&standalone).unwrap();
         assert_eq!(
-            pos.diagnostics.notdef_count, 1,
-            "shape_positioned U+{cp:04X}"
-        );
-        assert!(
-            pos.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
-                cluster: 0,
-                codepoint: cp
-            }),
-            "expected NotDef issue for U+{cp:04X}: {:?}",
-            pos.diagnostics
+            pos.diagnostics.notdef_count, 0,
+            "standalone shape_positioned U+{cp:04X}"
         );
 
         let norm = shaper.normalize_text(&standalone).unwrap();
+        assert_eq!(norm.value, standalone);
         assert_eq!(
-            norm.diagnostics.notdef_count, 1,
-            "normalize_text U+{cp:04X}"
-        );
-        assert!(
-            norm.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
-                cluster: 0,
-                codepoint: cp
-            }),
-            "expected NotDef issue for U+{cp:04X}: {:?}",
-            norm.diagnostics
+            norm.diagnostics.notdef_count, 0,
+            "standalone normalize_text U+{cp:04X}"
         );
 
-        // Also check embedded inside a Menk PUA word so run-binding cannot silently swallow it.
+        // Also check embedded inside a Menk PUA word: breaks the run and passes through verbatim.
         let embedded = format!("\u{E2C1}{ch}\u{E268}");
         let emb_glyphs = shaper.shape_glyphs(&embedded).unwrap();
         assert_eq!(
@@ -4587,45 +4637,74 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
         );
         let emb_pos = shaper.shape_positioned(&embedded).unwrap();
         assert_eq!(
-            emb_pos.diagnostics.notdef_count, 1,
-            "embedded pos U+{cp:04X}"
-        );
-        assert!(
-            emb_pos
-                .diagnostics
-                .issues
-                .contains(&DiagnosticIssue::NotDef {
-                    cluster: 1,
-                    codepoint: cp
-                }),
-            "embedded pos issue for U+{cp:04X}: {:?}",
-            emb_pos.diagnostics
+            emb_pos.diagnostics.notdef_count, 0,
+            "standalone embedded pos U+{cp:04X}"
         );
         let emb_norm = shaper.normalize_text(&embedded).unwrap();
         assert_eq!(
-            emb_norm.diagnostics.notdef_count, 1,
-            "embedded norm U+{cp:04X}"
+            emb_norm.diagnostics.notdef_count, 0,
+            "standalone embedded norm U+{cp:04X}"
         );
-        assert!(
-            emb_norm
+        assert!(emb_norm.value.contains(ch));
+
+        // Pool-level attribution for standalone and embedded forms.
+        let det_standalone = pool.detect_text(&standalone).unwrap();
+        let menk_standalone = det_standalone
+            .candidates
+            .iter()
+            .find(|c| c.label == "menk-pua")
+            .unwrap();
+        let det_embedded = pool.detect_text(&embedded).unwrap();
+        let menk_embedded = det_embedded
+            .candidates
+            .iter()
+            .find(|c| c.label == "menk-pua")
+            .unwrap();
+        if expected_pool_notdef {
+            assert_eq!(
+                menk_standalone.diagnostics.notdef_count, 1,
+                "pool U+{cp:04X}"
+            );
+            assert!(menk_standalone
+                .diagnostics
+                .issues
+                .contains(&DiagnosticIssue::NotDef {
+                    cluster: 0,
+                    codepoint: cp,
+                }));
+            assert_eq!(
+                menk_embedded.diagnostics.notdef_count, 1,
+                "pool embedded U+{cp:04X}"
+            );
+            assert!(menk_embedded
                 .diagnostics
                 .issues
                 .contains(&DiagnosticIssue::NotDef {
                     cluster: 1,
-                    codepoint: cp
-                }),
-            "embedded norm issue for U+{cp:04X}: {:?}",
-            emb_norm.diagnostics
-        );
+                    codepoint: cp,
+                }));
+        } else {
+            assert_eq!(
+                menk_standalone.diagnostics.notdef_count, 0,
+                "pool U+{cp:04X}"
+            );
+            assert_eq!(
+                menk_embedded.diagnostics.notdef_count, 0,
+                "pool embedded U+{cp:04X}"
+            );
+        }
     }
 }
 
-/// Strictly verify `Engine::ZCode` codepoint boundaries across `shape_glyphs`, `shape_positioned`,
-/// and `normalize_text`:
-/// - Allowed: all 52 ZCode shapes (including `U+186E`), 21 overloaded punctuation (`U+184F..=U+1863`),
-///   all 10 standard Mongolian punctuation marks (`U+1800..=U+1809`, including `U+1807`), and `U+202F`
-///   (both intra-word suffix bridging and punctuation spacing).
-/// - Rejected (`NotDef`): `U+180A`, `U+180E`, `U+200C`, `U+200D`, `U+FEFF`.
+/// Strictly verify `Engine::ZCode` positive codepoint boundaries across `shape_glyphs`,
+/// `shape_positioned`, `normalize_text`, and `ShaperPool`:
+/// - Native: all 52 ZCode shapes (including `U+186E`), 21 overloaded punctuation (`U+184F..=U+1863`),
+///   and `U+202F` (both intra-word suffix bridging and punctuation spacing).
+/// - Neutral (`U+1800..=U+1809`, `U+FEFF`): report `CompiledGlyph::NotDef` in `shape_glyphs` and
+///   pass through verbatim with 0 `NotDef` both standalone and in `ShaperPool`.
+/// - Cross-encoding controls (`U+180A`, `U+180E`, `U+200C`, `U+200D`): report `CompiledGlyph::NotDef`
+///   in `shape_glyphs`, pass through with 0 `NotDef` standalone, and trigger `DiagnosticIssue::NotDef`
+///   on `zcode` inside `ShaperPool`.
 #[test]
 fn builtin_zcode_strict_codepoint_boundaries() {
     let shaper = Shaper::builtin_zcode();
@@ -4670,17 +4749,22 @@ fn builtin_zcode_strict_codepoint_boundaries() {
         assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
     }
 
-    // 2. All 21 overloaded punctuation (`U+184F..=U+1863`) and all 10 standard Mongolian punctuation
-    //    marks (`U+1800..=U+1809`, explicitly including `U+1807`) pass cleanly.
+    // 2. All 21 overloaded punctuation (`U+184F..=U+1863`) report `Passthrough` in `shape_glyphs`
+    //    and remap cleanly; all 10 standard Mongolian punctuation marks (`U+1800..=U+1809`) are
+    //    outside ZCode's table (`CompiledGlyph::NotDef` in `shape_glyphs`) and pass through cleanly.
     for cp in (0x184Fu32..=0x1863).chain(0x1800u32..=0x1809) {
         let ch = char::from_u32(cp).unwrap();
         let s = ch.to_string();
 
         let glyphs = shaper.shape_glyphs(&s).unwrap();
         assert_eq!(glyphs.len(), 1);
+        let expected_glyph = if zcode_punctuation(ch).is_some() {
+            CompiledGlyph::Passthrough
+        } else {
+            CompiledGlyph::NotDef
+        };
         assert_eq!(
-            glyphs[0].entry,
-            CompiledGlyph::Passthrough,
+            glyphs[0].entry, expected_glyph,
             "shape_glyphs for U+{cp:04X}"
         );
 
@@ -4745,16 +4829,26 @@ fn builtin_zcode_strict_codepoint_boundaries() {
     );
     assert!(punct_norm.value.ends_with("\u{202F}!"));
 
-    // 4. Forbidden cross-encoding controls must all produce `NotDef` both standalone and embedded.
-    let forbidden: &[char] = &[
-        '\u{180A}', // Standard Unicode Nirugu
-        '\u{180E}', // MVS
-        '\u{200C}', // ZWNJ
-        '\u{200D}', // ZWJ
-        '\u{FEFF}', // BOM
+    // 4. Non-native controls report `CompiledGlyph::NotDef` in `shape_glyphs` and pass through
+    //    verbatim with `notdef_count == 0` standalone; in `ShaperPool`, Unicode controls
+    //    (`U+180A`, `U+180E`, `U+200C`, `U+200D`) flag `DiagnosticIssue::NotDef` on `zcode`.
+    let mut pool = ShaperPool::new();
+    pool.push(
+        "utn57",
+        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
+    );
+    pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
+
+    let non_native: &[(char, bool)] = &[
+        ('\u{180A}', true),  // Standard Unicode Nirugu
+        ('\u{180E}', true),  // MVS
+        ('\u{200C}', true),  // ZWNJ
+        ('\u{200D}', true),  // ZWJ
+        ('\u{FEFF}', false), // BOM (unclaimed by any engine)
     ];
 
-    for &ch in forbidden {
+    for &(ch, expected_pool_notdef) in non_native {
         let cp = ch as u32;
         let standalone = ch.to_string();
 
@@ -4768,33 +4862,18 @@ fn builtin_zcode_strict_codepoint_boundaries() {
 
         let pos = shaper.shape_positioned(&standalone).unwrap();
         assert_eq!(
-            pos.diagnostics.notdef_count, 1,
-            "shape_positioned U+{cp:04X}"
-        );
-        assert!(
-            pos.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
-                cluster: 0,
-                codepoint: cp
-            }),
-            "expected NotDef issue for U+{cp:04X}: {:?}",
-            pos.diagnostics
+            pos.diagnostics.notdef_count, 0,
+            "standalone shape_positioned U+{cp:04X}"
         );
 
         let norm = shaper.normalize_text(&standalone).unwrap();
+        assert_eq!(norm.value, standalone);
         assert_eq!(
-            norm.diagnostics.notdef_count, 1,
-            "normalize_text U+{cp:04X}"
-        );
-        assert!(
-            norm.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
-                cluster: 0,
-                codepoint: cp
-            }),
-            "expected NotDef issue for U+{cp:04X}: {:?}",
-            norm.diagnostics
+            norm.diagnostics.notdef_count, 0,
+            "standalone normalize_text U+{cp:04X}"
         );
 
-        // Embedded inside a ZCode word must also emit `NotDef`.
+        // Embedded inside a ZCode word breaks the run and passes through verbatim.
         let embedded = format!("\u{1865}{ch}\u{1867}");
         let emb_glyphs = shaper.shape_glyphs(&embedded).unwrap();
         assert_eq!(
@@ -4804,44 +4883,68 @@ fn builtin_zcode_strict_codepoint_boundaries() {
         );
         let emb_pos = shaper.shape_positioned(&embedded).unwrap();
         assert_eq!(
-            emb_pos.diagnostics.notdef_count, 1,
-            "embedded pos U+{cp:04X}"
-        );
-        assert!(
-            emb_pos
-                .diagnostics
-                .issues
-                .contains(&DiagnosticIssue::NotDef {
-                    cluster: 1,
-                    codepoint: cp
-                }),
-            "embedded pos issue for U+{cp:04X}: {:?}",
-            emb_pos.diagnostics
+            emb_pos.diagnostics.notdef_count, 0,
+            "standalone embedded pos U+{cp:04X}"
         );
         let emb_norm = shaper.normalize_text(&embedded).unwrap();
         assert_eq!(
-            emb_norm.diagnostics.notdef_count, 1,
-            "embedded norm U+{cp:04X}"
+            emb_norm.diagnostics.notdef_count, 0,
+            "standalone embedded norm U+{cp:04X}"
         );
-        assert!(
-            emb_norm
+
+        let det_standalone = pool.detect_text(&standalone).unwrap();
+        let zcode_standalone = det_standalone
+            .candidates
+            .iter()
+            .find(|c| c.label == "zcode")
+            .unwrap();
+        let det_embedded = pool.detect_text(&embedded).unwrap();
+        let zcode_embedded = det_embedded
+            .candidates
+            .iter()
+            .find(|c| c.label == "zcode")
+            .unwrap();
+        if expected_pool_notdef {
+            assert_eq!(
+                zcode_standalone.diagnostics.notdef_count, 1,
+                "pool U+{cp:04X}"
+            );
+            assert!(zcode_standalone
+                .diagnostics
+                .issues
+                .contains(&DiagnosticIssue::NotDef {
+                    cluster: 0,
+                    codepoint: cp,
+                }));
+            assert_eq!(
+                zcode_embedded.diagnostics.notdef_count, 1,
+                "pool embedded U+{cp:04X}"
+            );
+            assert!(zcode_embedded
                 .diagnostics
                 .issues
                 .contains(&DiagnosticIssue::NotDef {
                     cluster: 1,
-                    codepoint: cp
-                }),
-            "embedded norm issue for U+{cp:04X}: {:?}",
-            emb_norm.diagnostics
-        );
+                    codepoint: cp,
+                }));
+        } else {
+            assert_eq!(
+                zcode_standalone.diagnostics.notdef_count, 0,
+                "pool U+{cp:04X}"
+            );
+            assert_eq!(
+                zcode_embedded.diagnostics.notdef_count, 0,
+                "pool embedded U+{cp:04X}"
+            );
+        }
     }
 
-    // 5. Verify `next_has_zcode` no longer skips `U+200D` / `U+FEFF` after `U+202F`:
-    //    `U+202F` followed by `U+200D` + ZCode letter does NOT bind as `Mvs`, and `U+200D` flags `NotDef`.
+    // 5. Verify `U+202F` followed by `U+200D` / `U+FEFF` + ZCode letter does NOT bind as `Mvs`
+    //    (the non-ZCode char flushes the run and detaches `U+202F` as passthrough).
     for sep in ['\u{200D}', '\u{FEFF}'] {
         let probe = format!("\u{1865}\u{1867}\u{202F}{sep}\u{186D}\u{1867}");
         let pos = shaper.shape_positioned(&probe).unwrap();
-        assert_eq!(pos.diagnostics.notdef_count, 1);
+        assert_eq!(pos.diagnostics.notdef_count, 0);
         assert!(
             !pos.value.contains(&PositionedWrittenUnit::new(
                 WrittenUnit::Mvs,
@@ -4853,17 +4956,18 @@ fn builtin_zcode_strict_codepoint_boundaries() {
     }
 }
 
-/// Verify strict per-engine encoding scope:
-/// - External-font Unicode `Shaper` rejects PUA codepoints (`U+E000..=U+F8FF`) with `NotDef` even
-///   when a profile/font contains rules for them;
-/// - Built-in `Shaper::menk_pua()` rejects Unicode controls and letters (`U+180E`, `U+202F`,
-///   `U+200C`, `U+200D`, `U+FEFF`, `U+1820..`) with `NotDef` while passing `U+25CC` and all
-///   standard Mongolian punctuation (`U+1800..=U+1809`).
+/// Verify positive-only per-engine encoding scope and `ShaperPool` cross-encoding `NotDef`:
+/// - External-font Unicode `Shaper` ignores PUA codepoints (`U+E000..=U+F8FF`) even when a
+///   profile/font contains rules for them (passes verbatim with `shaped_unit_count == 0` and
+///   `notdef_count == 0` standalone, and receives `NotDef` in `ShaperPool` for Menk PUA chars);
+/// - Built-in `Shaper::menk_pua()` passes Unicode controls/letters verbatim with `notdef_count == 0`
+///   standalone (and `CompiledGlyph::NotDef` in `shape_glyphs`), while `ShaperPool` flags Unicode
+///   chars on `menk-pua` and leaves `U+1800..=U+1809`, `U+25CC`, and `U+FEFF` free of `NotDef`.
 #[test]
 fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     let bytes = noto_bytes();
 
-    // 1. Unicode font shaper rejects PUA codepoints (`U+E234`, `U+E2F1`, etc.) with `NotDef`,
+    // 1. Unicode font shaper never swallows PUA codepoints (`U+E234`, `U+E2F1`, etc.),
     //    even if a rule explicitly tries to map a PUA codepoint on a Unicode profile.
     let mut unicode_profile = FontProfile::builtin_utn57();
     unicode_profile.rules.push(GlyphRuleSpec {
@@ -4889,37 +4993,26 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
         );
         assert_eq!(out.diagnostics.shaped_unit_count, 0);
         assert_eq!(
-            out.diagnostics.notdef_count, 1,
-            "PUA U+{cp:04X} must report NotDef"
-        );
-        assert_eq!(
-            out.diagnostics.issues,
-            vec![DiagnosticIssue::NotDef {
-                cluster: 0,
-                codepoint: cp,
-            }]
+            out.diagnostics.notdef_count, 0,
+            "standalone Unicode shaper passes unsupported PUA U+{cp:04X} without NotDef"
         );
 
         let embedded = format!("ᠠ{ch}ᠠ");
         let emb_out = unicode_shaper.shape_positioned(&embedded).unwrap();
+        assert_eq!(emb_out.diagnostics.notdef_count, 0);
         assert_eq!(
-            emb_out.diagnostics.notdef_count, 1,
-            "embedded PUA U+{cp:04X}"
+            emb_out.value.len(),
+            4, // two isolated `ᠠ` (`A:init`, `Aa:fina`) with PUA unswallowed between them
+            "PUA U+{cp:04X} must not be swallowed into Unicode units"
         );
-        assert!(emb_out
-            .diagnostics
-            .issues
-            .contains(&DiagnosticIssue::NotDef {
-                cluster: 1,
-                codepoint: cp,
-            }));
     }
 
-    // Literal `U+25CC` stays in-scope on Unicode so `VisibleFvs` is still reported.
+    // Literal `U+25CC` still reports `VisibleFvs` on Unicode profiles that map it.
     let dotted = unicode_shaper.shape_positioned("\u{25CC}").unwrap();
     assert_eq!(dotted.diagnostics.visible_fvs_count, 1);
 
-    // 2. Built-in `Shaper::menk_pua()` rejects Unicode controls & letters with `NotDef`.
+    // 2. Built-in `Shaper::menk_pua()` passes Unicode controls & letters verbatim standalone,
+    //    and reports `CompiledGlyph::NotDef` in `shape_glyphs`.
     let menk_builtin = Shaper::menk_pua();
 
     for cp in [0x180Eu32, 0x1820, 0x1828, 0x200C, 0x200D, 0x202F, 0xFEFF] {
@@ -4930,9 +5023,11 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
             builtin_out.value, input,
             "MenkPua passthrough text for U+{cp:04X}"
         );
+        assert_eq!(builtin_out.diagnostics.notdef_count, 0);
+        assert_eq!(builtin_out.diagnostics.shaped_unit_count, 0);
         assert_eq!(
-            builtin_out.diagnostics.notdef_count, 1,
-            "MenkPua must report NotDef for U+{cp:04X}"
+            menk_builtin.shape_glyphs(&input).unwrap()[0].entry,
+            CompiledGlyph::NotDef
         );
     }
 
@@ -4957,10 +5052,31 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
         }
     }
 
-    // `U+25CC` is external passthrough on `Shaper::menk_pua()`.
+    // `U+25CC` passes cleanly on `Shaper::menk_pua()`.
     let pua_dotted = menk_builtin.normalize_text("\u{25CC}").unwrap();
     assert_eq!(pua_dotted.value, "\u{25CC}");
     assert!(pua_dotted.diagnostics.is_clean());
+
+    // 3. In `ShaperPool`, Menk PUA (`U+E234`, `U+E2F1`) triggers `NotDef` on the dual-rule Unicode
+    //    shaper, while unclaimed `U+E000` / `U+F8FF` stay at 0 `NotDef` across all candidates.
+    let mut pool = ShaperPool::new();
+    pool.push("unicode", unicode_shaper);
+    pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
+
+    for (cp, expected_notdef) in [(0xE234u32, 1), (0xE2F1, 1), (0xE000, 0), (0xF8FF, 0)] {
+        let input = char::from_u32(cp).unwrap().to_string();
+        let det = pool.detect_text(&input).unwrap();
+        let uni_cand = det
+            .candidates
+            .iter()
+            .find(|c| c.label == "unicode")
+            .unwrap();
+        assert_eq!(
+            uni_cand.diagnostics.notdef_count, expected_notdef,
+            "pool unicode NotDef for U+{cp:04X}"
+        );
+    }
 }
 
 /// Verify unified `(glyph, char)` control resolution and stray-`Mvs` cleanup:
@@ -5102,11 +5218,12 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
 }
 
 /// Regression tests for PR #20 review findings:
-/// 1. Mixed `ExternalPassthrough + InScope` clusters (ornamental Birga + FVS / ZWJ) pass through cleanly;
+/// 1. Mixed unsupported + supported clusters (ornamental Birga + FVS / ZWJ) pass through cleanly;
 /// 2. Literal `U+25CC` produces 0 `NotDef`/`UnmappedGlyph` on profiles that don't map it (`menk-gb2010`,
 ///    `noto-1x`), while still reporting `VisibleFvs` on profiles that map it (`utn57`, `baiti`);
 /// 3. A `Control(Zwnj)` glyph does not suppress `Mvs` fallback for `U+180E` / `U+202F`;
-/// 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on `Shaper::builtin_zcode()`.
+/// 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `CompiledGlyph::NotDef` in
+///    `shape_glyphs` and pass through verbatim with 0 `NotDef` on standalone `Shaper::builtin_zcode()`.
 #[test]
 fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
     let bytes = noto_bytes();
@@ -5238,26 +5355,23 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
         );
     }
 
-    // 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `NotDef` on built-in `ZCode`.
+    // 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `CompiledGlyph::NotDef`
+    //    in `shape_glyphs` and pass through verbatim with 0 `NotDef` on standalone built-in `ZCode`.
     let z52_hole_cps = [0x1869u32, 0x1879, 0x1886, 0x18A9];
     let zcode_shaper = Shaper::builtin_zcode();
 
     for cp in z52_hole_cps {
         let ch = char::from_u32(cp).unwrap();
         let input = ch.to_string();
+        assert_eq!(
+            zcode_shaper.shape_glyphs(&input).unwrap()[0].entry,
+            CompiledGlyph::NotDef,
+            "Z52 hole U+{cp:04X} shape_glyphs"
+        );
         let out = zcode_shaper.normalize_text(&input).unwrap();
         assert_eq!(out.value, input, "Z52 hole U+{cp:04X} passthrough");
-        assert_eq!(
-            out.diagnostics.notdef_count, 1,
-            "Z52 hole U+{cp:04X} must report NotDef"
-        );
-        assert_eq!(
-            out.diagnostics.issues,
-            vec![DiagnosticIssue::NotDef {
-                cluster: 0,
-                codepoint: cp,
-            }]
-        );
+        assert_eq!(out.diagnostics.notdef_count, 0);
+        assert_eq!(out.diagnostics.shaped_unit_count, 0);
     }
 }
 
@@ -5654,10 +5768,17 @@ fn menk_pua_all_45_non_letter_mappings_and_hole() {
         norm.value
     );
 
-    // `0xE262` is an unmapped hole -> `None` and `NotDef`.
+    // `0xE262` is an unmapped hole -> `None`, `CompiledGlyph::NotDef` in `shape_glyphs`, and
+    // verbatim passthrough with 0 `NotDef` under standalone `Shaper`.
     assert_eq!(mongol_font_shaper::menk_pua_punctuation('\u{E262}'), None);
+    assert_eq!(
+        shaper.shape_glyphs("\u{E262}").unwrap()[0].entry,
+        CompiledGlyph::NotDef
+    );
     let hole = shaper.normalize_text("\u{E262}").unwrap();
-    assert_eq!(hole.diagnostics.notdef_count, 1);
+    assert_eq!(hole.value, "\u{E262}");
+    assert_eq!(hole.diagnostics.notdef_count, 0);
+    assert_eq!(hole.diagnostics.shaped_unit_count, 0);
 }
 
 /// Verify that Menk PUA (`U+E263`), ZCode (`U+202F`), and ASCII space (`U+0020`) adjacent to
@@ -5773,14 +5894,14 @@ fn menk_pua_and_zcode_punctuation_preserves_spaces() {
     }
 
     // 3. `shape_glyphs`: `U+E263`/`U+202F` next to punctuation stays `Control(Mvs)`; mapped
-    //    punctuation and `U+0020` report `Passthrough`.
+    //    punctuation reports `Passthrough`; non-table characters (`U+0020`) report `NotDef`.
     let menk_glyphs = menk.shape_glyphs("\u{E271}\u{E263}\u{E236} ").unwrap();
     assert_eq!(
         menk_glyphs[1].entry,
         CompiledGlyph::Control(WrittenUnit::Mvs)
     );
     assert_eq!(menk_glyphs[2].entry, CompiledGlyph::Passthrough);
-    assert_eq!(menk_glyphs[3].entry, CompiledGlyph::Passthrough);
+    assert_eq!(menk_glyphs[3].entry, CompiledGlyph::NotDef);
 
     let zcode_glyphs = zcode.shape_glyphs("\u{186D}\u{202F}\u{1852} ").unwrap();
     assert_eq!(
@@ -5788,7 +5909,7 @@ fn menk_pua_and_zcode_punctuation_preserves_spaces() {
         CompiledGlyph::Control(WrittenUnit::Mvs)
     );
     assert_eq!(zcode_glyphs[2].entry, CompiledGlyph::Passthrough);
-    assert_eq!(zcode_glyphs[3].entry, CompiledGlyph::Passthrough);
+    assert_eq!(zcode_glyphs[3].entry, CompiledGlyph::NotDef);
 }
 
 /// Regression tests for handling `ZWNJ` (`U+200C`) directly from raw source `chars` without a
@@ -6652,4 +6773,213 @@ fn mvs_before_medi_fina_and_nirugu_preserved_for_mongol_norm_051() {
         zcode_nirugu_end.diagnostics
     );
     assert!(zcode_nirugu_end.value.ends_with("\u{180E}\u{180A}"));
+}
+
+/// Focused tests for positive-only engines + `ShaperPool` union-based cross-encoding `NotDef`:
+/// 1. Pure Unicode `"ᠮᠣᠩᠭᠣᠯ"` -> `utn57` clean, `menk-pua` & `zcode` `notdef_count == 6`;
+/// 2. Pure Menk PUA with Menk punct `U+E236` -> `menk-pua` clean, `utn57` & `zcode` penalized incl. `U+E236`;
+/// 3. Pure Z52 with `U+202F` and Z52 punct `U+1852` -> `zcode` clean, `utn57` & `menk-pua` penalized;
+/// 4. Mixed-encoding line -> `BestEffortWithDefects`, both `utn57` and `menk-pua` get `notdef_count == 6`;
+/// 5. Cross-encoding controls inside Menk PUA and ZCode -> flagged `NotDef` in `ShaperPool`;
+/// 6. Neutral/external text + BOM `U+FEFF` + unassigned hole `U+E262` -> 0 `NotDef` across all candidates;
+/// 7. Broken Unicode font missing a real Hudum letter (`U+183A`) -> `notdef_count == 1` (never double-counted).
+#[test]
+fn pool_union_notdef_attribution_across_encodings_and_broken_font() {
+    let mut pool = ShaperPool::new();
+    pool.push(
+        "utn57",
+        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
+    );
+    pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
+
+    let find = |res: &mongol_font_shaper::SingleDetectionResult, label: &str| {
+        res.candidates
+            .iter()
+            .find(|c| c.label == label)
+            .unwrap_or_else(|| panic!("missing candidate {label}"))
+            .clone()
+    };
+
+    // 1. Pure Unicode `"ᠮᠣᠩᠭᠣᠯ"`.
+    let uni = pool.detect_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert_eq!(uni.status, DetectionStatus::Exact);
+    assert_eq!(uni.candidates[0].label, "utn57");
+    assert_eq!(find(&uni, "utn57").diagnostics.notdef_count, 0);
+    assert_eq!(find(&uni, "menk-pua").diagnostics.notdef_count, 6);
+    assert_eq!(find(&uni, "zcode").diagnostics.notdef_count, 6);
+
+    // 2. Pure Menk PUA with Menk punctuation `U+E236` (comma).
+    let menk_input = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E236}";
+    let menk = pool.detect_text(menk_input).unwrap();
+    assert_eq!(menk.status, DetectionStatus::Exact);
+    assert_eq!(menk.candidates[0].label, "menk-pua");
+    assert!(find(&menk, "menk-pua").diagnostics.is_clean());
+    assert_eq!(find(&menk, "utn57").diagnostics.notdef_count, 7);
+    assert!(find(&menk, "utn57")
+        .diagnostics
+        .issues
+        .contains(&DiagnosticIssue::NotDef {
+            cluster: 6,
+            codepoint: 0xE236,
+        }));
+    assert_eq!(find(&menk, "zcode").diagnostics.notdef_count, 7);
+    assert!(find(&menk, "zcode")
+        .diagnostics
+        .issues
+        .contains(&DiagnosticIssue::NotDef {
+            cluster: 6,
+            codepoint: 0xE236,
+        }));
+
+    // Verify `detect_corpus` applies per-line union coverage before tallying counters.
+    let menk_corpus = pool.detect_corpus([menk_input]).unwrap();
+    assert_eq!(menk_corpus.winner_label.as_deref(), Some("menk-pua"));
+    let utn_rank = menk_corpus
+        .rankings
+        .iter()
+        .find(|r| r.label == "utn57")
+        .unwrap();
+    assert_eq!(utn_rank.defective_lines, 1);
+    assert_eq!(utn_rank.total_diagnostics.notdef_count, 7);
+    assert!(utn_rank.total_diagnostics.issues.is_empty());
+
+    // 3. Pure Z52 with `U+202F` and Z52 punctuation `U+1852` ('!').
+    //    8 Z52 letters + 1 `U+202F` + 1 Z52 punct `U+1852` = 10 chars.
+    //    `utn57` handles `U+202F`, so it gets 9 NotDefs (the 8 Z52 letters + `U+1852`);
+    //    `menk-pua` handles none of them, so it gets 10 NotDefs.
+    let z52_input =
+        "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}\u{1852}";
+    let z52 = pool.detect_text(z52_input).unwrap();
+    assert_eq!(z52.status, DetectionStatus::Exact);
+    assert_eq!(z52.candidates[0].label, "zcode");
+    assert!(find(&z52, "zcode").diagnostics.is_clean());
+    assert_eq!(find(&z52, "utn57").diagnostics.notdef_count, 9);
+    assert!(find(&z52, "utn57")
+        .diagnostics
+        .issues
+        .contains(&DiagnosticIssue::NotDef {
+            cluster: 9,
+            codepoint: 0x1852,
+        }));
+    assert_eq!(find(&z52, "menk-pua").diagnostics.notdef_count, 10);
+
+    // 4. Mixed-encoding line: `"ᠮᠣᠩᠭᠣᠯ \u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}"`.
+    let mixed = pool
+        .detect_text("ᠮᠣᠩᠭᠣᠯ \u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}")
+        .unwrap();
+    assert_eq!(mixed.status, DetectionStatus::BestEffortWithDefects);
+    assert_eq!(find(&mixed, "utn57").diagnostics.notdef_count, 6);
+    assert_eq!(find(&mixed, "menk-pua").diagnostics.notdef_count, 6);
+    assert_eq!(find(&mixed, "zcode").diagnostics.notdef_count, 12);
+
+    // 5. Cross-encoding controls inside Menk PUA and ZCode.
+    for ctrl in ['\u{180A}', '\u{180E}', '\u{202F}', '\u{200C}', '\u{200D}'] {
+        let s = format!("\u{E2C1}{ctrl}\u{E268}");
+        let det = pool.detect_text(&s).unwrap();
+        let m = find(&det, "menk-pua");
+        assert_eq!(
+            m.diagnostics.notdef_count, 1,
+            "Menk PUA + U+{:04X}",
+            ctrl as u32
+        );
+        assert!(m.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
+            cluster: 1,
+            codepoint: ctrl as u32,
+        }));
+    }
+    for ctrl in ['\u{180A}', '\u{180E}', '\u{200C}', '\u{200D}'] {
+        let s = format!("\u{1865}{ctrl}\u{1867}");
+        let det = pool.detect_text(&s).unwrap();
+        let z = find(&det, "zcode");
+        assert_eq!(
+            z.diagnostics.notdef_count, 1,
+            "ZCode + U+{:04X}",
+            ctrl as u32
+        );
+        assert!(z.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
+            cluster: 1,
+            codepoint: ctrl as u32,
+        }));
+    }
+
+    // 6. Neutral/external text + BOM + unassigned PUA hole -> 0 `NotDef` across all candidates.
+    for neutral in [
+        "Hello 世界 (2026)! ᠀᠂᠐",
+        "\u{FEFF}",
+        "\u{E262}",
+        "\u{FEFF}Hello 世界 (2026)! ᠀᠂᠐\u{E262}",
+    ] {
+        let det = pool.detect_text(neutral).unwrap();
+        assert_eq!(
+            det.status,
+            DetectionStatus::NoMongolianContent,
+            "{neutral:?}"
+        );
+        for cand in &det.candidates {
+            assert_eq!(
+                cand.diagnostics.notdef_count, 0,
+                "{neutral:?} must not trigger NotDef on {}",
+                cand.label
+            );
+        }
+    }
+
+    // 7. Broken Unicode font missing a real Hudum letter (`U+183A`) in `ShaperPool` ->
+    //    `notdef_count == 1` (never double-counted as 2).
+    let broken_ttf = build_synthetic_ttf(
+        "SyntheticMissing183A",
+        &[SyntheticGlyphSpec {
+            cps: &[0x1820],
+            has_ink: true,
+            post_name: Some("uni1820"),
+        }],
+    );
+    let mut broken_profile = FontProfile::new("synthetic-missing-183a");
+    broken_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new(
+            "Aa:isol", "A:init", "A:medi", "A:fina",
+        )),
+        control: String::new(),
+        glyph_names: vec!["uni1820".to_owned()],
+        codepoints: vec!["U+1820".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let mut broken_pool = ShaperPool::new();
+    broken_pool.push(
+        "broken-uni",
+        Shaper::from_bytes(broken_ttf, 0, &broken_profile).unwrap(),
+    );
+    broken_pool.push_menk_pua("menk-pua");
+    broken_pool.push_zcode("zcode");
+
+    let det_broken = broken_pool.detect_text("ᠠᠺ").unwrap();
+    let b = find(&det_broken, "broken-uni");
+    assert_eq!(
+        b.diagnostics.notdef_count, 1,
+        "broken Unicode font missing U+183A must report NotDef once, not double-counted: {:?}",
+        b.diagnostics
+    );
+    assert_eq!(
+        b.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 1,
+            codepoint: 0x183A,
+        }]
+    );
+    assert_eq!(find(&det_broken, "menk-pua").diagnostics.notdef_count, 2);
+    assert_eq!(find(&det_broken, "zcode").diagnostics.notdef_count, 2);
+
+    let broken_corpus = broken_pool.detect_corpus(["ᠠᠺ"]).unwrap();
+    let b_rank = broken_corpus
+        .rankings
+        .iter()
+        .find(|r| r.label == "broken-uni")
+        .unwrap();
+    assert_eq!(b_rank.total_diagnostics.notdef_count, 1);
+    assert_eq!(b_rank.defective_lines, 1);
 }

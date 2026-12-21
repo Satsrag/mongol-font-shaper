@@ -33,24 +33,22 @@
 //!
 //! Data hierarchy: input text is split into `Run`s where each `Run` is itself either
 //! `Run::Passthrough(String)` (spaces, punctuation including Mongolian `᠀–᠉` and mapped
-//! Menk/ZCode punctuation, digits including `᠐–᠙`, non-Mongolian text, detached trailing
-//! `U+202F`, or `NotDef`) or `Run::Mongolian { start, end, units }` (a contiguous Mongolian
-//! stretch not broken by spaces, digits, or punctuation — usually a single word, including any
-//! `MVS`/`NNBSP`/`U+E263`-joined suffix, `Nirugu`, and in Unicode fonts `FVS1–FVS4`/`ZWNJ`/`ZWJ`).
-//! Inside a pending Mongolian run, engines emit `Token`s (`Letter` carrying
-//! `joins_left`/`joins_right`, plus `Mvs`, keeping `FVS`/`ZWNJ`/`ZWJ` out of `Token`) →
-//! `write_mongolian_run` selects each `Letter`'s units directly from its four-position `Slots`
-//! table via `joins_left`/`joins_right` to finish `Run::Mongolian` UTN #57 written units → each
-//! output method walks `runs` once directly.
+//! Menk/ZCode punctuation, digits including `᠐–᠙`, non-Mongolian or unsupported text, detached
+//! trailing `U+202F`, or font-level `.notdef`) or `Run::Mongolian { start, end, units }` (a
+//! contiguous Mongolian stretch not broken by spaces, digits, or punctuation — usually a single
+//! word, including any `MVS`/`NNBSP`/`U+E263`-joined suffix, `Nirugu`, and in Unicode fonts
+//! `FVS1–FVS4`/`ZWNJ`/`ZWJ`). Each engine is **strictly positive**: it only claims its own
+//! supported characters (recording `handled[idx] = true`) and passes everything else through
+//! verbatim with zero `NotDef`; cross-encoding `NotDef` is computed by [`crate::ShaperPool`] from
+//! the union of `handled` bitmaps across all candidates in the pool.
 //!
 //! 数据层级：整段文本切分为一串 `Run`，每个 `Run` 本身要么是 `Run::Passthrough(String)`（空格、
-//! 标点含蒙文 `᠀–᠉` 及映射后的蒙科立/ZCode 标点、数字含 `᠐–᠙`、非蒙文文本、从词尾拆出的独立
-//! `U+202F` 或 `NotDef`），要么是 `Run::Mongolian { start, end, units }`（不被空格、数字或标点打断的
-//! 连续蒙文片段——通常对应单个词，含 `MVS`/`NNBSP`/`U+E263` 连接的后缀、`Nirugu`，以及 Unicode
-//! 字体中的 `FVS1–FVS4`/`ZWNJ`/`ZWJ`）。在待收尾的蒙文 run 内，引擎产出 `Token`（带
-//! `joins_left`/`joins_right` 的 `Letter` + `Mvs`，`FVS`/`ZWNJ`/`ZWJ` 均不进入 `Token`）→
-//! `write_mongolian_run` 直接按 `joins_left`/`joins_right` 查每个 `Letter` 的四格 `Slots` 表，生成
-//! `Run::Mongolian` 的 UTN #57 字形单元 → 各输出方法直接单次遍历 `runs`。
+//! 标点含蒙文 `᠀–᠉` 及映射后的蒙科立/ZCode 标点、数字含 `᠐–᠙`、非蒙文或当前引擎不支持的文本、
+//! 从词尾拆出的独立 `U+202F` 或字体级 `.notdef`），要么是 `Run::Mongolian { start, end, units }`
+//! （不被空格、数字或标点打断的连续蒙文片段——通常对应单个词，含 `MVS`/`NNBSP`/`U+E263` 连接的
+//! 后缀、`Nirugu`，以及 Unicode 字体中的 `FVS1–FVS4`/`ZWNJ`/`ZWJ`）。各引擎严格遵循**正向认领**
+//! 原则：只认领自己支持的字符（置位 `handled[idx] = true`），其余一律原样透传且单引擎不报 `NotDef`；
+//! 跨编码 `NotDef` 由 [`crate::ShaperPool`] 根据池内所有候选的 `handled` 并集统一判定。
 
 mod builtin;
 mod font;
@@ -272,7 +270,7 @@ impl Shaper {
         text: &str,
     ) -> Result<ShapedOutput<Vec<PositionedWrittenUnit>>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (runs, diagnostics) = self.runs(&chars, true)?;
+        let (runs, diagnostics, _) = self.runs(&chars, true)?;
         let value = runs
             .into_iter()
             .filter_map(|run| match run {
@@ -288,7 +286,7 @@ impl Shaper {
     /// 输出格式 2：将输入文本塑形为标准 [`WrittenUnit`] 序列（与 `mongol-norm` 输出契约对齐）。
     pub fn shape_units(&self, text: &str) -> Result<ShapedOutput<Vec<WrittenUnit>>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (runs, mut diagnostics) = self.runs(&chars, true)?;
+        let (runs, mut diagnostics, _) = self.runs(&chars, true)?;
         let value = runs
             .iter()
             .filter_map(|run| match run {
@@ -306,7 +304,7 @@ impl Shaper {
     /// 便捷输出函数：将每个词段的 `WrittenUnit` 用 `+` 连接，多词之间保留透传片段。
     pub fn shape_units_str(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (runs, mut diagnostics) = self.runs(&chars, true)?;
+        let (runs, mut diagnostics, _) = self.runs(&chars, true)?;
         let mut value = String::with_capacity(text.len() * 2);
         for run in &runs {
             match run {
@@ -332,20 +330,24 @@ impl Shaper {
     ///
     /// 输出格式 3：将完整文本转换为标准 UTN #57 蒙古文 Unicode 文本，原样保留非蒙文片段。
     pub fn normalize_text(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
-        self.normalize(text, true)
-    }
-
-    /// Fast defect-only evaluation used during corpus-wide batch font detection (`keep_detail = false`).
-    /// 语料级批量字体探测专用的快速评估接口（仅统计各项错码计数与归一化文本）。
-    pub(crate) fn evaluate_fast(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
-        self.normalize(text, false)
-    }
-
-    fn normalize(&self, text: &str, keep_detail: bool) -> Result<ShapedOutput<String>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        let (runs, mut diagnostics) = self.runs(&chars, keep_detail)?;
+        Ok(self.normalize_with_coverage(&chars, true)?.0)
+    }
+
+    /// Pool-evaluation helper returning both normalized text / diagnostics and the per-char
+    /// `handled` coverage bitmap (with `keep_detail = false` avoiding detail allocations in
+    /// corpus-wide detection).
+    ///
+    /// 供 [`ShaperPool`](crate::ShaperPool) 使用的评估接口：同时返回规范化文本、诊断信息与逐字符
+    /// `handled` 覆盖位图（在语料级批量判别中传入 `keep_detail = false` 以避免格式化 detail 字符串）。
+    pub(crate) fn normalize_with_coverage(
+        &self,
+        chars: &[char],
+        keep_detail: bool,
+    ) -> Result<(ShapedOutput<String>, Vec<bool>), Error> {
+        let (runs, mut diagnostics, handled) = self.runs(chars, keep_detail)?;
         let shaper = utn57_shaper();
-        let mut value = String::with_capacity(text.len());
+        let mut value = String::with_capacity(chars.len() * 3);
         for run in &runs {
             match run {
                 Run::Passthrough(s) => value.push_str(s),
@@ -374,14 +376,19 @@ impl Shaper {
                 }
             }
         }
-        Ok(ShapedOutput { value, diagnostics })
+        Ok((ShapedOutput { value, diagnostics }, handled))
     }
 
-    /// Steps 1–2 of the pipeline: tokenize with the engine and finish each Mongolian run.
-    /// 管线第 1–2 步：由引擎分词并完成每段蒙文 run 的收尾。
-    fn runs(&self, chars: &[char], keep_detail: bool) -> Result<(Vec<Run>, Diagnostics), Error> {
+    /// Steps 1–2 of the pipeline: tokenize with the engine and finish each Mongolian run,
+    /// returning `(runs, diagnostics, handled)`.
+    /// 管线第 1–2 步：由引擎分词并完成每段蒙文 run 的收尾，返回 `(runs, diagnostics, handled)`。
+    fn runs(
+        &self,
+        chars: &[char],
+        keep_detail: bool,
+    ) -> Result<(Vec<Run>, Diagnostics, Vec<bool>), Error> {
         if chars.is_empty() {
-            return Ok((Vec::new(), Diagnostics::default()));
+            return Ok((Vec::new(), Diagnostics::default(), Vec::new()));
         }
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
@@ -395,13 +402,7 @@ impl Shaper {
     fn tokenize_builtin<B: BuiltinTable>(&self, chars: &[char], builder: &mut RunBuilder<'_>) {
         let mut table = B::default();
         for (idx, &ch) in chars.iter().enumerate() {
-            if !table.step(idx, ch, builder) {
-                if is_safe_external_passthrough(ch) {
-                    builder.passthrough_char(ch);
-                } else {
-                    builder.not_def(idx, ch);
-                }
-            }
+            table.step(idx, ch, builder);
         }
     }
 
@@ -410,14 +411,7 @@ impl Shaper {
             .iter()
             .enumerate()
             .map(|(idx, &ch)| {
-                let (glyph_name, entry) = B::describe(ch).unwrap_or_else(|| {
-                    let entry = if is_safe_external_passthrough(ch) {
-                        CompiledGlyph::Passthrough
-                    } else {
-                        CompiledGlyph::NotDef
-                    };
-                    (None, entry)
-                });
+                let (glyph_name, entry) = B::describe(ch);
                 ShapedGlyphRecord {
                     glyph_id: u16::try_from(ch as u32).unwrap_or(0),
                     glyph_name,
@@ -428,23 +422,6 @@ impl Shaper {
             })
             .collect()
     }
-}
-
-/// Returns `true` when `ch` is clearly outside the Mongolian shaping code space.
-/// 判断字符 `ch` 是否明确属于蒙文塑形字形空间之外的常规透传字符。
-pub(super) fn is_safe_external_passthrough(ch: char) -> bool {
-    let cp = ch as u32;
-    if ch.is_whitespace() && cp != 0x180E && cp != 0x202F {
-        return true;
-    }
-    // Standard Mongolian punctuation & digits (`U+1800..=U+1809`, `U+1810..=U+1819`).
-    if matches!(cp, 0x1800..=0x1809 | 0x1810..=0x1819) {
-        return true;
-    }
-    !matches!(
-        cp,
-        0x1800..=0x18AF | 0x200C..=0x200D | 0x202F | 0xE000..=0xF8FF | 0xFEFF
-    )
 }
 
 fn canonical_mongolian_run(
