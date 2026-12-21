@@ -16,6 +16,7 @@ use std::ops::Range;
 
 use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
+use super::NNBSP;
 use crate::error::{DiagnosticIssue, Diagnostics};
 
 /// Units a letter writes at each of the four joining positions.
@@ -298,8 +299,7 @@ impl<'a> RunBuilder<'a> {
     /// 结束当前蒙文 run，并透传字符 `ch`（可与输入字符不同）。
     pub(super) fn passthrough_char(&mut self, ch: char) {
         self.flush();
-        let mut buf = [0u8; 4];
-        self.push_text(ch.encode_utf8(&mut buf));
+        self.push_char(ch);
     }
 
     pub(super) fn flush(&mut self) {
@@ -339,13 +339,18 @@ impl<'a> RunBuilder<'a> {
         // Emit detached trailing `Mvs` (no following Mongolian letter) as `U+202F` (Unicode NNBSP).
         // 末尾无后续蒙文字母的 `Mvs` 转为 `U+202F`（Unicode NNBSP）透传文本。
         for _ in 0..trailing_mvs {
-            self.push_text("\u{202F}");
+            self.push_char(NNBSP);
         }
     }
 
     pub(super) fn finish(mut self) -> (Vec<Run>, Diagnostics, Vec<bool>) {
         self.flush();
         (self.runs, self.report.diagnostics, self.handled)
+    }
+
+    fn push_char(&mut self, ch: char) {
+        let mut buf = [0u8; 4];
+        self.push_text(ch.encode_utf8(&mut buf));
     }
 
     fn push_passthrough(&mut self, range: Range<usize>) {
@@ -803,6 +808,6 @@ mod tests {
             &runs[0],
             Run::Mongolian { units, .. } if units == &[p(WrittenUnit::A, UnitPosition::Isol)]
         ));
-        assert!(matches!(&runs[1], Run::Passthrough(s) if s == "\u{202F}"));
+        assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
     }
 }
