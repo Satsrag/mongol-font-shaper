@@ -18,7 +18,7 @@ use harfrust::{
 use mongol_norm::WrittenUnit;
 
 use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
-use super::ShapedGlyphRecord;
+use super::{ShapedGlyphRecord, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ};
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::CompiledGlyph;
 
@@ -162,8 +162,8 @@ fn group_by_cluster(glyphs: &[(u16, u32)], char_len: usize) -> Vec<ClusterGroup<
 /// 胡都木字母（`U+1820..=U+1842`）、零宽连接控制符（`U+200C..=U+200D`）与 NNBSP（`U+202F`）。
 fn is_supported_char(ch: char) -> bool {
     matches!(
-        ch as u32,
-        0x180A..=0x180F | 0x1820..=0x1842 | 0x200C..=0x200D | 0x202F
+        ch,
+        NIRUGU | FVS1 | FVS2 | FVS3 | MVS | FVS4 | '\u{1820}'..='\u{1842}' | ZWNJ | ZWJ | NNBSP
     )
 }
 
@@ -214,8 +214,7 @@ fn shape_group<'a>(
             CompiledGlyph::NotDef
         )
     });
-    let needs_mvs_fallback =
-        matches!(first, '\u{180E}' | '\u{202F}') && (was_in_mongolian || !has_notdef);
+    let needs_mvs_fallback = matches!(first, MVS | NNBSP) && (was_in_mongolian || !has_notdef);
     let has_leading_mvs = needs_mvs_fallback
         && group
             .glyphs
@@ -256,9 +255,8 @@ fn shape_group<'a>(
     }
 
     // Does the group belong to the current Mongolian run?
-    let keep_zwnj = was_in_mongolian && first == '\u{200C}';
-    let in_run =
-        has_token || keep_zwnj || (all_silent && (was_in_mongolian || first == '\u{200D}'));
+    let keep_zwnj = was_in_mongolian && first == ZWNJ;
+    let in_run = has_token || keep_zwnj || (all_silent && (was_in_mongolian || first == ZWJ));
     if in_run {
         if !has_token {
             // Keep `FVS`/`ZWNJ`/`ZWJ` and silent glyphs inside the open Mongolian run without
@@ -333,7 +331,7 @@ fn glyph_issue(
 }
 
 fn is_ignorable_mongolian_control(ch: char) -> bool {
-    matches!(ch as u32, 0x180B..=0x180F | 0x200C | 0x200D)
+    matches!(ch, FVS1 | FVS2 | FVS3 | MVS | FVS4 | ZWNJ | ZWJ)
 }
 
 // ----------------------------------------------------------------------------
@@ -363,11 +361,11 @@ impl JoinGap {
     fn feed_slice(&mut self, chars: &[char], mut prev: Option<&mut Token<'_>>) {
         for &ch in chars {
             match ch {
-                '\u{200C}' => {
+                ZWNJ => {
                     self.broken = true;
                     self.pending_zwj = false;
                 }
-                '\u{200D}' => {
+                ZWJ => {
                     if !self.broken {
                         if let Some(Token::Letter(letter)) = prev.as_deref_mut() {
                             letter.joins_right = true;
@@ -413,10 +411,7 @@ fn split_cluster_format(text: &[char]) -> (&[char], &[char]) {
 }
 
 fn is_format_char(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{180B}'..='\u{180D}' | '\u{180F}' | '\u{200C}' | '\u{200D}'
-    )
+    matches!(ch, FVS1 | FVS2 | FVS3 | FVS4 | ZWNJ | ZWJ)
 }
 
 #[cfg(test)]
@@ -498,7 +493,7 @@ mod tests {
         );
 
         // `a + ZWNJ + b`
-        let chars = ['ᠠ', '\u{200C}', 'ᠪ'];
+        let chars = ['ᠠ', ZWNJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -508,7 +503,7 @@ mod tests {
         );
 
         // `ZWJ + a` (separate and merged clusters)
-        let chars = ['\u{200D}', 'ᠠ'];
+        let chars = [ZWJ, 'ᠠ'];
         assert_eq!(
             letter_joins(&chars, &[(0..1, vec![]), (1..2, vec![a(1)])]),
             vec![(true, false)]
@@ -519,7 +514,7 @@ mod tests {
         );
 
         // `a + ZWJ` (separate and merged clusters)
-        let chars = ['ᠠ', '\u{200D}'];
+        let chars = ['ᠠ', ZWJ];
         assert_eq!(
             letter_joins(&chars, &[(0..1, vec![a(0)]), (1..2, vec![])]),
             vec![(false, true)]
@@ -530,7 +525,7 @@ mod tests {
         );
 
         // `ZWJ + a + ZWJ` (separate and merged clusters)
-        let chars = ['\u{200D}', 'ᠠ', '\u{200D}'];
+        let chars = [ZWJ, 'ᠠ', ZWJ];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -544,7 +539,7 @@ mod tests {
         );
 
         // `a + ZWJ + ZWNJ + b`
-        let chars = ['ᠠ', '\u{200D}', '\u{200C}', 'ᠪ'];
+        let chars = ['ᠠ', ZWJ, ZWNJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -559,7 +554,7 @@ mod tests {
         );
 
         // `a + ZWNJ + ZWJ + b` (separate and merged `[ZWJ, b]`)
-        let chars = ['ᠠ', '\u{200C}', '\u{200D}', 'ᠪ'];
+        let chars = ['ᠠ', ZWNJ, ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -581,7 +576,7 @@ mod tests {
         );
 
         // `a + ZWJ + ZWNJ + ZWJ + b`
-        let chars = ['ᠠ', '\u{200D}', '\u{200C}', '\u{200D}', 'ᠪ'];
+        let chars = ['ᠠ', ZWJ, ZWNJ, ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -597,12 +592,12 @@ mod tests {
         );
 
         // Merged `[a, ZWNJ, ZWJ]` standalone and followed by `b`
-        let chars = ['ᠠ', '\u{200C}', '\u{200D}'];
+        let chars = ['ᠠ', ZWNJ, ZWJ];
         assert_eq!(
             letter_joins(&chars, &[(0..3, vec![a(0)])]),
             vec![(false, false)]
         );
-        let chars = ['ᠠ', '\u{200C}', '\u{200D}', 'ᠪ'];
+        let chars = ['ᠠ', ZWNJ, ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(&chars, &[(0..3, vec![a(0)]), (3..4, vec![b(3)])]),
             vec![(false, false), (true, false)]
@@ -616,21 +611,21 @@ mod tests {
 
         // Multi-glyph cluster `[ZWJ, a, b, ZWJ]` -> internal pair joins, leading ZWJ on first,
         // trailing ZWJ on last.
-        let chars = ['\u{200D}', 'ᠠ', 'ᠪ', '\u{200D}'];
+        let chars = [ZWJ, 'ᠠ', 'ᠪ', ZWJ];
         assert_eq!(
             letter_joins(&chars, &[(0..4, vec![a(0), b(0)])]),
             vec![(true, true), (true, true)]
         );
 
         // Merged ligature cluster `[a, ZWJ, b]` -> interior ZWJ does not become a trailing join.
-        let chars = ['ᠠ', '\u{200D}', 'ᠪ'];
+        let chars = ['ᠠ', ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(&chars, &[(0..3, vec![a(0)])]),
             vec![(false, false)]
         );
 
         // `a + ZWNJ + [g1, g2]` -> ZWNJ breaks before g1, internal pair `(g1, g2)` still joins.
-        let chars = ['ᠠ', '\u{200C}', 'ᠪ', 'ᠠ'];
+        let chars = ['ᠠ', ZWNJ, 'ᠪ', 'ᠠ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -640,7 +635,7 @@ mod tests {
         );
 
         // `a + ZWNJ + Nirugu` and `Nirugu + ZWNJ + a`
-        let chars = ['ᠠ', '\u{200C}', '\u{180A}'];
+        let chars = ['ᠠ', ZWNJ, NIRUGU];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -652,7 +647,7 @@ mod tests {
             ),
             vec![(false, false), (false, false)]
         );
-        let chars = ['\u{180A}', '\u{200C}', 'ᠠ'];
+        let chars = [NIRUGU, ZWNJ, 'ᠠ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -683,7 +678,7 @@ mod tests {
         let b = |c| letter_token(c, WrittenUnit::B);
 
         // `a + MVS + ZWJ + b`: `a` is Isol, `b` joins left (`Fina`).
-        let chars = ['ᠠ', '\u{180E}', '\u{200D}', 'ᠪ'];
+        let chars = ['ᠠ', MVS, ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -698,7 +693,7 @@ mod tests {
         );
 
         // `a + MVS + ZWJ + Nirugu`: `Nirugu` after `MVS + ZWJ` still picks up `joins_left`.
-        let chars = ['ᠠ', '\u{180E}', '\u{200D}', '\u{180A}'];
+        let chars = ['ᠠ', MVS, ZWJ, NIRUGU];
         assert_eq!(
             letter_joins(
                 &chars,
@@ -712,9 +707,9 @@ mod tests {
             vec![(false, false), (true, false)]
         );
 
-        // `a + ZWJ + MVS`: `a` keeps `Init`, trailing MVS detaches as `\u{202F}`.
+        // `a + ZWJ + MVS`: `a` keeps `Init`, trailing MVS detaches as `NNBSP`.
         let runs = finish_runs(
-            &['ᠠ', '\u{200D}', '\u{180E}'],
+            &['ᠠ', ZWJ, MVS],
             &[
                 (0..1, vec![a(0)]),
                 (1..2, vec![]),
@@ -727,11 +722,11 @@ mod tests {
             Run::Mongolian { units, .. }
                 if units == &[PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init)]
         ));
-        assert!(matches!(&runs[1], Run::Passthrough(s) if s == "\u{202F}"));
+        assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
 
-        // `a + MVS + ZWJ`: `a` stays `Isol`, trailing MVS detaches as `\u{202F}`.
+        // `a + MVS + ZWJ`: `a` stays `Isol`, trailing MVS detaches as `NNBSP`.
         let runs = finish_runs(
-            &['ᠠ', '\u{180E}', '\u{200D}'],
+            &['ᠠ', MVS, ZWJ],
             &[
                 (0..1, vec![a(0)]),
                 (1..2, vec![Token::Mvs(1)]),
@@ -744,25 +739,22 @@ mod tests {
             Run::Mongolian { units, .. }
                 if units == &[PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Isol)]
         ));
-        assert!(matches!(&runs[1], Run::Passthrough(s) if s == "\u{202F}"));
+        assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
 
-        // `ZWJ + MVS` -> passthrough `"\u{200D}\u{202F}"`
-        let runs = finish_runs(
-            &['\u{200D}', '\u{180E}'],
-            &[(0..1, vec![]), (1..2, vec![Token::Mvs(1)])],
-        );
+        // `ZWJ + MVS` -> passthrough `[ZWJ, NNBSP]`
+        let runs = finish_runs(&[ZWJ, MVS], &[(0..1, vec![]), (1..2, vec![Token::Mvs(1)])]);
         assert_eq!(runs.len(), 1);
-        assert!(matches!(&runs[0], Run::Passthrough(s) if s == "\u{200D}\u{202F}"));
+        assert!(matches!(&runs[0], Run::Passthrough(s) if s.chars().eq([ZWJ, NNBSP])));
 
-        // `ZWJ + ZWNJ + MVS` -> passthrough `"\u{200D}\u{200C}\u{202F}"`
+        // `ZWJ + ZWNJ + MVS` -> passthrough `[ZWJ, ZWNJ, NNBSP]`
         let runs = finish_runs(
-            &['\u{200D}', '\u{200C}', '\u{180E}'],
+            &[ZWJ, ZWNJ, MVS],
             &[(0..1, vec![]), (1..2, vec![]), (2..3, vec![Token::Mvs(2)])],
         );
         assert_eq!(runs.len(), 1);
         assert!(matches!(
             &runs[0],
-            Run::Passthrough(s) if s == "\u{200D}\u{200C}\u{202F}"
+            Run::Passthrough(s) if s.chars().eq([ZWJ, ZWNJ, NNBSP])
         ));
     }
 }

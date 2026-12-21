@@ -15,6 +15,7 @@ use mongol_norm::{Position, PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
 use super::builtin::{compiled_units, letter, single_slots, BuiltinTable, NativeChar};
 use super::run::{push_letter, Defect, Letter, Slots, Token};
+use super::NNBSP;
 use crate::profile::CompiledGlyph;
 
 /// Translate one of the 21 ZCode overloaded punctuation codepoints (`U+184F..=U+1863`) to its
@@ -783,7 +784,7 @@ impl BuiltinTable for ZCode {
     fn classify(ch: char) -> Option<NativeChar<Self::Letters>> {
         if let Some(shape) = ZCodeShape::from_char(ch) {
             Some(NativeChar::Letters(shape))
-        } else if ch == '\u{202F}' {
+        } else if ch == NNBSP {
             Some(NativeChar::Nnbsp)
         } else {
             zcode_punctuation(ch).map(NativeChar::Punctuation)

@@ -73,6 +73,25 @@ use run::{Run, RunBuilder};
 
 pub(crate) use font::mongolian_buffer;
 
+/// Mongolian Nirugu / spine extender (`U+180A`, `᠊`) / 蒙古文延音符 Nirugu（`U+180A`）。
+const NIRUGU: char = '\u{180A}';
+/// Mongolian Free Variation Selector One (`U+180B`) / 蒙古文自由变体选择符 FVS1（`U+180B`）。
+const FVS1: char = '\u{180B}';
+/// Mongolian Free Variation Selector Two (`U+180C`) / 蒙古文自由变体选择符 FVS2（`U+180C`）。
+const FVS2: char = '\u{180C}';
+/// Mongolian Free Variation Selector Three (`U+180D`) / 蒙古文自由变体选择符 FVS3（`U+180D`）。
+const FVS3: char = '\u{180D}';
+/// Mongolian Vowel Separator (`U+180E`) / 蒙古文元音分隔符 MVS（`U+180E`）。
+const MVS: char = '\u{180E}';
+/// Mongolian Free Variation Selector Four (`U+180F`) / 蒙古文自由变体选择符 FVS4（`U+180F`）。
+const FVS4: char = '\u{180F}';
+/// Zero Width Non-Joiner (`U+200C`) / 零宽非连接符 ZWNJ（`U+200C`）。
+const ZWNJ: char = '\u{200C}';
+/// Zero Width Joiner (`U+200D`) / 零宽连接符 ZWJ（`U+200D`）。
+const ZWJ: char = '\u{200D}';
+/// Narrow No-Break Space (`U+202F`) / 窄不断行空格 NNBSP（`U+202F`）。
+const NNBSP: char = '\u{202F}';
+
 /// Shared zero-dependency `mongol-norm` rule shaper/normalizer instance.
 /// 进程级共享的 `mongol-norm` 纯规则规范化器实例。
 pub fn utn57_shaper() -> &'static Utn57Shaper {
