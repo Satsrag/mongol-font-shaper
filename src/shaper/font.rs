@@ -49,6 +49,7 @@ pub(crate) fn mongolian_buffer(chars: impl IntoIterator<Item = char>) -> Buffer 
 }
 
 /// `(glyph id, cluster)` pairs `harfrust` produces for `chars`.
+/// `harfrust` 为 `chars` 产出的 `(glyph id, cluster)` 对。
 fn run_harfrust(cf: &CompiledFont, chars: &[char]) -> Result<Vec<(u16, u32)>, Error> {
     let mut buffer = mongolian_buffer(chars.iter().copied());
     let shaper_font = ShaperFont::new(&cf.font);
@@ -200,6 +201,9 @@ fn shape_group<'a>(
     // All chars in this cluster belong to Unicode Hudum Mongolian; claim them up front so a
     // genuine font missing-glyph `.notdef` reported via `glyph_issue` is never double-counted by
     // `ShaperPool`.
+    //
+    // 该 cluster 内所有字符均属 Unicode 胡都木蒙古文；提前认领，避免经 `glyph_issue` 报告的
+    // 真实字体缺字 `.notdef` 被 `ShaperPool` 重复计入。
     builder.mark_handled(range.clone());
 
     let was_in_mongolian = builder.in_mongolian();
@@ -208,6 +212,10 @@ fn shape_group<'a>(
     // `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) still emit `Token::Mvs`
     // even if the font produced a silent/passthrough glyph or merged `MVS + A` into one letter
     // glyph. Only emit the fallback when `group.glyphs` did not already emit a leading `Mvs`.
+    //
+    // `U+180E` / `U+202F`（在蒙文 run 内或已映射于 `cmap` 时）即使字体产出静默/透传字形，或将
+    // `MVS + A` 合并为单个字母字形，仍需发出 `Token::Mvs`；仅当 `group.glyphs` 尚未先发出
+    // `Mvs` 时补发兜底 token。
     let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
         matches!(
             cf.table.get(gid as usize).unwrap_or(&NOT_DEF),
@@ -255,6 +263,7 @@ fn shape_group<'a>(
     }
 
     // Does the group belong to the current Mongolian run?
+    // 该分组是否归属当前蒙文 run？
     let keep_zwnj = was_in_mongolian && first == ZWNJ;
     let in_run = has_token || keep_zwnj || (all_silent && (was_in_mongolian || first == ZWJ));
     if in_run {
@@ -262,6 +271,9 @@ fn shape_group<'a>(
             // Keep `FVS`/`ZWNJ`/`ZWJ` and silent glyphs inside the open Mongolian run without
             // emitting tokens (including legacy `Control(Zwnj)`, `NotDef`, `Unmapped`, or
             // `Passthrough` glyphs for `ZWNJ`).
+            //
+            // 将 `FVS`/`ZWNJ`/`ZWJ` 与静默字形保留在当前蒙文 run 内且不发出 token
+            // （含旧式 `ZWNJ` 对应的 `Control(Zwnj)`、`NotDef`、`Unmapped` 或 `Passthrough` 字形）。
             builder.extend_silently(range);
             gap.feed_slice(leading, builder.last_token_mut());
         }
@@ -347,9 +359,15 @@ fn is_ignorable_mongolian_control(ch: char) -> bool {
 struct JoinGap {
     /// A `ZWNJ` (`U+200C`) appeared since the last token: blocks joining the preceding letter and
     /// prevents any subsequent `ZWJ` from setting `prev.joins_right`.
+    ///
+    /// 上一个 token 之后出现过 `ZWNJ`（`U+200C`）：阻断与前驱字母连写，并防止后续 `ZWJ` 置位
+    /// `prev.joins_right`。
     broken: bool,
     /// The most recent `{ZWNJ, ZWJ}` since the last token was `ZWJ` (`U+200D`), pulling the next
     /// letter's `joins_left = true`.
+    ///
+    /// 上一个 token 之后最近一次出现的 `{ZWNJ, ZWJ}` 为 `ZWJ`（`U+200D`），使下一个字母置位
+    /// `joins_left = true`。
     pending_zwj: bool,
 }
 
@@ -398,6 +416,9 @@ impl JoinGap {
 
 /// Leading and trailing format-character slices (`FVS1–FVS4`, `ZWNJ`, `ZWJ`) of a cluster.
 /// When `text` consists solely of format characters, returns `(text, &[])`.
+///
+/// 返回一个 cluster 首尾的格式控制符切片（`FVS1–FVS4`、`ZWNJ`、`ZWJ`）；
+/// 当 `text` 全为格式控制符时返回 `(text, &[])`。
 fn split_cluster_format(text: &[char]) -> (&[char], &[char]) {
     let lead_end = text
         .iter()
@@ -439,6 +460,7 @@ mod tests {
     }
 
     /// Feed one Unicode cluster into `builder` + `gap` with the given emitted tokens.
+    /// 按给定的已发出 token 将单个 Unicode cluster 喂入 `builder` 与 `gap`。
     fn feed_cluster(
         builder: &mut RunBuilder<'_>,
         gap: &mut JoinGap,
@@ -461,6 +483,9 @@ mod tests {
 
     /// Run a sequence of `(cluster_range, emitted_tokens)` and return the resulting `(joins_left, joins_right)`
     /// pairs for every `Token::Letter` before flushing.
+    ///
+    /// 依次处理一组 `(cluster_range, emitted_tokens)`，并在 `flush` 前返回每个 `Token::Letter`
+    /// 的 `(joins_left, joins_right)` 连写标志对。
     fn letter_joins(
         chars: &[char],
         clusters: &[(Range<usize>, Vec<Token<'static>>)],
@@ -503,6 +528,7 @@ mod tests {
         );
 
         // `ZWJ + a` (separate and merged clusters)
+        // `ZWJ + a`（独立与合并 cluster）
         let chars = [ZWJ, 'ᠠ'];
         assert_eq!(
             letter_joins(&chars, &[(0..1, vec![]), (1..2, vec![a(1)])]),
@@ -514,6 +540,7 @@ mod tests {
         );
 
         // `a + ZWJ` (separate and merged clusters)
+        // `a + ZWJ`（独立与合并 cluster）
         let chars = ['ᠠ', ZWJ];
         assert_eq!(
             letter_joins(&chars, &[(0..1, vec![a(0)]), (1..2, vec![])]),
@@ -525,6 +552,7 @@ mod tests {
         );
 
         // `ZWJ + a + ZWJ` (separate and merged clusters)
+        // `ZWJ + a + ZWJ`（独立与合并 cluster）
         let chars = [ZWJ, 'ᠠ', ZWJ];
         assert_eq!(
             letter_joins(
@@ -554,6 +582,7 @@ mod tests {
         );
 
         // `a + ZWNJ + ZWJ + b` (separate and merged `[ZWJ, b]`)
+        // `a + ZWNJ + ZWJ + b`（独立 cluster 与合并的 `[ZWJ, b]`）
         let chars = ['ᠠ', ZWNJ, ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
@@ -592,6 +621,7 @@ mod tests {
         );
 
         // Merged `[a, ZWNJ, ZWJ]` standalone and followed by `b`
+        // 合并的 `[a, ZWNJ, ZWJ]` 单独出现及后接 `b`
         let chars = ['ᠠ', ZWNJ, ZWJ];
         assert_eq!(
             letter_joins(&chars, &[(0..3, vec![a(0)])]),
@@ -611,6 +641,8 @@ mod tests {
 
         // Multi-glyph cluster `[ZWJ, a, b, ZWJ]` -> internal pair joins, leading ZWJ on first,
         // trailing ZWJ on last.
+        //
+        // 多字形 cluster `[ZWJ, a, b, ZWJ]` -> 内部相邻连写，前置 ZWJ 作用于首字形，后置 ZWJ 作用于末字形。
         let chars = [ZWJ, 'ᠠ', 'ᠪ', ZWJ];
         assert_eq!(
             letter_joins(&chars, &[(0..4, vec![a(0), b(0)])]),
@@ -618,6 +650,7 @@ mod tests {
         );
 
         // Merged ligature cluster `[a, ZWJ, b]` -> interior ZWJ does not become a trailing join.
+        // 合并连字 cluster `[a, ZWJ, b]` -> 内部 ZWJ 不会变为后置连写。
         let chars = ['ᠠ', ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(&chars, &[(0..3, vec![a(0)])]),
@@ -625,6 +658,7 @@ mod tests {
         );
 
         // `a + ZWNJ + [g1, g2]` -> ZWNJ breaks before g1, internal pair `(g1, g2)` still joins.
+        // `a + ZWNJ + [g1, g2]` -> ZWNJ 阻断 g1 前侧连写，内部 `(g1, g2)` 仍相连。
         let chars = ['ᠠ', ZWNJ, 'ᠪ', 'ᠠ'];
         assert_eq!(
             letter_joins(
@@ -635,6 +669,7 @@ mod tests {
         );
 
         // `a + ZWNJ + Nirugu` and `Nirugu + ZWNJ + a`
+        // `a + ZWNJ + Nirugu` 与 `Nirugu + ZWNJ + a`
         let chars = ['ᠠ', ZWNJ, NIRUGU];
         assert_eq!(
             letter_joins(
@@ -678,6 +713,7 @@ mod tests {
         let b = |c| letter_token(c, WrittenUnit::B);
 
         // `a + MVS + ZWJ + b`: `a` is Isol, `b` joins left (`Fina`).
+        // `a + MVS + ZWJ + b`：`a` 为孤立形（`Isol`），`b` 左侧连写（`Fina`）。
         let chars = ['ᠠ', MVS, ZWJ, 'ᠪ'];
         assert_eq!(
             letter_joins(
@@ -693,6 +729,7 @@ mod tests {
         );
 
         // `a + MVS + ZWJ + Nirugu`: `Nirugu` after `MVS + ZWJ` still picks up `joins_left`.
+        // `a + MVS + ZWJ + Nirugu`：`MVS + ZWJ` 之后的 `Nirugu` 仍获得 `joins_left`。
         let chars = ['ᠠ', MVS, ZWJ, NIRUGU];
         assert_eq!(
             letter_joins(
@@ -708,6 +745,7 @@ mod tests {
         );
 
         // `a + ZWJ + MVS`: `a` keeps `Init`, trailing MVS detaches as `NNBSP`.
+        // `a + ZWJ + MVS`：`a` 保持词首形（`Init`），末尾 MVS 拆出为 `NNBSP`。
         let runs = finish_runs(
             &['ᠠ', ZWJ, MVS],
             &[
@@ -725,6 +763,7 @@ mod tests {
         assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
 
         // `a + MVS + ZWJ`: `a` stays `Isol`, trailing MVS detaches as `NNBSP`.
+        // `a + MVS + ZWJ`：`a` 保持孤立形（`Isol`），末尾 MVS 拆出为 `NNBSP`。
         let runs = finish_runs(
             &['ᠠ', MVS, ZWJ],
             &[
@@ -742,11 +781,13 @@ mod tests {
         assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
 
         // `ZWJ + MVS` -> passthrough `[ZWJ, NNBSP]`
+        // `ZWJ + MVS` -> 透传 `[ZWJ, NNBSP]`
         let runs = finish_runs(&[ZWJ, MVS], &[(0..1, vec![]), (1..2, vec![Token::Mvs(1)])]);
         assert_eq!(runs.len(), 1);
         assert!(matches!(&runs[0], Run::Passthrough(s) if s.chars().eq([ZWJ, NNBSP])));
 
         // `ZWJ + ZWNJ + MVS` -> passthrough `[ZWJ, ZWNJ, NNBSP]`
+        // `ZWJ + ZWNJ + MVS` -> 透传 `[ZWJ, ZWNJ, NNBSP]`
         let runs = finish_runs(
             &[ZWJ, ZWNJ, MVS],
             &[(0..1, vec![]), (1..2, vec![]), (2..3, vec![Token::Mvs(2)])],
