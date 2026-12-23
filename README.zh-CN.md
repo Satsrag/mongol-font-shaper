@@ -47,7 +47,7 @@
 
 | 配置 ID | 实现方式 | 编码类别 | 规则数 | 说明与适配字体 |
 | :--- | :--- | :--- | :---: | :--- |
-| `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian v3.x（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
+| `utn57` | `profiles/utn57.profile.json` | `unicode` | 412 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian v3.x（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
 | `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 517 | 内置、人工逐条核验（`FontProfile::builtin_noto_1x()`）—— 适配旧版 UTN #57 之前 Noto Sans Mongolian 1.x（已基于 `Noto Sans Mongolian` Version 1.04 uh 核验） |
 | `baiti` | `profiles/baiti.profile.json` | `unicode` | 542 | 内置、人工逐条核验（`FontProfile::builtin_baiti()`）—— 适配微软 `Mongolian Baiti`（白体）家族（已基于 Win10/11 `v5.53` 无字形名版与 Win7 `v5.01` 具名版双重核验） |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
@@ -98,7 +98,7 @@
     },
     {
       "kind": "silent",
-      "glyph_names": ["nnbsp"]
+      "glyph_names": ["mvs.narrow"]
     },
     {
       "kind": "invalid",

@@ -964,32 +964,28 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         "chachlag Aa:isol must omit redundant preceding Mvs:control: {chachlag_pos:?}"
     );
 
-    // 2. Trailing MVS (`"ᠠᠨ\u{180E}"`) detaches cleanly as `U+202F` (`RunBuilder::flush`), and
-    //    interior MVS before Nirugu (`"ᠠᠨ\u{180E}\u{180A}ᠠ"`) keeps both `Mvs` and `Nirugu`
-    //    cleanly under `mongol-norm 0.5.1` with zero diagnostics.
+    // 2. Trailing MVS (`"ᠠᠨ\u{180E}"`) detaches to `U+202F` (`RunBuilder::flush`) with zero chain
+    //    breaks while flagging Noto's visible dangling-MVS box as `InvalidGlyph` (`mvs.nominal`),
+    //    and interior MVS before Nirugu (`"ᠠᠨ\u{180E}\u{180A}ᠠ"`) keeps both `Mvs` and `Nirugu`
+    //    under `mongol-norm 0.5.1`.
     let trailing_mvs = shaper.normalize_text("ᠠᠨ\u{180E}").unwrap();
-    assert!(
-        trailing_mvs.diagnostics.is_clean(),
-        "{:?}",
-        trailing_mvs.diagnostics
-    );
+    assert_eq!(trailing_mvs.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(trailing_mvs.diagnostics.chain_break_count, 0);
+    assert_eq!(trailing_mvs.diagnostics.notdef_count, 0);
+    assert_eq!(trailing_mvs.diagnostics.unmapped_glyph_count, 0);
     assert!(trailing_mvs.value.ends_with('\u{202F}'));
     let mvs_nirugu_norm = shaper.normalize_text("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
-    assert!(
-        mvs_nirugu_norm.diagnostics.is_clean(),
-        "{:?}",
-        mvs_nirugu_norm.diagnostics
-    );
+    assert_eq!(mvs_nirugu_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(mvs_nirugu_norm.diagnostics.notdef_count, 0);
+    assert_eq!(mvs_nirugu_norm.diagnostics.unmapped_glyph_count, 0);
     assert_eq!(
         mvs_nirugu_norm.value,
         ref_shaper.normalize("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap()
     );
     let mvs_nirugu_pos = shaper.shape_positioned("ᠠᠨ\u{180E}\u{180A}ᠠ").unwrap();
-    assert!(
-        mvs_nirugu_pos.diagnostics.is_clean(),
-        "{:?}",
-        mvs_nirugu_pos.diagnostics
-    );
+    assert_eq!(mvs_nirugu_pos.diagnostics.chain_break_count, 0);
+    assert_eq!(mvs_nirugu_pos.diagnostics.notdef_count, 0);
+    assert_eq!(mvs_nirugu_pos.diagnostics.unmapped_glyph_count, 0);
     assert!(mvs_nirugu_pos.value.windows(2).any(|w| w[0]
         == PositionedWrittenUnit::new(WrittenUnit::Mvs, UnitPosition::Control)
         && w[1] == PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control)));
@@ -5092,50 +5088,43 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
     );
 
     // Consecutive `\u{180E}\u{202F}`:
-    // - Standalone: detached cleanly to `"\u{202F}\u{202F}"` with zero diagnostics.
+    // - Standalone: detached to `"\u{202F}\u{202F}"` with zero chain breaks while flagging Noto's
+    //   two visible dangling-control boxes (`mvs.nominal` + `nnbsp`) as `InvalidGlyph`.
     let consec_standalone = shaper.shape_positioned("\u{180E}\u{202F}").unwrap();
     assert!(consec_standalone.value.is_empty());
-    assert!(
-        consec_standalone.diagnostics.is_clean(),
-        "{:?}",
-        consec_standalone.diagnostics
-    );
+    assert_eq!(consec_standalone.diagnostics.invalid_glyph_count, 2);
+    assert_eq!(consec_standalone.diagnostics.chain_break_count, 0);
+    assert_eq!(consec_standalone.diagnostics.notdef_count, 0);
+    assert_eq!(consec_standalone.diagnostics.unmapped_glyph_count, 0);
     let consec_norm = shaper.normalize_text("\u{180E}\u{202F}").unwrap();
-    assert!(
-        consec_norm.diagnostics.is_clean(),
-        "{:?}",
-        consec_norm.diagnostics
-    );
+    assert_eq!(consec_norm.diagnostics.invalid_glyph_count, 2);
+    assert_eq!(consec_norm.diagnostics.chain_break_count, 0);
     assert_eq!(consec_norm.value, "\u{202F}\u{202F}");
-    // - Interior `Mvs` before `Nirugu`: preserved cleanly with both controls under `mongol-norm 0.5.1`.
+    // - Interior `Mvs` before `Nirugu`: preserved with both controls under `mongol-norm 0.5.1`.
     let interior_nirugu = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ").unwrap();
-    assert!(
-        interior_nirugu.diagnostics.is_clean(),
-        "diagnostics: {:?}",
-        interior_nirugu.diagnostics
-    );
+    assert_eq!(interior_nirugu.diagnostics.chain_break_count, 0);
+    assert_eq!(interior_nirugu.diagnostics.notdef_count, 0);
+    assert_eq!(interior_nirugu.diagnostics.unmapped_glyph_count, 0);
     assert!(interior_nirugu.value.windows(2).any(|w| w[0]
         == PositionedWrittenUnit::new(WrittenUnit::Mvs, UnitPosition::Control)
         && w[1] == PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control)));
     let interior_nirugu_norm = shaper.normalize_text("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ").unwrap();
-    assert!(
-        interior_nirugu_norm.diagnostics.is_clean(),
-        "diagnostics: {:?}",
-        interior_nirugu_norm.diagnostics
-    );
+    assert_eq!(interior_nirugu_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(interior_nirugu_norm.diagnostics.notdef_count, 0);
+    assert_eq!(interior_nirugu_norm.diagnostics.unmapped_glyph_count, 0);
     assert_eq!(
         interior_nirugu_norm.value,
         utn57_shaper()
             .normalize("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{180A}ᠤᠨ")
             .unwrap()
     );
-    // - Between stem and suffix: redundant first `Mvs` is dropped, leaving one `Mvs`, 0 defects.
+    // - Between stem and suffix: redundant first `Mvs` is dropped, leaving one `Mvs`, while the
+    //   unconsumed first `Mvs` box (`mvs.nominal`) is reported as `InvalidGlyph` with 0 chain breaks.
     let consec_word = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ\u{180E}\u{202F}ᠤᠨ").unwrap();
-    assert!(
-        consec_word.diagnostics.is_clean(),
-        "diagnostics: {:?}",
-        consec_word.diagnostics
-    );
+    assert_eq!(consec_word.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(consec_word.diagnostics.chain_break_count, 0);
+    assert_eq!(consec_word.diagnostics.notdef_count, 0);
+    assert_eq!(consec_word.diagnostics.unmapped_glyph_count, 0);
     assert_eq!(
         consec_word
             .value
@@ -5554,12 +5543,15 @@ fn unified_narrow_space_mvs_across_all_engines() {
     );
     assert_eq!(z_chachlag.value, "A+A+N+Mvs+Aa");
 
-    // 3. Non-Mongolian-following contexts detach cleanly to `U+202F` with zero diagnostics:
-    //    - Before digits (`"12\u{202F}345"`, `stem + narrow_space + 2026`), standalone, trailing
-    for (label, sh, cases) in [
+    // 3. Non-Mongolian-following contexts detach cleanly to `U+202F` with zero chain breaks:
+    //    - Built-in `menk-pua` and `zcode` remain clean (`0` defects);
+    //    - Under `utn57`, Noto draws visible error boxes (`mvs.nominal`/`nnbsp`) for dangling
+    //      `MVS`/`NNBSP`, accurately reporting `invalid_glyph_count == 1` while still detaching to `U+202F`.
+    for (label, sh, expected_invalid, cases) in [
         (
             "builtin-menk-pua",
             &menk,
+            0usize,
             vec![
                 ("\u{E263}", "\u{202F}"),
                 ("12\u{E263}345", "12\u{202F}345"),
@@ -5576,6 +5568,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
         (
             "builtin-zcode",
             &zcode,
+            0usize,
             vec![
                 ("\u{202F}", "\u{202F}"),
                 ("12\u{202F}345", "12\u{202F}345"),
@@ -5592,6 +5585,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
         (
             "unicode-utn57",
             &utn57,
+            1usize,
             vec![
                 ("\u{202F}", "\u{202F}"),
                 ("\u{180E}", "\u{202F}"),
@@ -5610,8 +5604,23 @@ fn unified_narrow_space_mvs_across_all_engines() {
     ] {
         for (input, expected) in cases {
             let norm = sh.normalize_text(input).unwrap();
-            assert!(
-                norm.diagnostics.is_clean(),
+            assert_eq!(
+                norm.diagnostics.invalid_glyph_count, expected_invalid,
+                "{label} {input:?}: {:?}",
+                norm.diagnostics
+            );
+            assert_eq!(
+                norm.diagnostics.chain_break_count, 0,
+                "{label} {input:?}: {:?}",
+                norm.diagnostics
+            );
+            assert_eq!(
+                norm.diagnostics.notdef_count, 0,
+                "{label} {input:?}: {:?}",
+                norm.diagnostics
+            );
+            assert_eq!(
+                norm.diagnostics.unmapped_glyph_count, 0,
                 "{label} {input:?}: {:?}",
                 norm.diagnostics
             );
@@ -5619,9 +5628,11 @@ fn unified_narrow_space_mvs_across_all_engines() {
         }
     }
 
-    //    - `"ᠪ\u{200D}\u{202F}"` preserves `ZWJ` right-joining (`B:init`) while detaching `\u{202F}`.
+    //    - `"ᠪ\u{200D}\u{202F}"` preserves `ZWJ` right-joining (`B:init`) while detaching `\u{202F}`
+    //      and flagging Noto's visible dangling `nnbsp` box as `InvalidGlyph`.
     let zwj_pos = utn57.shape_positioned("ᠪ\u{200D}\u{202F}").unwrap();
-    assert!(zwj_pos.diagnostics.is_clean(), "{:?}", zwj_pos.diagnostics);
+    assert_eq!(zwj_pos.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(zwj_pos.diagnostics.chain_break_count, 0);
     assert_eq!(
         zwj_pos.value,
         vec![PositionedWrittenUnit::new(
@@ -5630,11 +5641,8 @@ fn unified_narrow_space_mvs_across_all_engines() {
         )]
     );
     let zwj_norm = utn57.normalize_text("ᠪ\u{200D}\u{202F}").unwrap();
-    assert!(
-        zwj_norm.diagnostics.is_clean(),
-        "{:?}",
-        zwj_norm.diagnostics
-    );
+    assert_eq!(zwj_norm.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(zwj_norm.diagnostics.chain_break_count, 0);
     assert_eq!(zwj_norm.value, "ᠪ\u{202F}");
 }
 
@@ -7001,11 +7009,13 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
         }
     );
 
+    // Standalone `U+180E` / `U+202F` in Noto render visible error boxes (`mvs.nominal` / `nnbsp` -> `Invalid`),
+    // while valid contextual MVS (`mvs.narrow`) and NNBSP (`mvs.wide`) compile to `Silent`.
     let mvs_glyphs = utn57.shape_glyphs("\u{180E}").unwrap();
-    assert_eq!(mvs_glyphs[0].entry, CompiledGlyph::Silent);
+    assert_eq!(mvs_glyphs[0].entry, CompiledGlyph::Invalid);
 
     let nnbsp_glyphs = utn57.shape_glyphs("\u{202F}").unwrap();
-    assert_eq!(nnbsp_glyphs[0].entry, CompiledGlyph::Silent);
+    assert_eq!(nnbsp_glyphs[0].entry, CompiledGlyph::Invalid);
 
     for (input, expected_units) in [
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
@@ -7036,4 +7046,88 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
         bad_fvs.diagnostics.issues.as_slice(),
         [DiagnosticIssue::InvalidGlyph { cluster: 1, .. }]
     ));
+}
+
+/// Regression test for `utn57` MVS / NNBSP error-glyph classification:
+/// - Valid `"ᠲᠠᠯ\u{180E}ᠠ"` -> `mvs.narrow` (`Silent`), `is_clean()` (`invalid_glyph_count == 0`);
+/// - Double MVS `"ᠲᠠᠯ\u{180E}\u{180E}ᠠ"` -> first MVS emits `mvs.nominal`/`mvs` (`InvalidGlyph`),
+///   second MVS emits `mvs.narrow` (`Silent`), giving `invalid_glyph_count == 1`;
+/// - Valid `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ"` -> `is_clean()` (`invalid_glyph_count == 0`, `unmapped_glyph_count == 0`);
+/// - Standalone `"\u{202F}"` and `"\u{180E}"` -> `InvalidGlyph` (`invalid_glyph_count == 1`).
+#[test]
+fn utn57_mvs_and_nnbsp_valid_vs_invalid_glyph_regression() {
+    let utn57 = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+
+    // 1. Valid chachlag MVS: `"ᠲᠠᠯ\u{180E}ᠠ"` -> `mvs.narrow` (`Silent`), clean.
+    let valid_mvs_glyphs = utn57.shape_glyphs("ᠲᠠᠯ\u{180E}ᠠ").unwrap();
+    assert!(
+        valid_mvs_glyphs
+            .iter()
+            .any(|g| g.glyph_name.as_deref() == Some("mvs.narrow")
+                && g.entry == CompiledGlyph::Silent),
+        "expected mvs.narrow (Silent) in {valid_mvs_glyphs:?}"
+    );
+    let valid_mvs = utn57.normalize_text("ᠲᠠᠯ\u{180E}ᠠ").unwrap();
+    assert!(
+        valid_mvs.diagnostics.is_clean(),
+        "valid MVS must be clean: {:?}",
+        valid_mvs.diagnostics
+    );
+    assert_eq!(valid_mvs.diagnostics.invalid_glyph_count, 0);
+
+    // 2. Double MVS: `"ᠲᠠᠯ\u{180E}\u{180E}ᠠ"` -> first MVS is `mvs.nominal`/`mvs` (`InvalidGlyph`),
+    //    second MVS is `mvs.narrow` (`Silent`), so `invalid_glyph_count == 1`.
+    let double_mvs_glyphs = utn57.shape_glyphs("ᠲᠠᠯ\u{180E}\u{180E}ᠠ").unwrap();
+    assert!(
+        double_mvs_glyphs.iter().any(|g| {
+            g.cluster == 3
+                && matches!(g.glyph_name.as_deref(), Some("mvs" | "mvs.nominal"))
+                && g.entry == CompiledGlyph::Invalid
+        }),
+        "expected first MVS to be Invalid (mvs/mvs.nominal): {double_mvs_glyphs:?}"
+    );
+    assert!(
+        double_mvs_glyphs.iter().any(|g| {
+            g.cluster == 4
+                && g.glyph_name.as_deref() == Some("mvs.narrow")
+                && g.entry == CompiledGlyph::Silent
+        }),
+        "expected second MVS to be Silent (mvs.narrow): {double_mvs_glyphs:?}"
+    );
+    let double_mvs = utn57.normalize_text("ᠲᠠᠯ\u{180E}\u{180E}ᠠ").unwrap();
+    assert_eq!(
+        double_mvs.diagnostics.invalid_glyph_count, 1,
+        "double MVS must report exactly 1 InvalidGlyph: {:?}",
+        double_mvs.diagnostics
+    );
+    assert!(matches!(
+        double_mvs.diagnostics.issues.as_slice(),
+        [DiagnosticIssue::InvalidGlyph { cluster: 3, .. }]
+    ));
+
+    // 3. Valid suffix NNBSP: `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ"` -> clean (`invalid == 0`, `unmapped == 0`).
+    let valid_nnbsp = utn57.normalize_text("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ").unwrap();
+    assert!(
+        valid_nnbsp.diagnostics.is_clean(),
+        "valid NNBSP must be clean: {:?}",
+        valid_nnbsp.diagnostics
+    );
+    assert_eq!(valid_nnbsp.diagnostics.invalid_glyph_count, 0);
+    assert_eq!(valid_nnbsp.diagnostics.unmapped_glyph_count, 0);
+
+    // 4. Standalone `"\u{202F}"` and `"\u{180E}"` -> `InvalidGlyph` (`invalid_glyph_count == 1`).
+    for standalone in ["\u{202F}", "\u{180E}"] {
+        let out = utn57.normalize_text(standalone).unwrap();
+        assert_eq!(
+            out.diagnostics.invalid_glyph_count, 1,
+            "standalone {standalone:?} must report 1 InvalidGlyph: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.diagnostics.chain_break_count, 0);
+        assert_eq!(out.value, "\u{202F}");
+        assert!(matches!(
+            out.diagnostics.issues.as_slice(),
+            [DiagnosticIssue::InvalidGlyph { cluster: 0, .. }]
+        ));
+    }
 }

@@ -43,7 +43,7 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 
 | ID | Implementation | Encoding | Rules | Status / Compatible Fonts |
 | :--- | :--- | :--- | :---: | :--- |
-| `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | Built-in (`FontProfile::builtin_utn57()`) — Noto Sans Mongolian v3.x (`.ttf` / nameless `.otf`), UTN #57 reference & `mongfontbuilder` fonts |
+| `utn57` | `profiles/utn57.profile.json` | `unicode` | 412 | Built-in (`FontProfile::builtin_utn57()`) — Noto Sans Mongolian v3.x (`.ttf` / nameless `.otf`), UTN #57 reference & `mongfontbuilder` fonts |
 | `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 517 | Built-in, owner-reviewed (`FontProfile::builtin_noto_1x()`) — Legacy pre-UTN #57 Noto Sans Mongolian 1.x (verified against `Noto Sans Mongolian` Version 1.04 uh) |
 | `baiti` | `profiles/baiti.profile.json` | `unicode` | 542 | Built-in, owner-reviewed (`FontProfile::builtin_baiti()`) — Microsoft `Mongolian Baiti` family (verified against Win10/11 `v5.53` nameless `post v3.0` & Win7 `v5.01` named `post v2.0`) |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | Built-in, owner-reviewed (`FontProfile::builtin_menk_gb2010()`) — Menksoft GB/T 25914-2010 family (verified against `Menk Qagan Tig` v1.02 & `MQG8103` v1.03) |
@@ -92,7 +92,7 @@ Every `FontProfile` rule uses one of three `RuleKind` variants (`"units"`, `"sil
     },
     {
       "kind": "silent",
-      "glyph_names": ["nnbsp"]
+      "glyph_names": ["mvs.narrow"]
     },
     {
       "kind": "invalid",

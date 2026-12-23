@@ -10444,9 +10444,15 @@
       ]
     },
     {
-      "kind": "silent",
+      "kind": "invalid",
       "glyph_names": [
         "mvs"
+      ]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": [
+        "mvs.ignored"
       ]
     },
     {
@@ -10476,7 +10482,7 @@
       ]
     },
     {
-      "kind": "silent",
+      "kind": "invalid",
       "glyph_names": [
         "mvs.nominal"
       ]
@@ -10505,6 +10511,12 @@
           "cluster": 6,
           "end_cluster": 7
         }
+      ]
+    },
+    {
+      "kind": "silent",
+      "glyph_names": [
+        "nbspace"
       ]
     },
     {
@@ -10572,7 +10584,7 @@
       ]
     },
     {
-      "kind": "silent",
+      "kind": "invalid",
       "glyph_names": [
         "nnbsp"
       ]
@@ -10623,7 +10635,11 @@
     {
       "kind": "invalid",
       "glyph_names": [
-        "uni25CC"
+        "uni25CC",
+        "u25CC"
+      ],
+      "codepoints": [
+        "U+25CC"
       ]
     }
   ]
