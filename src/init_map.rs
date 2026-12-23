@@ -260,7 +260,6 @@ fn sanitize_profile_id(name: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExactTarget {
     Units(PositionalForms),
-    Control(WrittenUnit),
     NonUnit(RuleKind),
 }
 
@@ -269,8 +268,7 @@ struct GidInference {
     exact_target: Option<ExactTarget>,
     /// Per-slot votes `[isol, init, medi, fina]` mapping unit-sequence string -> count.
     slot_votes: [BTreeMap<String, usize>; 4],
-    control_votes: BTreeMap<WrittenUnit, usize>,
-    /// `0 = Silent`, `1 = VisibleFvs`
+    /// `0 = Silent`, `1 = Invalid`
     non_unit_votes: BTreeMap<u8, usize>,
     probes: Vec<ShapingProbe>,
     reached_by_fvs_free_probe: bool,
@@ -344,6 +342,9 @@ fn derive_positional_forms(positioned: &[PositionedWrittenUnit]) -> PositionalFo
     }
     let first = positioned[0];
     if positioned.len() == 1 {
+        if first.unit == WrittenUnit::Nirugu && first.position == UnitPosition::Control {
+            return PositionalForms::uniform("Nirugu:control");
+        }
         if (matches!(
             first.unit,
             WrittenUnit::Aa | WrittenUnit::I | WrittenUnit::U
@@ -430,8 +431,8 @@ fn derive_positional_forms_from_str(spec: &str) -> PositionalForms {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GidBucket {
-    /// Mapped to active shaping rules (`units` / `control` / `silent` / `visible_fvs` / `passthrough` / `not_def`).
-    /// 已映射为胡都木有效塑形规则（`units` / `control` / `silent` / `visible_fvs` 等）。
+    /// Mapped to active shaping rules (`units` / `silent` / `invalid`).
+    /// 已映射为胡都木有效塑形规则（`units` / `silent` / `invalid`）。
     MappedHudum,
     /// Unmapped Hudum candidate (Hudum `cmap`, Hudum glyph name, or `GSUB`-reachable from pure Hudum inputs).
     /// 未被探针命中的胡都木候选字形（含胡都木 `cmap`、胡都木字形名、或从纯胡都木码位经 `GSUB` 可达的变体）。
@@ -471,9 +472,6 @@ pub struct GidAuditEntry {
     /// 4-slot positioned written units when `kind == Some(RuleKind::Units)` / 四槽位字形单元映射。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forms: Option<PositionalForms>,
-    /// Structural control unit when `kind == Some(RuleKind::Control)` / 结构控制单元名（`Mvs`/`Nirugu`/`Zwnj`）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub control: String,
     /// Dynamic shaping probes hitting this exact GID / 命中该 GID 的动态塑形探针列表。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<ShapingProbe>,
@@ -989,13 +987,16 @@ fn generate_unicode_rules(
         if let Some(cps) = gid_to_cps.get(&gid) {
             for &cp in cps {
                 let direct_target = match cp {
-                    0x25CC => Some(ExactTarget::NonUnit(RuleKind::VisibleFvs)),
-                    0x180A => Some(ExactTarget::Control(WrittenUnit::Nirugu)),
-                    0x200C | 0x200D => Some(ExactTarget::NonUnit(RuleKind::Silent)),
-                    0x180E | 0x202F => Some(ExactTarget::Control(WrittenUnit::Mvs)),
+                    0x25CC => Some(ExactTarget::NonUnit(RuleKind::Invalid)),
+                    0x180A => Some(ExactTarget::Units(PositionalForms::uniform(
+                        "Nirugu:control",
+                    ))),
+                    0x200C | 0x200D | 0x180E | 0x202F => {
+                        Some(ExactTarget::NonUnit(RuleKind::Silent))
+                    }
                     0x180B..=0x180D | 0x180F => {
                         let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-                            RuleKind::VisibleFvs
+                            RuleKind::Invalid
                         } else {
                             RuleKind::Silent
                         };
@@ -1024,7 +1025,7 @@ fn generate_unicode_rules(
             for (g_idx, &(gid, cluster)) in glyphs.iter().enumerate() {
                 if cluster == 1 && gid != 0 {
                     let rank = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-                        1u8 // VisibleFvs
+                        1u8 // Invalid
                     } else {
                         0u8 // Silent
                     };
@@ -1040,25 +1041,6 @@ fn generate_unicode_rules(
                         },
                     );
                 }
-            }
-        }
-    }
-
-    // 2a-bis. Legacy Birga (`U+1800`) + `FVS1..3` / `ZWJ` ligature probes (present in pre-UTN #57 `Noto 1.x` Lookup 0).
-    for mod_cp in ['\u{180B}', '\u{180C}', '\u{180D}', '\u{200D}'] {
-        let probe_str = format!("\u{1800}{mod_cp}");
-        if let Some(glyphs) = shape_probe_raw(&shaper_font, &probe_str) {
-            if glyphs.len() == 1 && glyphs[0].0 != 0 {
-                let entry = per_gid.entry(glyphs[0].0).or_default();
-                push_gid_probe(
-                    &mut entry.probes,
-                    ShapingProbe {
-                        text: probe_str,
-                        glyph_index: 0,
-                        cluster: Some(0),
-                        end_cluster: Some(2),
-                    },
-                );
             }
         }
     }
@@ -1090,7 +1072,6 @@ fn generate_unicode_rules(
     #[derive(Clone)]
     enum ResolvedPayload {
         Units(PositionalForms),
-        Control(WrittenUnit),
         NonUnit(RuleKind),
     }
 
@@ -1132,7 +1113,6 @@ fn generate_unicode_rules(
         let (payload, is_inferred) = if let Some(exact) = &inf.exact_target {
             let p = match exact {
                 ExactTarget::Units(forms) => ResolvedPayload::Units(forms.clone()),
-                ExactTarget::Control(u) => ResolvedPayload::Control(*u),
                 ExactTarget::NonUnit(k) => ResolvedPayload::NonUnit(k.clone()),
             };
             (p, false)
@@ -1203,17 +1183,6 @@ fn generate_unicode_rules(
                     .unwrap_or(propagated.fina),
             };
             (ResolvedPayload::Units(forms), true)
-        } else if !inf.control_votes.is_empty() {
-            if inf.control_votes.len() > 1 {
-                slot_conflict_notes.push("multiple control votes".to_owned());
-            }
-            let best = *inf
-                .control_votes
-                .iter()
-                .max_by_key(|(_, &cnt)| cnt)
-                .unwrap()
-                .0;
-            (ResolvedPayload::Control(best), true)
         } else if !inf.non_unit_votes.is_empty() {
             let best_rank = *inf
                 .non_unit_votes
@@ -1222,7 +1191,7 @@ fn generate_unicode_rules(
                 .unwrap()
                 .0;
             let kind = if best_rank == 1 {
-                RuleKind::VisibleFvs
+                RuleKind::Invalid
             } else {
                 RuleKind::Silent
             };
@@ -1488,16 +1457,14 @@ fn generate_unicode_rules(
             String::new()
         };
 
-        let (kind, forms, control) = match item.payload {
-            ResolvedPayload::Units(f) => (RuleKind::Units, Some(f), String::new()),
-            ResolvedPayload::Control(u) => (RuleKind::Control, None, u.as_str().to_owned()),
-            ResolvedPayload::NonUnit(k) => (k, None, String::new()),
+        let (kind, forms) = match item.payload {
+            ResolvedPayload::Units(f) => (RuleKind::Units, Some(f)),
+            ResolvedPayload::NonUnit(k) => (k, None),
         };
 
         out_rules.push(GlyphRuleSpec {
             kind,
             forms,
-            control,
             glyph_names,
             codepoints,
             probes: inf.probes.clone(),
@@ -1697,9 +1664,6 @@ fn align_probe_tokens_and_glyphs(
                                 .entry(units_str)
                                 .or_insert(0) += 1;
                         }
-                        ProbeObservation::Control(ctrl) => {
-                            *entry.control_votes.entry(ctrl).or_insert(0) += 1;
-                        }
                         ProbeObservation::Silent => {
                             *entry.non_unit_votes.entry(0).or_insert(0) += 1;
                         }
@@ -1717,12 +1681,12 @@ fn align_probe_tokens_and_glyphs(
             }
         } else if c_end == c_start && matches!(ch, '\u{180E}' | '\u{202F}') {
             // Shared-cluster MVS + chachlag vowel (`[mvs.vert, U1820_MVS]` both at cluster `c_start`):
-            // the leading glyph at `g_idx` is the `Mvs` separator glyph itself.
+            // the leading glyph at `g_idx` is the silent `Mvs` separator glyph itself.
             let entry = per_gid.entry(gid).or_default();
             if !probe_has_fvs {
                 entry.reached_by_fvs_free_probe = true;
             }
-            *entry.control_votes.entry(WrittenUnit::Mvs).or_insert(0) += 1;
+            *entry.non_unit_votes.entry(0).or_insert(0) += 1;
             push_gid_probe(
                 &mut entry.probes,
                 ShapingProbe {
@@ -1740,7 +1704,6 @@ fn align_probe_tokens_and_glyphs(
 
 enum ProbeObservation {
     SlotUnits(Position, String),
-    Control(WrittenUnit),
     Silent,
 }
 
@@ -1754,9 +1717,15 @@ fn infer_probe_observation(
     if covered.len() == 1 {
         let tok = covered[0];
         match tok.cp {
-            '\u{180E}' | '\u{202F}' => return Some(ProbeObservation::Control(WrittenUnit::Mvs)),
-            '\u{180A}' => return Some(ProbeObservation::Control(WrittenUnit::Nirugu)),
-            '\u{200C}' | '\u{200D}' => return Some(ProbeObservation::Silent),
+            '\u{180E}' | '\u{202F}' | '\u{200C}' | '\u{200D}' => {
+                return Some(ProbeObservation::Silent)
+            }
+            '\u{180A}' => {
+                return Some(ProbeObservation::SlotUnits(
+                    tok.position,
+                    "Nirugu:control".to_owned(),
+                ))
+            }
             _ => {}
         }
     }
@@ -1984,10 +1953,12 @@ fn parse_known_glyph_name(
 
     match name {
         "mvs" | "mvs.vert" | "mvs.narrow" | "mvs.nominal" | "mvs.wide" | "nnbsp" | "NNBSP"
-        | "MVS" | "UMVS" | "MSC" | "MMSC" => return Some(ExactTarget::Control(WrittenUnit::Mvs)),
+        | "MVS" | "UMVS" | "MSC" | "MMSC" => return Some(ExactTarget::NonUnit(RuleKind::Silent)),
         "nirugu" | "NIRUGU" | "uni180A.nirugu" | "u180A" | "uni180A" | "U180A" | "U180A_ISOL"
         | "U180A_INIT" | "U180A_MEDI" | "U180A_FINA" | "U180A_FINA_EX" => {
-            return Some(ExactTarget::Control(WrittenUnit::Nirugu))
+            return Some(ExactTarget::Units(PositionalForms::uniform(
+                "Nirugu:control",
+            )))
         }
         "nirugu.extend"
         | "zwnj"
@@ -2012,14 +1983,12 @@ fn parse_known_glyph_name(
         | "fvs2.effective"
         | "fvs3.effective"
         | "fvs4.effective" => return Some(ExactTarget::NonUnit(RuleKind::Silent)),
-        "u1800.V1" | "u1800.V2" | "u1800.V3" | "u1800.V4" | "uni1800.V1" | "uni1800.V2"
-        | "uni1800.V3" | "uni1800.V4" => return Some(ExactTarget::NonUnit(RuleKind::Passthrough)),
         "uni25CC" | "dottedcircle" | "DFVS1" | "DFVS2" | "DFVS3" | "DFVS4" | "UFVS1" | "UFVS2"
         | "UFVS3" | "UFVS4" | "DZWJ" | "DZWNJ" | "DMVS" | "DMSC" | "fvs1.ignored"
         | "fvs2.ignored" | "fvs3.ignored" | "fvs4.ignored" | "fvs1" | "fvs2" | "fvs3" | "fvs4"
         | "FVS1" | "FVS2" | "FVS3" | "FVS4" => {
             let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-                RuleKind::VisibleFvs
+                RuleKind::Invalid
             } else {
                 RuleKind::Silent
             };
@@ -2035,18 +2004,20 @@ fn parse_known_glyph_name(
     }
 
     if is_nirugu_control_glyph_name(name) {
-        return Some(ExactTarget::Control(WrittenUnit::Nirugu));
+        return Some(ExactTarget::Units(PositionalForms::uniform(
+            "Nirugu:control",
+        )));
     }
 
     // Recognize vendor/Delehi/Menk positional & contextual control/format glyph naming conventions:
-    // - FVS1..FVS3 (`U+180B..=U+180D`): `uni180B.fvs1_00`, `uni180B.E80B_fvs1.init`, `U180B*`, etc. (ink -> `VisibleFvs`, zero-ink -> `Silent`);
-    // - MVS (`U+180E`) & NNBSP (`U+202F`): `uni180E.mvs*`, `uni180E.E80E_mvs`, `uni202F.msc`, `uni202F.nobreak`, `U202F*`;
+    // - FVS1..FVS3 (`U+180B..=U+180D`): `uni180B.fvs1_00`, `uni180B.E80B_fvs1.init`, `U180B*`, etc. (ink -> `Invalid`, zero-ink -> `Silent`);
+    // - MVS (`U+180E`) & NNBSP (`U+202F`): `uni180E.mvs*`, `uni180E.E80E_mvs`, `uni202F.msc`, `uni202F.nobreak`, `U202F*` (`Silent`);
     // - Zero-ink ZWNJ (`U+200C`) & ZWJ (`U+200D`): `uni200C*`, `uni200D*`, `U200C*`, `U200D*` (`Silent` per `mongol-norm 0.5+`).
     let upper = name.to_ascii_uppercase();
     let name_cps = extract_18xx_codepoints_from_name(name);
     if matches!(name_cps.as_slice(), [0x180B] | [0x180C] | [0x180D]) {
         let kind = if glyph_has_ink(font, GlyphId::new(u32::from(gid))) {
-            RuleKind::VisibleFvs
+            RuleKind::Invalid
         } else {
             RuleKind::Silent
         };
@@ -2060,7 +2031,7 @@ fn parse_known_glyph_name(
         || upper.starts_with("U202F.")
         || upper.starts_with("U202F_")
     {
-        return Some(ExactTarget::Control(WrittenUnit::Mvs));
+        return Some(ExactTarget::NonUnit(RuleKind::Silent));
     }
     if (upper == "UNI200C"
         || upper == "UNI200D"
@@ -3083,7 +3054,6 @@ pub fn audit_font_gids(
     struct BoundRuleInfo {
         kind: RuleKind,
         forms: Option<PositionalForms>,
-        control: String,
         probes: Vec<ShapingProbe>,
         review: bool,
         note: String,
@@ -3143,7 +3113,7 @@ pub fn audit_font_gids(
             if from_probe && !is_override && bound_by_gid.contains_key(&gid) {
                 continue;
             }
-            let effective_kind = if spec.kind == RuleKind::VisibleFvs
+            let effective_kind = if spec.kind == RuleKind::Invalid
                 && !glyph_has_ink(&font, GlyphId::new(u32::from(gid)))
             {
                 RuleKind::Silent
@@ -3169,7 +3139,6 @@ pub fn audit_font_gids(
                 BoundRuleInfo {
                     kind: effective_kind,
                     forms: spec.forms.clone(),
-                    control: spec.control.clone(),
                     probes: specific_probes,
                     review: spec.review,
                     note: spec.note.clone(),
@@ -3222,7 +3191,6 @@ pub fn audit_font_gids(
                 in_hudum_gsub_closure: false,
                 kind: None,
                 forms: None,
-                control: String::new(),
                 probes: Vec::new(),
                 review: false,
                 note: ".notdef (GID #0) / 缺字占位符".to_owned(),
@@ -3245,7 +3213,6 @@ pub fn audit_font_gids(
                 in_hudum_gsub_closure: in_gsub,
                 kind: Some(bound.kind),
                 forms: bound.forms,
-                control: bound.control,
                 probes: bound.probes,
                 review: bound.review,
                 note: bound.note,
@@ -3261,7 +3228,7 @@ pub fn audit_font_gids(
             let reason = if cps.iter().any(|&c| (0x1820..=0x1842).contains(&c)) {
                 "Unmapped Hudum: nominal base cmap glyph (normally substituted by GSUB isol/init/medi/fina) / 胡都木基础码位默认字形（正常由 GSUB 替换；若需兜底可填四槽位单元）"
             } else if in_gsub {
-                "Unmapped Hudum: GSUB-reachable from pure Hudum inputs (missed by probe corpus — assign 4-slot units, control, or silent!) / 胡都木 GSUB 可达变体（探针未命中，请核对轮廓并填写四槽位单元！）"
+                "Unmapped Hudum: GSUB-reachable from pure Hudum inputs (missed by probe corpus — assign 4-slot units, silent, or invalid!) / 胡都木 GSUB 可达变体（探针未命中，请核对轮廓并填写四槽位单元！）"
             } else {
                 "Unmapped Hudum: Hudum glyph name but unreferenced in GSUB closure (orphan/unused variant?) / 胡都木命名但未在 GSUB 闭包中引用（疑似冗余字形）"
             };
@@ -3275,7 +3242,6 @@ pub fn audit_font_gids(
                 in_hudum_gsub_closure: in_gsub,
                 kind: None,
                 forms: None,
-                control: String::new(),
                 probes: Vec::new(),
                 review: true,
                 note: reason.to_owned(),
@@ -3295,7 +3261,6 @@ pub fn audit_font_gids(
                 in_hudum_gsub_closure: false,
                 kind: None,
                 forms: None,
-                control: String::new(),
                 probes: Vec::new(),
                 review: false,
                 note: "PUA-only glyph (handled by builtin menk-pua) / 纯私用区字形（由内置 menk-pua 处理）".to_owned(),
@@ -3338,7 +3303,6 @@ pub fn audit_font_gids(
             in_hudum_gsub_closure: false,
             kind: None,
             forms: None,
-            control: String::new(),
             probes: Vec::new(),
             review: false,
             note: other_note.to_owned(),
@@ -3543,8 +3507,6 @@ fn render_calibration_html_with_options(
         gsub: bool,
         kind: String,
         forms: PositionalForms,
-        #[serde(skip_serializing_if = "String::is_empty")]
-        control: String,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         probes: Vec<ShapingProbe>,
         review: bool,
@@ -3566,11 +3528,8 @@ fn render_calibration_html_with_options(
 
         let kind_str = match &entry.kind {
             Some(RuleKind::Units) => "units",
-            Some(RuleKind::Control) => "control",
             Some(RuleKind::Silent) => "silent",
-            Some(RuleKind::Passthrough) => "passthrough",
-            Some(RuleKind::VisibleFvs) => "visible_fvs",
-            Some(RuleKind::NotDef) => "not_def",
+            Some(RuleKind::Invalid) => "invalid",
             None => "ignore",
         }
         .to_owned();
@@ -3584,7 +3543,6 @@ fn render_calibration_html_with_options(
             gsub: entry.in_hudum_gsub_closure,
             kind: kind_str,
             forms: entry.forms.clone().unwrap_or_default(),
-            control: entry.control.clone(),
             probes: entry.probes.clone(),
             review: entry.review,
             note: entry.note.clone(),
@@ -4324,7 +4282,6 @@ for (let i = 0; i < CARDS.length; i++) {{
       medi: c.forms.medi || '',
       fina: c.forms.fina || ''
     }},
-    control: c.control || '',
     note: c.note || '',
     review: !!c.review
   }});
@@ -4398,7 +4355,6 @@ function computeCardDiff(c) {{
     && (f.init || '') === base.forms.init
     && (f.medi || '') === base.forms.medi
     && (f.fina || '') === base.forms.fina
-    && (c.control || '') === base.control
     && (c.note || '') === base.note
     && (!!c.review) === base.review;
   if (same) return null;
@@ -4411,7 +4367,6 @@ function computeCardDiff(c) {{
       medi: f.medi || '',
       fina: f.fina || ''
     }},
-    control: c.control || '',
     note: c.note || '',
     review: !!c.review
   }};
@@ -4482,7 +4437,6 @@ function applyCardEditObject(targetCard, ed) {{
       fina: typeof ed.forms.fina === 'string' ? ed.forms.fina : (targetCard.forms.fina || '')
     }};
   }}
-  if (typeof ed.control === 'string') targetCard.control = ed.control;
   if (typeof ed.note === 'string') targetCard.note = ed.note;
   if (typeof ed.review === 'boolean') targetCard.review = ed.review;
   return true;
@@ -4593,14 +4547,8 @@ function computeGroupKey(c) {{
     const f = c.forms || {{ isol: '', init: '', medi: '', fina: '' }};
     return 'units|' + (f.isol || '').trim() + '|' + (f.init || '').trim() + '|' + (f.medi || '').trim() + '|' + (f.fina || '').trim();
   }}
-  if (k === 'control') {{
-    return 'control|' + ((c.control && c.control.trim()) ? c.control.trim() : 'Mvs');
-  }}
-  if (k === 'silent' || k === 'visible_fvs' || k === 'not_def') {{
+  if (k === 'silent' || k === 'invalid') {{
     return 'kind|' + k;
-  }}
-  if (k === 'passthrough') {{
-    return null;
   }}
   // Never lump `ignore` / unmapped candidates with different outlines together:
   // only group strictly by 100% identical non-empty SVG path + bbox within the same bucket.
@@ -4613,7 +4561,7 @@ function computeGroupKey(c) {{
 
 function cardSortUnitKey(c) {{
   const f = c.forms || {{}};
-  return (f.medi || f.init || f.isol || f.fina || c.control || ('~' + (c.kind || 'ignore'))).trim();
+  return (f.medi || f.init || f.isol || f.fina || ('~' + (c.kind || 'ignore'))).trim();
 }}
 
 function buildDisplayItems(cardsList, mode) {{
@@ -4746,7 +4694,6 @@ function matchesQuery(c, q) {{
     ...(c.rnames || []),
     ...(c.cps || []),
     c.kind || '',
-    c.control || '',
     f.isol || '',
     f.init || '',
     f.medi || '',
@@ -4929,12 +4876,9 @@ function buildCardElement(c) {{
   const kindSel = document.createElement('select');
   const kindOptions = [
     ['ignore', 'ignore / unmapped (不导出)'],
-    ['units', 'units (四槽位字形单元)'],
-    ['control', 'control (控制符 Mvs/Nirugu)'],
-    ['silent', 'silent (静默零宽)'],
-    ['passthrough', 'passthrough (原样透传)'],
-    ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
-    ['not_def', 'not_def (缺字报错)']
+    ['units', 'units (四槽位字形单元 / Nirugu:control)'],
+    ['silent', 'silent (静默零宽 / MVS / ZWNJ / ZWJ)'],
+    ['invalid', 'invalid (非法报错字形 / U+25CC / 未消化FVS)']
   ];
   for (const [val, text] of kindOptions) {{
     const opt = document.createElement('option');
@@ -4976,27 +4920,9 @@ function buildCardElement(c) {{
   }}
   card.appendChild(slotsGrid);
 
-  // Control unit selector (`Mvs`, `Nirugu`)
-  const ctrlRow = document.createElement('div');
-  ctrlRow.className = 'm-field';
-  const ctrlLbl = document.createElement('label');
-  ctrlLbl.textContent = 'Control';
-  const ctrlSel = document.createElement('select');
-  for (const cu of ['Mvs', 'Nirugu']) {{
-    const opt = document.createElement('option');
-    opt.value = cu;
-    opt.textContent = cu;
-    if ((c.control || 'Mvs') === cu) opt.selected = true;
-    ctrlSel.appendChild(opt);
-  }}
-  ctrlRow.appendChild(ctrlLbl);
-  ctrlRow.appendChild(ctrlSel);
-  card.appendChild(ctrlRow);
-
   function syncModeVisibility() {{
     const showSlots = (c.kind === 'units' || c.kind === 'ignore');
     slotsGrid.className = showSlots ? 'm-slots-grid' : 'm-slots-grid m-hidden';
-    ctrlRow.className = (c.kind === 'control') ? 'm-field' : 'm-field m-hidden';
     for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
       const isEmpty = !(c.forms[sKey] && c.forms[sKey].trim());
       slotInputs[sKey].className = 'm-slot-inp' + ((c.kind === 'units' && isEmpty) ? ' is-empty-slot' : '');
@@ -5034,9 +4960,6 @@ function buildCardElement(c) {{
 
   kindSel.addEventListener('change', () => {{
     c.kind = kindSel.value;
-    if (c.kind === 'control' && !c.control) {{
-      c.control = ctrlSel.value || 'Mvs';
-    }}
     setStatusError('');
     syncModeVisibility();
     syncCardAppearance(card, badgeWrap, c);
@@ -5077,11 +5000,6 @@ function buildCardElement(c) {{
     }});
   }}
 
-  ctrlSel.addEventListener('change', () => {{
-    c.control = ctrlSel.value;
-    persistToLocalStorage();
-  }});
-
   noteInp.addEventListener('input', () => {{
     c.note = noteInp.value.trim();
     persistToLocalStorage();
@@ -5120,7 +5038,7 @@ function syncGroupCardAppearance(cardEl, badgeWrap, members) {{
   if (firstKind !== 'ignore') {{
     const mBadge = document.createElement('span');
     mBadge.className = 'm-badge b-mapped';
-    mBadge.textContent = firstKind === 'control' ? 'Control' : (firstKind === 'units' ? 'Mapped' : firstKind);
+    mBadge.textContent = firstKind === 'units' ? 'Mapped' : firstKind;
     badgeWrap.appendChild(mBadge);
   }} else if (anyUnmapped) {{
     const uBadge = document.createElement('span');
@@ -5283,12 +5201,9 @@ function buildGroupCardElement(group) {{
   const kindSel = document.createElement('select');
   const kindOptions = [
     ['ignore', 'ignore / unmapped (不导出)'],
-    ['units', 'units (四槽位字形单元)'],
-    ['control', 'control (控制符 Mvs/Nirugu)'],
-    ['silent', 'silent (静默零宽)'],
-    ['passthrough', 'passthrough (原样透传)'],
-    ['visible_fvs', 'visible_fvs (未消化FVS报错)'],
-    ['not_def', 'not_def (缺字报错)']
+    ['units', 'units (四槽位字形单元 / Nirugu:control)'],
+    ['silent', 'silent (静默零宽 / MVS / ZWNJ / ZWJ)'],
+    ['invalid', 'invalid (非法报错字形 / U+25CC / 未消化FVS)']
   ];
   for (const [val, text] of kindOptions) {{
     const opt = document.createElement('option');
@@ -5329,27 +5244,10 @@ function buildGroupCardElement(group) {{
   }}
   card.appendChild(slotsGrid);
 
-  const ctrlRow = document.createElement('div');
-  ctrlRow.className = 'm-field';
-  const ctrlLbl = document.createElement('label');
-  ctrlLbl.textContent = 'Control';
-  const ctrlSel = document.createElement('select');
-  for (const cu of ['Mvs', 'Nirugu']) {{
-    const opt = document.createElement('option');
-    opt.value = cu;
-    opt.textContent = cu;
-    if ((lead.control || 'Mvs') === cu) opt.selected = true;
-    ctrlSel.appendChild(opt);
-  }}
-  ctrlRow.appendChild(ctrlLbl);
-  ctrlRow.appendChild(ctrlSel);
-  card.appendChild(ctrlRow);
-
   function syncGroupModeVisibility() {{
     const k = lead.kind || 'ignore';
     const showSlots = (k === 'units' || k === 'ignore');
     slotsGrid.className = showSlots ? 'm-slots-grid' : 'm-slots-grid m-hidden';
-    ctrlRow.className = (k === 'control') ? 'm-field' : 'm-field m-hidden';
     for (const sKey of ['isol', 'init', 'medi', 'fina']) {{
       const isEmpty = !(lead.forms[sKey] && lead.forms[sKey].trim());
       slotInputs[sKey].className = 'm-slot-inp' + ((k === 'units' && isEmpty) ? ' is-empty-slot' : '');
@@ -5392,9 +5290,6 @@ function buildGroupCardElement(group) {{
     const nextKind = kindSel.value;
     for (const m of members) {{
       m.kind = nextKind;
-      if (nextKind === 'control' && !m.control) {{
-        m.control = ctrlSel.value || 'Mvs';
-      }}
     }}
     setStatusError('');
     syncGroupModeVisibility();
@@ -5449,14 +5344,6 @@ function buildGroupCardElement(group) {{
       persistToLocalStorage();
     }});
   }}
-
-  ctrlSel.addEventListener('change', () => {{
-    const val = ctrlSel.value;
-    for (const m of members) {{
-      m.control = val;
-    }}
-    persistToLocalStorage();
-  }});
 
   function syncBatchNote() {{
     const val = noteInp.value.trim();
@@ -5597,8 +5484,6 @@ function buildExportProfileResult() {{
         medi: f.medi.trim(),
         fina: f.fina.trim()
       }};
-    }} else if (c.kind === 'control') {{
-      rule.control = (c.control && c.control.trim()) ? c.control.trim() : 'Mvs';
     }}
     if (rnames.length > 0) rule.glyph_names = rnames;
     if (codepoints.length > 0) rule.codepoints = codepoints;
@@ -5878,8 +5763,6 @@ function applyImportedJsonText(rawText) {{
             medi: r.forms.medi.trim(),
             fina: r.forms.fina.trim()
           }};
-        }} else if (card.kind === 'control') {{
-          card.control = (r.control || 'Mvs').trim();
         }}
         card.review = !!r.review;
         card.note = typeof r.note === 'string' ? r.note : '';
@@ -6006,7 +5889,6 @@ document.getElementById('confirmResetYesBtn').addEventListener('click', () => {{
     if (base) {{
       c.kind = base.kind;
       c.forms = {{ ...base.forms }};
-      c.control = base.control;
       c.note = base.note;
       c.review = base.review;
     }}
@@ -6906,7 +6788,7 @@ mod tests {
     }
 
     #[test]
-    fn u180a_nirugu_glyph_names_resolve_to_control_without_review() {
+    fn u180a_nirugu_glyph_names_resolve_to_units_without_review() {
         let font_path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fonts/NotoSansMongolian-Regular.ttf"
@@ -6946,8 +6828,10 @@ mod tests {
         ] {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, gname, &vocab, &hud_inv),
-                Some(ExactTarget::Control(WrittenUnit::Nirugu)),
-                "{gname} must resolve to ExactTarget::Control(Nirugu)"
+                Some(ExactTarget::Units(PositionalForms::uniform(
+                    "Nirugu:control"
+                ))),
+                "{gname} must resolve to ExactTarget::Units(Nirugu:control)"
             );
             assert!(
                 is_pure_hudum_glyph_name(gname),
@@ -6968,8 +6852,8 @@ mod tests {
         ] {
             assert_eq!(
                 parse_known_glyph_name(&font, 1, mvs_gname, &vocab, &hud_inv),
-                Some(ExactTarget::Control(WrittenUnit::Mvs)),
-                "{mvs_gname} must resolve to ExactTarget::Control(Mvs)"
+                Some(ExactTarget::NonUnit(RuleKind::Silent)),
+                "{mvs_gname} must resolve to ExactTarget::NonUnit(RuleKind::Silent)"
             );
         }
         for silent_gname in [
@@ -7210,7 +7094,7 @@ mod tests {
     }
 
     #[test]
-    fn straddled_visible_fvs_ligature_is_skipped_and_baiti_probes_present() {
+    fn straddled_invalid_fvs_ligature_is_skipped_and_baiti_probes_present() {
         let font_path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fonts/NotoSansMongolian-Regular.ttf"

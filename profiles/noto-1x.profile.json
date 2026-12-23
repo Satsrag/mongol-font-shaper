@@ -434,8 +434,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A"
       ],
@@ -12509,7 +12514,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "FVS1"
       ],
@@ -12522,7 +12527,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "FVS2"
       ],
@@ -12535,7 +12540,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "FVS3"
       ],
@@ -12548,8 +12553,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "MVS"
       ],
@@ -12571,66 +12575,6 @@
           "glyph_index": 3,
           "cluster": 3,
           "end_cluster": 4
-        }
-      ]
-    },
-    {
-      "kind": "passthrough",
-      "glyph_names": [
-        "u1800.V1",
-        "uni1800.V1"
-      ],
-      "probes": [
-        {
-          "text": "᠀᠋",
-          "glyph_index": 0,
-          "cluster": 0,
-          "end_cluster": 2
-        }
-      ]
-    },
-    {
-      "kind": "passthrough",
-      "glyph_names": [
-        "u1800.V2",
-        "uni1800.V2"
-      ],
-      "probes": [
-        {
-          "text": "᠀᠌",
-          "glyph_index": 0,
-          "cluster": 0,
-          "end_cluster": 2
-        }
-      ]
-    },
-    {
-      "kind": "passthrough",
-      "glyph_names": [
-        "u1800.V3",
-        "uni1800.V3"
-      ],
-      "probes": [
-        {
-          "text": "᠀᠍",
-          "glyph_index": 0,
-          "cluster": 0,
-          "end_cluster": 2
-        }
-      ]
-    },
-    {
-      "kind": "passthrough",
-      "glyph_names": [
-        "u1800.V4",
-        "uni1800.V4"
-      ],
-      "probes": [
-        {
-          "text": "᠀‍",
-          "glyph_index": 0,
-          "cluster": 0,
-          "end_cluster": 2
         }
       ]
     },
@@ -13543,8 +13487,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "NNBSP"
       ],
@@ -13570,7 +13513,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "dottedcircle"
       ]

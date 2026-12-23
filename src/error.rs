@@ -140,12 +140,13 @@ pub enum DiagnosticIssue {
         codepoint: u32,
     },
 
-    /// A visible unconsumed FVS / dotted-circle placeholder glyph was drawn.
-    /// Zero-width effective FVS markers (as in Oyun v2 / Menk GB2023) are `Silent` and NOT flagged here.
+    /// A known invalid-input / error placeholder glyph was drawn (e.g. `U+25CC` dotted circle or
+    /// visible unconsumed FVS/control boxes). Zero-width effective FVS markers (as in Oyun v2 /
+    /// Menk GB2023) are `Silent` and NOT flagged here.
     ///
-    /// 吐出了可见的未消费 FVS 虚线圆圈或报错占位字形。
+    /// 字体吐出了已知非法输入/错误占位字形（如 `U+25CC` 虚线圆圈或可见未消费 FVS/控制符方框）。
     /// 注：Oyun v2 / Menk GB2023 中合法生效的零宽 FVS 标记属于 `Silent`，不会在此误报。
-    VisibleFvs {
+    InvalidGlyph {
         /// Character index in the input / 输入字符索引。
         cluster: usize,
         /// Glyph ID emitted by the font / 字体吐出的 Glyph ID。
@@ -193,8 +194,8 @@ impl DiagnosticIssue {
             Self::NotDef { cluster, codepoint } => format!(
                 ".notdef at char #{cluster} (U+{codepoint:04X}) / 字符 #{cluster} (U+{codepoint:04X}) 缺字(.notdef)"
             ),
-            Self::VisibleFvs { cluster, glyph_id } => format!(
-                "visible unconsumed FVS/placeholder glyph #{glyph_id} at char #{cluster} / 字符 #{cluster} 残留可见 FVS 报错字形 #{glyph_id}"
+            Self::InvalidGlyph { cluster, glyph_id } => format!(
+                "invalid/error glyph #{glyph_id} at char #{cluster} / 字符 #{cluster} 产出非法报错字形 #{glyph_id}"
             ),
             Self::UnmappedGlyph {
                 cluster,
@@ -219,8 +220,8 @@ impl DiagnosticIssue {
 pub struct Diagnostics {
     /// Count of `.notdef` glyphs emitted / `.notdef` 缺字豆腐块数量。
     pub notdef_count: usize,
-    /// Count of visible unconsumed FVS or dotted-circle glyphs / 可见残留 FVS 或虚线圆圈数量。
-    pub visible_fvs_count: usize,
+    /// Count of known invalid-input / error placeholder glyphs (e.g. `U+25CC` or visible unconsumed FVS) / 非法报错字形数量（如 `U+25CC` 虚线圆圈或可见未消化 FVS）。
+    pub invalid_glyph_count: usize,
     /// Count of unmapped ink glyphs / 未映射字形数量。
     pub unmapped_glyph_count: usize,
     /// Count of positional joining breaks (e.g. `medi` at word end) / 词首词中词尾连写断裂数量。
@@ -239,7 +240,7 @@ impl Diagnostics {
     /// 当没有任何错码或连写断裂时返回 `true`。
     pub const fn is_clean(&self) -> bool {
         self.notdef_count == 0
-            && self.visible_fvs_count == 0
+            && self.invalid_glyph_count == 0
             && self.unmapped_glyph_count == 0
             && self.chain_break_count == 0
             && self.normalization_error_count == 0
@@ -249,7 +250,7 @@ impl Diagnostics {
     /// 总异常数（越低越好，`0` 表示在该字体下完全合法）。
     pub const fn total_defects(&self) -> usize {
         self.notdef_count
-            + self.visible_fvs_count
+            + self.invalid_glyph_count
             + self.unmapped_glyph_count
             + self.chain_break_count
             + self.normalization_error_count
@@ -259,7 +260,7 @@ impl Diagnostics {
     /// 在含少量录入瑕疵的语料上对候选字体排序时使用的加权罚分。
     pub const fn penalty_score(&self) -> usize {
         self.notdef_count * 100
-            + self.visible_fvs_count * 50
+            + self.invalid_glyph_count * 50
             + self.chain_break_count * 40
             + self.unmapped_glyph_count * 30
             + self.normalization_error_count * 20
@@ -270,7 +271,7 @@ impl Diagnostics {
     pub fn push(&mut self, issue: DiagnosticIssue, keep_detail: bool) {
         match &issue {
             DiagnosticIssue::NotDef { .. } => self.notdef_count += 1,
-            DiagnosticIssue::VisibleFvs { .. } => self.visible_fvs_count += 1,
+            DiagnosticIssue::InvalidGlyph { .. } => self.invalid_glyph_count += 1,
             DiagnosticIssue::UnmappedGlyph { .. } => self.unmapped_glyph_count += 1,
             DiagnosticIssue::ChainPositionBreak { .. } => self.chain_break_count += 1,
             DiagnosticIssue::NormalizationFallback { .. } => self.normalization_error_count += 1,
@@ -284,7 +285,7 @@ impl Diagnostics {
     /// 合并另一份 [`Diagnostics`] 的统计计数（用于语料级批量字体判别）。
     pub fn accumulate(&mut self, other: &Diagnostics) {
         self.notdef_count += other.notdef_count;
-        self.visible_fvs_count += other.visible_fvs_count;
+        self.invalid_glyph_count += other.invalid_glyph_count;
         self.unmapped_glyph_count += other.unmapped_glyph_count;
         self.chain_break_count += other.chain_break_count;
         self.normalization_error_count += other.normalization_error_count;

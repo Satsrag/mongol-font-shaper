@@ -38,14 +38,19 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "codepoints": [
         "U+25CC"
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "probes": [
         {
           "text": "᠊",
@@ -68,7 +73,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "probes": [
         {
           "text": "ᠪ᠋",
@@ -78,7 +83,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "probes": [
         {
           "text": "ᠪ᠌",
@@ -88,7 +93,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "probes": [
         {
           "text": "ᠪ᠍",
@@ -98,8 +103,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "probes": [
         {
           "text": "ᠠᠨ᠎ᠠ",
@@ -12317,8 +12321,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "probes": [
         {
           "text": "ᠮᠣᠩᠭᠣᠯ ᠢ",

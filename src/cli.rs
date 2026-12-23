@@ -369,10 +369,10 @@ fn emit_diag_warnings(diag: &Diagnostics, stderr: &mut dyn Write) {
     if !diag.is_clean() {
         let _ = writeln!(
             stderr,
-            "warning (塑形告警): {} defect(s) detected (notdef={}, visible_fvs={}, chain_break={}, unmapped={})",
+            "warning (塑形告警): {} defect(s) detected (notdef={}, invalid={}, chain_break={}, unmapped={})",
             diag.total_defects(),
             diag.notdef_count,
-            diag.visible_fvs_count,
+            diag.invalid_glyph_count,
             diag.chain_break_count,
             diag.unmapped_glyph_count
         );
@@ -490,14 +490,14 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
             for (idx, r) in report.rankings.iter().enumerate() {
                 writeln!(
                     stdout,
-                    "  #{:<2} {:<18} clean={} defective={} penalty={} (notdef={}, fvs={}, break={}, unmapped={})",
+                    "  #{:<2} {:<18} clean={} defective={} penalty={} (notdef={}, invalid={}, break={}, unmapped={})",
                     idx + 1,
                     r.label,
                     r.clean_mongolian_lines,
                     r.defective_lines,
                     r.total_penalty,
                     r.total_diagnostics.notdef_count,
-                    r.total_diagnostics.visible_fvs_count,
+                    r.total_diagnostics.invalid_glyph_count,
                     r.total_diagnostics.chain_break_count,
                     r.total_diagnostics.unmapped_glyph_count,
                 )
