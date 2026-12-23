@@ -145,7 +145,7 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
     for rule in &mut nameless_profile.rules {
         if matches!(
             rule.kind,
-            RuleKind::Units | RuleKind::Control | RuleKind::Silent | RuleKind::VisibleFvs
+            RuleKind::Units | RuleKind::Silent | RuleKind::Invalid
         ) && !rule.probes.is_empty()
         {
             rule.glyph_names.clear();
@@ -174,18 +174,18 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
     );
 }
 
-/// Test defect diagnostics (`VisibleFvs`, `ChainPositionBreak`, `UnmappedGlyph`) used to detect
+/// Test defect diagnostics (`InvalidGlyph`, `ChainPositionBreak`, `UnmappedGlyph`) used to detect
 /// mismatched fonts (such as Baiti / GB2010 rendering GB2023 FVS3 or medial-at-word-end).
-/// 测试错码诊断机制（`VisibleFvs` 显式虚线框变体符、`ChainPositionBreak` 词尾连写断裂、`UnmappedGlyph` 未映射字形）。
+/// 测试错码诊断机制（`InvalidGlyph` 非法报错字形、`ChainPositionBreak` 词尾连写断裂、`UnmappedGlyph` 未映射字形）。
 #[test]
-fn defect_diagnostics_catch_visible_fvs_and_chain_position_break() {
+fn defect_diagnostics_catch_invalid_glyph_and_chain_position_break() {
     let bytes = noto_bytes();
     let shaper = Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_utn57()).unwrap();
 
     // 1. Invalid `B + FVS1` (`\u{182A}\u{180B}`) leaves an unconsumed visible FVS1 box in Noto!
-    // 1. 非法 `B + FVS1`（`\u{182A}\u{180B}`）在 Noto 中未被 GSUB 消费，应精准捕获 `visible_fvs_count == 1`。
+    // 1. 非法 `B + FVS1`（`\u{182A}\u{180B}`）在 Noto 中未被 GSUB 消费，应精准捕获 `invalid_glyph_count == 1`。
     let bad_fvs = shaper.normalize_text("\u{182A}\u{180B}\u{1820}").unwrap();
-    assert_eq!(bad_fvs.diagnostics.visible_fvs_count, 1);
+    assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
     assert!(!bad_fvs.diagnostics.is_clean());
 
     // 2. Simulate a font bug where final `L` (`uni182F.L.fina`) is erroneously a `Medi` glyph
@@ -597,7 +597,6 @@ fn four_slot_positional_forms_and_chain_break_semantics() {
     invalid_profile.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "", "A:fina")),
-        control: String::new(),
         glyph_names: vec!["uni1820.A.isol".to_owned()],
         codepoints: Vec::new(),
         probes: Vec::new(),
@@ -998,26 +997,44 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         .canonical_positioned_units(&mvs_nirugu_pos.value)
         .is_ok());
 
-    // 3. Explicit `Zwj` / `Zwnj` tokens are rejected in `PositionalForms`, while legacy `"control": "Zwnj"` JSON profiles still load cleanly as subchain breaks.
+    // 3. Explicit `Zwj` / `Zwnj` / `Mvs` tokens are rejected in `PositionalForms`, while `"Nirugu:control"`
+    //    is accepted and `Silent` ZWNJ rules break subchains cleanly.
+    use mongol_font_shaper::profile::parse_letter_slot_units;
     assert!(mongol_font_shaper::profile::parse_positioned_unit_token("Zwnj").is_err());
     assert!(mongol_font_shaper::profile::parse_positioned_unit_token("Zwj:control").is_err());
-    let mut legacy_zwnj_prof = FontProfile::builtin_utn57();
-    for r in &mut legacy_zwnj_prof.rules {
-        if r.glyph_names.iter().any(|n| n == "zwnj.ignored") {
-            r.kind = RuleKind::Control;
-            r.control = "Zwnj".to_owned();
-        }
-    }
-    let legacy_shaper = Shaper::from_bytes(noto_bytes(), 0, &legacy_zwnj_prof).unwrap();
     assert_eq!(
-        legacy_shaper
-            .shape_units("ᠪ\u{200C}ᠠ\u{180C}")
-            .unwrap()
-            .value,
+        parse_letter_slot_units("Nirugu:control", "isol").unwrap(),
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::Nirugu,
+            UnitPosition::Control
+        )]
+        .into_boxed_slice()
+    );
+    for bad in [
+        "Mvs:control",
+        "Mvs",
+        "Zwj:control",
+        "Zwnj:control",
+        "Nirugu:isol",
+        "Nirugu:init",
+        "Nirugu:medi",
+        "Nirugu:fina",
+        "A:control",
+        "",
+    ] {
+        assert!(
+            parse_letter_slot_units(bad, "isol").is_err(),
+            "parse_letter_slot_units must reject {bad:?}"
+        );
+    }
+
+    let zwnj_shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    assert_eq!(
+        zwnj_shaper.shape_units("ᠪ\u{200C}ᠠ\u{180C}").unwrap().value,
         vec![WrittenUnit::B, WrittenUnit::Mvs, WrittenUnit::Aa]
     );
     assert_eq!(
-        legacy_shaper.shape_units("ᠪ\u{200C}ᠠ").unwrap().value,
+        zwnj_shaper.shape_units("ᠪ\u{200C}ᠠ").unwrap().value,
         vec![
             WrittenUnit::B,
             WrittenUnit::Zwnj,
@@ -1037,7 +1054,7 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
 fn builtin_menk_gb2010_profile_contract_and_invariants() {
     use std::collections::HashSet;
 
-    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+    use mongol_font_shaper::profile::parse_letter_slot_units;
 
     assert!(FontProfile::builtin_ids().contains(&"utn57"));
     assert!(FontProfile::builtin_ids().contains(&"menk-gb2010"));
@@ -1055,9 +1072,8 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.rules.len(), 334);
 
     let mut units_count = 0usize;
-    let mut control_count = 0usize;
     let mut silent_count = 0usize;
-    let mut visible_fvs_count = 0usize;
+    let mut invalid_count = 0usize;
     let mut seen_names: HashSet<String> = HashSet::new();
 
     for rule in &profile.rules {
@@ -1093,40 +1109,21 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
                     assert!(
                         !parsed.iter().any(|u| matches!(
                             u.unit,
-                            WrittenUnit::Zwj
-                                | WrittenUnit::Zwnj
-                                | WrittenUnit::Mvs
-                                | WrittenUnit::Nirugu
+                            WrittenUnit::Zwj | WrittenUnit::Zwnj | WrittenUnit::Mvs
                         )),
-                        "letter slot must never contain control/joiner units: {:?}",
+                        "units slot must never contain Mvs/Zwj/Zwnj: {:?}",
                         rule.glyph_names
                     );
                 }
             }
-            RuleKind::Control => {
-                control_count += 1;
-                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
-                    panic!(
-                        "control rule {:?} ('{}') failed validation: {err}",
-                        rule.glyph_names, rule.control
-                    )
-                });
-                assert!(
-                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
-                    "finalized 0.5.0 profile must not use legacy Control(Zwnj), found {ctrl:?} on {:?}",
-                    rule.glyph_names
-                );
-            }
             RuleKind::Silent => silent_count += 1,
-            RuleKind::VisibleFvs => visible_fvs_count += 1,
-            other => panic!("unexpected rule kind {other:?} in menk-gb2010 profile"),
+            RuleKind::Invalid => invalid_count += 1,
         }
     }
 
-    assert_eq!(units_count, 318);
-    assert_eq!(control_count, 8);
-    assert_eq!(silent_count, 4);
-    assert_eq!(visible_fvs_count, 4);
+    assert_eq!(units_count, 324);
+    assert_eq!(silent_count, 6);
+    assert_eq!(invalid_count, 4);
 
     // Pin critical calibrated & 0.5.0-migrated rules.
     let find_rule = |gname: &str| {
@@ -1148,10 +1145,14 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
     );
     assert_eq!(find_rule("U200C").kind, RuleKind::Silent);
     assert_eq!(find_rule("U200D").kind, RuleKind::Silent);
-    assert_eq!(find_rule("UMVS").kind, RuleKind::Control);
-    assert_eq!(find_rule("UMVS").control, "Mvs");
-    assert_eq!(find_rule("U202F").kind, RuleKind::Control);
-    assert_eq!(find_rule("U202F").control, "Mvs");
+    assert_eq!(find_rule("UMVS").kind, RuleKind::Silent);
+    assert_eq!(find_rule("U202F").kind, RuleKind::Silent);
+    assert_eq!(find_rule("U180A").kind, RuleKind::Units);
+    assert_eq!(
+        find_rule("U180A").forms.as_ref(),
+        Some(&PositionalForms::uniform("Nirugu:control"))
+    );
+    assert_eq!(find_rule("UFVS1").kind, RuleKind::Invalid);
     assert_eq!(
         find_rule("U1820_MVS").forms.as_ref(),
         Some(&PositionalForms::new(
@@ -1331,7 +1332,7 @@ fn menk_gb2010_synthetic_shaping_and_cli_lookup() {
 fn builtin_delehi_gb2010_profile_contract_and_invariants() {
     use std::collections::HashSet;
 
-    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+    use mongol_font_shaper::profile::parse_letter_slot_units;
 
     assert!(FontProfile::builtin_ids().contains(&"delehi-gb2010"));
     assert_eq!(
@@ -1347,9 +1348,8 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.rules.len(), 741);
 
     let mut units_count = 0usize;
-    let mut control_count = 0usize;
     let mut silent_count = 0usize;
-    let mut visible_fvs_count = 0usize;
+    let mut invalid_count = 0usize;
     let mut seen_names: HashSet<String> = HashSet::new();
 
     for rule in &profile.rules {
@@ -1385,40 +1385,21 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
                     assert!(
                         !parsed.iter().any(|u| matches!(
                             u.unit,
-                            WrittenUnit::Zwj
-                                | WrittenUnit::Zwnj
-                                | WrittenUnit::Mvs
-                                | WrittenUnit::Nirugu
+                            WrittenUnit::Zwj | WrittenUnit::Zwnj | WrittenUnit::Mvs
                         )),
-                        "letter slot must never contain control/joiner units: {:?}",
+                        "units slot must never contain Mvs/Zwj/Zwnj: {:?}",
                         rule.glyph_names
                     );
                 }
             }
-            RuleKind::Control => {
-                control_count += 1;
-                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
-                    panic!(
-                        "control rule {:?} ('{}') failed validation: {err}",
-                        rule.glyph_names, rule.control
-                    )
-                });
-                assert!(
-                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
-                    "finalized 0.5.0 profile must not use legacy Control(Zwnj), found {ctrl:?} on {:?}",
-                    rule.glyph_names
-                );
-            }
             RuleKind::Silent => silent_count += 1,
-            RuleKind::VisibleFvs => visible_fvs_count += 1,
-            other => panic!("unexpected rule kind {other:?} in delehi-gb2010 profile"),
+            RuleKind::Invalid => invalid_count += 1,
         }
     }
 
-    assert_eq!(units_count, 720);
-    assert_eq!(control_count, 11);
-    assert_eq!(silent_count, 10);
-    assert_eq!(visible_fvs_count, 0);
+    assert_eq!(units_count, 726);
+    assert_eq!(silent_count, 15);
+    assert_eq!(invalid_count, 0);
 
     // Pin critical owner-calibrated & 0.5.0-contract rules across simplex, CV ligature,
     // 3-char ligature, contextual S/Sh variant, Nirugu, MVS/MSC/NNBSP, and ZWJ/ZWNJ rules.
@@ -1493,14 +1474,14 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
             "B:medi O:medi U:fina",
         ))
     );
-    assert_eq!(find_rule("uni180A.nirugu_31").kind, RuleKind::Control);
-    assert_eq!(find_rule("uni180A.nirugu_31").control, "Nirugu");
-    assert_eq!(find_rule("uni180E.mvs_00").kind, RuleKind::Control);
-    assert_eq!(find_rule("uni180E.mvs_00").control, "Mvs");
-    assert_eq!(find_rule("uni180F.msc").kind, RuleKind::Control);
-    assert_eq!(find_rule("uni180F.msc").control, "Mvs");
-    assert_eq!(find_rule("uni202F.msc").kind, RuleKind::Control);
-    assert_eq!(find_rule("uni202F.msc").control, "Mvs");
+    assert_eq!(find_rule("uni180A.nirugu_31").kind, RuleKind::Units);
+    assert_eq!(
+        find_rule("uni180A.nirugu_31").forms.as_ref(),
+        Some(&PositionalForms::uniform("Nirugu:control"))
+    );
+    assert_eq!(find_rule("uni180E.mvs_00").kind, RuleKind::Silent);
+    assert_eq!(find_rule("uni180F.msc").kind, RuleKind::Silent);
+    assert_eq!(find_rule("uni202F.msc").kind, RuleKind::Silent);
     assert_eq!(find_rule("zero_width_joiner").kind, RuleKind::Silent);
     assert_eq!(find_rule("zero_width_non_joiner").kind, RuleKind::Silent);
 
@@ -1629,7 +1610,7 @@ fn delehi_gb2010_synthetic_shaping_and_cli_lookup() {
 fn builtin_oyun_gb2010_profile_contract_and_invariants() {
     use std::collections::HashSet;
 
-    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+    use mongol_font_shaper::profile::parse_letter_slot_units;
 
     assert!(FontProfile::builtin_ids().contains(&"oyun-gb2010"));
     assert_eq!(
@@ -1645,9 +1626,8 @@ fn builtin_oyun_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.rules.len(), 643);
 
     let mut units_count = 0usize;
-    let mut control_count = 0usize;
     let mut silent_count = 0usize;
-    let mut visible_fvs_count = 0usize;
+    let mut invalid_count = 0usize;
     let mut seen_names: HashSet<String> = HashSet::new();
 
     for rule in &profile.rules {
@@ -1683,43 +1663,24 @@ fn builtin_oyun_gb2010_profile_contract_and_invariants() {
                     assert!(
                         !parsed.iter().any(|u| matches!(
                             u.unit,
-                            WrittenUnit::Zwj
-                                | WrittenUnit::Zwnj
-                                | WrittenUnit::Mvs
-                                | WrittenUnit::Nirugu
+                            WrittenUnit::Zwj | WrittenUnit::Zwnj | WrittenUnit::Mvs
                         )),
-                        "letter slot must never contain control/joiner units: {:?}",
+                        "units slot must never contain Mvs/Zwj/Zwnj: {:?}",
                         rule.glyph_names
                     );
                 }
             }
-            RuleKind::Control => {
-                control_count += 1;
-                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
-                    panic!(
-                        "control rule {:?} ('{}') failed validation: {err}",
-                        rule.glyph_names, rule.control
-                    )
-                });
-                assert!(
-                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
-                    "finalized 0.5.0 profile must not use legacy Control(Zwnj), found {ctrl:?} on {:?}",
-                    rule.glyph_names
-                );
-            }
             RuleKind::Silent => silent_count += 1,
-            RuleKind::VisibleFvs => visible_fvs_count += 1,
-            other => panic!("unexpected rule kind {other:?} in oyun-gb2010 profile"),
+            RuleKind::Invalid => invalid_count += 1,
         }
     }
 
-    assert_eq!(units_count, 618);
-    assert_eq!(control_count, 8);
-    assert_eq!(silent_count, 16);
-    assert_eq!(visible_fvs_count, 1);
+    assert_eq!(units_count, 624);
+    assert_eq!(silent_count, 18);
+    assert_eq!(invalid_count, 1);
 
     // Pin critical owner-calibrated & 0.5.0-contract rules across simplex, CV ligature,
-    // owner-added orphan variants, Nirugu, MVS/MSC, ZWJ/ZWNJ, and VisibleFvs rules.
+    // owner-added orphan variants, Nirugu, MVS/MSC, ZWJ/ZWNJ, and Invalid rules.
     let find_rule = |gname: &str| {
         profile
             .rules
@@ -1785,17 +1746,21 @@ fn builtin_oyun_gb2010_profile_contract_and_invariants() {
             "Gx:medi D:medi",
         ))
     );
-    assert_eq!(find_rule("NIRUGU").kind, RuleKind::Control);
-    assert_eq!(find_rule("NIRUGU").control, "Nirugu");
-    assert_eq!(find_rule("nirugu0").kind, RuleKind::Control);
-    assert_eq!(find_rule("nirugu0").control, "Nirugu");
-    assert_eq!(find_rule("MVS").kind, RuleKind::Control);
-    assert_eq!(find_rule("MVS").control, "Mvs");
-    assert_eq!(find_rule("MSC").kind, RuleKind::Control);
-    assert_eq!(find_rule("MSC").control, "Mvs");
+    assert_eq!(find_rule("NIRUGU").kind, RuleKind::Units);
+    assert_eq!(
+        find_rule("NIRUGU").forms.as_ref(),
+        Some(&PositionalForms::uniform("Nirugu:control"))
+    );
+    assert_eq!(find_rule("nirugu0").kind, RuleKind::Units);
+    assert_eq!(
+        find_rule("nirugu0").forms.as_ref(),
+        Some(&PositionalForms::uniform("Nirugu:control"))
+    );
+    assert_eq!(find_rule("MVS").kind, RuleKind::Silent);
+    assert_eq!(find_rule("MSC").kind, RuleKind::Silent);
     assert_eq!(find_rule("ZWJ").kind, RuleKind::Silent);
     assert_eq!(find_rule("ZWNJ").kind, RuleKind::Silent);
-    assert_eq!(find_rule("FVS4").kind, RuleKind::VisibleFvs);
+    assert_eq!(find_rule("FVS4").kind, RuleKind::Invalid);
 
     // Exact canonical JSON serialization round-trip parity with the checked-in file.
     let raw_on_disk = include_str!("../profiles/oyun-gb2010.profile.json");
@@ -1920,7 +1885,7 @@ fn oyun_gb2010_synthetic_shaping_and_cli_lookup() {
 fn builtin_noto_1x_profile_contract_and_invariants() {
     use std::collections::HashSet;
 
-    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+    use mongol_font_shaper::profile::parse_letter_slot_units;
 
     assert!(FontProfile::builtin_ids().contains(&"noto-1x"));
     assert_eq!(
@@ -1933,13 +1898,11 @@ fn builtin_noto_1x_profile_contract_and_invariants() {
     assert_eq!(profile.id, "noto-1x");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
-    assert_eq!(profile.rules.len(), 521);
+    assert_eq!(profile.rules.len(), 517);
 
     let mut units_count = 0usize;
-    let mut control_count = 0usize;
     let mut silent_count = 0usize;
-    let mut visible_fvs_count = 0usize;
-    let mut passthrough_count = 0usize;
+    let mut invalid_count = 0usize;
     let mut seen_names: HashSet<String> = HashSet::new();
 
     for rule in &profile.rules {
@@ -1975,45 +1938,24 @@ fn builtin_noto_1x_profile_contract_and_invariants() {
                     assert!(
                         !parsed.iter().any(|u| matches!(
                             u.unit,
-                            WrittenUnit::Zwj
-                                | WrittenUnit::Zwnj
-                                | WrittenUnit::Mvs
-                                | WrittenUnit::Nirugu
+                            WrittenUnit::Zwj | WrittenUnit::Zwnj | WrittenUnit::Mvs
                         )),
-                        "letter slot must never contain control/joiner units: {:?}",
+                        "units slot must never contain Mvs/Zwj/Zwnj: {:?}",
                         rule.glyph_names
                     );
                 }
             }
-            RuleKind::Control => {
-                control_count += 1;
-                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
-                    panic!(
-                        "control rule {:?} ('{}') failed validation: {err}",
-                        rule.glyph_names, rule.control
-                    )
-                });
-                assert!(
-                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
-                    "finalized 0.5.0 profile must not use legacy Control(Zwnj), found {ctrl:?} on {:?}",
-                    rule.glyph_names
-                );
-            }
             RuleKind::Silent => silent_count += 1,
-            RuleKind::VisibleFvs => visible_fvs_count += 1,
-            RuleKind::Passthrough => passthrough_count += 1,
-            other => panic!("unexpected rule kind {other:?} in noto-1x profile"),
+            RuleKind::Invalid => invalid_count += 1,
         }
     }
 
-    assert_eq!(units_count, 506);
-    assert_eq!(control_count, 3);
-    assert_eq!(silent_count, 4);
-    assert_eq!(visible_fvs_count, 4);
-    assert_eq!(passthrough_count, 4);
+    assert_eq!(units_count, 507);
+    assert_eq!(silent_count, 6);
+    assert_eq!(invalid_count, 4);
 
     // Pin critical owner-calibrated & 0.5.0-contract rules across simplex, CV ligature,
-    // Nirugu, MVS/NNBSP, ZWJ/ZWNJ, VisibleFvs, and Birga passthrough rules.
+    // Nirugu, MVS/NNBSP, ZWJ/ZWNJ, and Invalid rules.
     let find_rule = |gname: &str| {
         profile
             .rules
@@ -2088,16 +2030,16 @@ fn builtin_noto_1x_profile_contract_and_invariants() {
             "O:medi O:fina",
         ))
     );
-    assert_eq!(find_rule("u180A").kind, RuleKind::Control);
-    assert_eq!(find_rule("u180A").control, "Nirugu");
-    assert_eq!(find_rule("MVS").kind, RuleKind::Control);
-    assert_eq!(find_rule("MVS").control, "Mvs");
-    assert_eq!(find_rule("NNBSP").kind, RuleKind::Control);
-    assert_eq!(find_rule("NNBSP").control, "Mvs");
+    assert_eq!(find_rule("u180A").kind, RuleKind::Units);
+    assert_eq!(
+        find_rule("u180A").forms.as_ref(),
+        Some(&PositionalForms::uniform("Nirugu:control"))
+    );
+    assert_eq!(find_rule("MVS").kind, RuleKind::Silent);
+    assert_eq!(find_rule("NNBSP").kind, RuleKind::Silent);
     assert_eq!(find_rule("ZWJ").kind, RuleKind::Silent);
     assert_eq!(find_rule("ZWNJ").kind, RuleKind::Silent);
-    assert_eq!(find_rule("FVS1").kind, RuleKind::VisibleFvs);
-    assert_eq!(find_rule("u1800.V1").kind, RuleKind::Passthrough);
+    assert_eq!(find_rule("FVS1").kind, RuleKind::Invalid);
 
     // Exact canonical JSON serialization round-trip parity with the checked-in file.
     let raw_on_disk = include_str!("../profiles/noto-1x.profile.json");
@@ -2224,7 +2166,7 @@ fn noto_1x_synthetic_shaping_and_cli_lookup() {
 fn builtin_baiti_profile_contract_and_invariants() {
     use std::collections::HashSet;
 
-    use mongol_font_shaper::profile::{parse_control_unit_token, parse_letter_slot_units};
+    use mongol_font_shaper::profile::parse_letter_slot_units;
 
     assert!(FontProfile::builtin_ids().contains(&"baiti"));
     assert_eq!(
@@ -2240,9 +2182,8 @@ fn builtin_baiti_profile_contract_and_invariants() {
     assert_eq!(profile.rules.len(), 542);
 
     let mut units_count = 0usize;
-    let mut control_count = 0usize;
     let mut silent_count = 0usize;
-    let mut visible_fvs_count = 0usize;
+    let mut invalid_count = 0usize;
     let mut seen_names: HashSet<String> = HashSet::new();
 
     for (idx, rule) in profile.rules.iter().enumerate() {
@@ -2286,38 +2227,20 @@ fn builtin_baiti_profile_contract_and_invariants() {
                     assert!(
                         !parsed.iter().any(|u| matches!(
                             u.unit,
-                            WrittenUnit::Zwj
-                                | WrittenUnit::Zwnj
-                                | WrittenUnit::Mvs
-                                | WrittenUnit::Nirugu
+                            WrittenUnit::Zwj | WrittenUnit::Zwnj | WrittenUnit::Mvs
                         )),
-                        "baiti rule #{idx} letter slot must never contain control/joiner units"
+                        "baiti rule #{idx} units slot must never contain Mvs/Zwj/Zwnj"
                     );
                 }
             }
-            RuleKind::Control => {
-                control_count += 1;
-                let ctrl = parse_control_unit_token(&rule.control).unwrap_or_else(|err| {
-                    panic!(
-                        "baiti control rule #{idx} ('{}') failed validation: {err}",
-                        rule.control
-                    )
-                });
-                assert!(
-                    matches!(ctrl, WrittenUnit::Mvs | WrittenUnit::Nirugu),
-                    "finalized 0.5.0 baiti profile must not use legacy Control(Zwnj), found {ctrl:?} on rule #{idx}"
-                );
-            }
             RuleKind::Silent => silent_count += 1,
-            RuleKind::VisibleFvs => visible_fvs_count += 1,
-            other => panic!("unexpected rule kind {other:?} in baiti profile"),
+            RuleKind::Invalid => invalid_count += 1,
         }
     }
 
-    assert_eq!(units_count, 533);
-    assert_eq!(control_count, 3);
-    assert_eq!(silent_count, 2);
-    assert_eq!(visible_fvs_count, 4);
+    assert_eq!(units_count, 534);
+    assert_eq!(silent_count, 4);
+    assert_eq!(invalid_count, 4);
 
     // Pin critical owner-reviewed rules & cross-version portable anchors.
     let find_by_cp = |cp: &str| {
@@ -2405,13 +2328,15 @@ fn builtin_baiti_profile_contract_and_invariants() {
             "I:isol", "G:init", "G:medi", "I:fina",
         ))
     );
-    assert_eq!(find_by_cp("U+25CC").kind, RuleKind::VisibleFvs);
+    assert_eq!(find_by_cp("U+25CC").kind, RuleKind::Invalid);
     assert_eq!(find_by_probe("ᠪ\u{200C}ᠠ").kind, RuleKind::Silent);
     assert_eq!(find_by_probe("ᠪ\u{200D}").kind, RuleKind::Silent);
-    assert_eq!(find_by_probe("᠊").kind, RuleKind::Control);
-    assert_eq!(find_by_probe("᠊").control, "Nirugu");
-    assert_eq!(find_by_probe("ᠠᠨ\u{180E}ᠠ").kind, RuleKind::Control);
-    assert_eq!(find_by_probe("ᠠᠨ\u{180E}ᠠ").control, "Mvs");
+    assert_eq!(find_by_probe("᠊").kind, RuleKind::Units);
+    assert_eq!(
+        find_by_probe("᠊").forms.as_ref(),
+        Some(&PositionalForms::uniform("Nirugu:control"))
+    );
+    assert_eq!(find_by_probe("ᠠᠨ\u{180E}ᠠ").kind, RuleKind::Silent);
 
     // Exact canonical JSON serialization round-trip parity with the checked-in file.
     let raw_on_disk = include_str!("../profiles/baiti.profile.json");
@@ -3194,13 +3119,21 @@ fn menk_pua_exhaustive_236_char_aa_split_partition() {
         );
         assert_eq!(out.value, expected, "Menk Nirugu case {word:?}");
     }
+    let nirugu_slot: Box<[PositionedWrittenUnit]> = vec![PositionedWrittenUnit::new(
+        WrittenUnit::Nirugu,
+        UnitPosition::Control,
+    )]
+    .into_boxed_slice();
+    let expected_nirugu_entry = CompiledGlyph::Units {
+        isol: nirugu_slot.clone(),
+        init: nirugu_slot.clone(),
+        medi: nirugu_slot.clone(),
+        fina: nirugu_slot,
+    };
     let menk_nirugu_glyphs = shaper.shape_glyphs("\u{E23E}").unwrap();
     assert_eq!(menk_nirugu_glyphs.len(), 1);
     assert_eq!(menk_nirugu_glyphs[0].glyph_name.as_deref(), Some("Nirugu"));
-    assert_eq!(
-        menk_nirugu_glyphs[0].entry,
-        CompiledGlyph::Control(WrittenUnit::Nirugu)
-    );
+    assert_eq!(menk_nirugu_glyphs[0].entry, expected_nirugu_entry);
 
     // Menk PUA `MenkShape::K` (`U+E333..=U+E334`, `U+E336..=U+E33A`, `U+E33C..=U+E33E`) and
     // `MenkShape::K_FINA` (`U+E335`, `U+E33B`) map directly to `WrittenUnit::K2` (`ᠺ` U+183A),
@@ -4061,13 +3994,21 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
         );
         assert_eq!(out.value, expected, "ZCode Nirugu case {word:?}");
     }
+    let nirugu_slot: Box<[PositionedWrittenUnit]> = vec![PositionedWrittenUnit::new(
+        WrittenUnit::Nirugu,
+        UnitPosition::Control,
+    )]
+    .into_boxed_slice();
+    let expected_nirugu_entry = CompiledGlyph::Units {
+        isol: nirugu_slot.clone(),
+        init: nirugu_slot.clone(),
+        medi: nirugu_slot.clone(),
+        fina: nirugu_slot,
+    };
     let zcode_nirugu_glyphs = shaper.shape_glyphs("\u{186E}").unwrap();
     assert_eq!(zcode_nirugu_glyphs.len(), 1);
     assert_eq!(zcode_nirugu_glyphs[0].glyph_name.as_deref(), Some("Nirugu"));
-    assert_eq!(
-        zcode_nirugu_glyphs[0].entry,
-        CompiledGlyph::Control(WrittenUnit::Nirugu)
-    );
+    assert_eq!(zcode_nirugu_glyphs[0].entry, expected_nirugu_entry);
 
     // Stray `Tail` (`U+1866`) without a combinable predecessor falls back to `Nirugu:Control` with
     // exactly one `ChainPositionBreak` (`StrayZCodeTail`, no spurious `A:Fina` start break) and
@@ -4564,14 +4505,24 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
             norm.value
         );
     }
+    let nirugu_slot: Box<[PositionedWrittenUnit]> = vec![PositionedWrittenUnit::new(
+        WrittenUnit::Nirugu,
+        UnitPosition::Control,
+    )]
+    .into_boxed_slice();
+    let expected_nirugu_entry = CompiledGlyph::Units {
+        isol: nirugu_slot.clone(),
+        init: nirugu_slot.clone(),
+        medi: nirugu_slot.clone(),
+        fina: nirugu_slot,
+    };
     for nirugu_case in ["\u{E23E}", "\u{E2C1}\u{E26D}\u{E23E}\u{E326}\u{E268}"] {
         let glyphs = shaper.shape_glyphs(nirugu_case).unwrap();
         assert!(
             glyphs
                 .iter()
-                .any(|g| g.ch == '\u{E23E}'
-                    && g.entry == CompiledGlyph::Control(WrittenUnit::Nirugu)),
-            "expected Nirugu control in shape_glyphs({nirugu_case:?})"
+                .any(|g| g.ch == '\u{E23E}' && g.entry == expected_nirugu_entry),
+            "expected Nirugu units in shape_glyphs({nirugu_case:?})"
         );
         let pos = shaper.shape_positioned(nirugu_case).unwrap();
         assert!(pos.diagnostics.is_clean(), "{:?}", pos.diagnostics);
@@ -4716,15 +4667,27 @@ fn builtin_zcode_strict_codepoint_boundaries() {
         let s = ch.to_string();
         let glyphs = shaper.shape_glyphs(&s).unwrap();
         assert_eq!(glyphs.len(), 1);
+        assert!(
+            matches!(glyphs[0].entry, CompiledGlyph::Units { .. }),
+            "expected Units for {:?} (U+{:04X}), got {:?}",
+            shape,
+            ch as u32,
+            glyphs[0].entry
+        );
         if shape == ZCodeShape::Nirugu {
-            assert_eq!(glyphs[0].entry, CompiledGlyph::Control(WrittenUnit::Nirugu));
-        } else {
-            assert!(
-                matches!(glyphs[0].entry, CompiledGlyph::Units { .. }),
-                "expected Units for {:?} (U+{:04X}), got {:?}",
-                shape,
-                ch as u32,
-                glyphs[0].entry
+            let nirugu_slot: Box<[PositionedWrittenUnit]> = vec![PositionedWrittenUnit::new(
+                WrittenUnit::Nirugu,
+                UnitPosition::Control,
+            )]
+            .into_boxed_slice();
+            assert_eq!(
+                glyphs[0].entry,
+                CompiledGlyph::Units {
+                    isol: nirugu_slot.clone(),
+                    init: nirugu_slot.clone(),
+                    medi: nirugu_slot.clone(),
+                    fina: nirugu_slot,
+                }
             );
         }
         assert_eq!(
@@ -4973,7 +4936,6 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     unicode_profile.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::uniform("A:isol")),
-        control: String::new(),
         glyph_names: Vec::new(),
         codepoints: vec!["U+E234".to_owned(), "U+E2F1".to_owned()],
         probes: Vec::new(),
@@ -5007,9 +4969,9 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
         );
     }
 
-    // Literal `U+25CC` still reports `VisibleFvs` on Unicode profiles that map it.
+    // Literal `U+25CC` still reports `InvalidGlyph` on Unicode profiles that map it.
     let dotted = unicode_shaper.shape_positioned("\u{25CC}").unwrap();
-    assert_eq!(dotted.diagnostics.visible_fvs_count, 1);
+    assert_eq!(dotted.diagnostics.invalid_glyph_count, 1);
 
     // 2. Built-in `Shaper::menk_pua()` passes Unicode controls & letters verbatim standalone,
     //    and reports `CompiledGlyph::NotDef` in `shape_glyphs`.
@@ -5220,8 +5182,8 @@ fn unicode_single_control_emission_and_stray_mvs_cleanup() {
 /// Regression tests for PR #20 review findings:
 /// 1. Mixed unsupported + supported clusters (ornamental Birga + FVS / ZWJ) pass through cleanly;
 /// 2. Literal `U+25CC` produces 0 `NotDef`/`UnmappedGlyph` on profiles that don't map it (`menk-gb2010`,
-///    `noto-1x`), while still reporting `VisibleFvs` on profiles that map it (`utn57`, `baiti`);
-/// 3. A `Control(Zwnj)` glyph does not suppress `Mvs` fallback for `U+180E` / `U+202F`;
+///    `noto-1x`), while still reporting `InvalidGlyph` on profiles that map it (`utn57`, `baiti`);
+/// 3. A `Silent` glyph on `U+180E` / `U+202F` still emits `Mvs` cleanly from the Unicode input;
 /// 4. Sparse Z52 holes (`U+1869`, `U+1879`, `U+1886`, `U+18A9`) report `CompiledGlyph::NotDef` in
 ///    `shape_glyphs` and pass through verbatim with 0 `NotDef` on standalone `Shaper::builtin_zcode()`.
 #[test]
@@ -5263,7 +5225,7 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
 
     // 2. Literal `U+25CC`:
     //    - 0 `NotDef` / `UnmappedGlyph` on `menk-gb2010` and `noto-1x`;
-    //    - still reports `VisibleFvs` on `utn57` and `baiti`.
+    //    - still reports `InvalidGlyph` on `utn57` and `baiti`.
     let menk_gb2010 =
         Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_menk_gb2010()).unwrap();
     let baiti = Shaper::from_bytes(bytes, 0, &FontProfile::builtin_baiti()).unwrap();
@@ -5287,8 +5249,8 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
         let out = shaper.normalize_text("\u{25CC}").unwrap();
         assert_eq!(out.value, "\u{25CC}", "{name}: U+25CC passthrough");
         assert_eq!(
-            out.diagnostics.visible_fvs_count, 1,
-            "{name}: U+25CC must still report VisibleFvs: {:?}",
+            out.diagnostics.invalid_glyph_count, 1,
+            "{name}: U+25CC must still report InvalidGlyph: {:?}",
             out.diagnostics
         );
         assert_eq!(out.diagnostics.notdef_count, 0, "{name}: U+25CC notdef");
@@ -5298,9 +5260,9 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
         );
     }
 
-    // 3. A `Control(Zwnj)` glyph must not suppress `Mvs` fallback for `U+180E` / `U+202F`.
-    let zwnj_fallback_ttf = build_synthetic_ttf(
-        "SyntheticZwnjFallback",
+    // 3. A `Silent` glyph on `U+180E` / `U+202F` still emits `Mvs` cleanly from the Unicode input.
+    let mvs_silent_ttf = build_synthetic_ttf(
+        "SyntheticMvsSilent",
         &[
             SyntheticGlyphSpec {
                 cps: &[0x1820],
@@ -5310,17 +5272,16 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
             SyntheticGlyphSpec {
                 cps: &[0x180E, 0x202F],
                 has_ink: false,
-                post_name: Some("zwnj_control"),
+                post_name: Some("mvs_silent"),
             },
         ],
     );
-    let mut zwnj_fallback_profile = FontProfile::new("synthetic-zwnj-fallback");
-    zwnj_fallback_profile.rules.push(GlyphRuleSpec {
+    let mut mvs_silent_profile = FontProfile::new("synthetic-mvs-silent");
+    mvs_silent_profile.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new(
             "Aa:isol", "A:init", "A:medi", "A:fina",
         )),
-        control: String::new(),
         glyph_names: vec!["uni1820".to_owned()],
         codepoints: vec!["U+1820".to_owned()],
         probes: Vec::new(),
@@ -5328,24 +5289,22 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
         review: false,
         note: String::new(),
     });
-    zwnj_fallback_profile.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
+    mvs_silent_profile.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Silent,
         forms: None,
-        control: "Zwnj".to_owned(),
-        glyph_names: vec!["zwnj_control".to_owned()],
+        glyph_names: vec!["mvs_silent".to_owned()],
         codepoints: vec!["U+180E".to_owned(), "U+202F".to_owned()],
         probes: Vec::new(),
         gid: None,
         review: false,
         note: String::new(),
     });
-    let zwnj_fallback_shaper =
-        Shaper::from_bytes(zwnj_fallback_ttf, 0, &zwnj_fallback_profile).unwrap();
+    let mvs_silent_shaper = Shaper::from_bytes(mvs_silent_ttf, 0, &mvs_silent_profile).unwrap();
     for input in ["ᠠ\u{180E}ᠠᠠ", "ᠠ\u{202F}ᠠᠠ"] {
-        let pos = zwnj_fallback_shaper.shape_positioned(input).unwrap();
+        let pos = mvs_silent_shaper.shape_positioned(input).unwrap();
         assert!(
             pos.value.iter().any(|u| u.unit == WrittenUnit::Mvs),
-            "Control(Zwnj) glyph must not suppress Mvs fallback for {input:?}: {:?}",
+            "Silent glyph on MVS/NNBSP must still emit Mvs for {input:?}: {:?}",
             pos.value
         );
         assert!(
@@ -5507,21 +5466,17 @@ fn unified_narrow_space_mvs_across_all_engines() {
     let zcode = Shaper::builtin_zcode();
     let utn57 = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
 
-    // A Unicode font profile whose `U+202F` is mapped to `Passthrough` (no `Control(Mvs)` rule),
-    // exercising `fallback_control` when `!was_in_mongolian` (e.g. `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`).
-    let mut passthrough_202f_prof = FontProfile::builtin_utn57();
-    for rule in &mut passthrough_202f_prof.rules {
-        if rule.codepoints.iter().any(|cp| cp == "U+202F")
+    // A Unicode font profile whose `U+202F` rule is removed (unmapped zero-ink glyph),
+    // verifying `emit_mvs` still emits `Token::Mvs` when `!was_in_mongolian` (e.g. `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`).
+    let mut unmapped_202f_prof = FontProfile::builtin_utn57();
+    unmapped_202f_prof.rules.retain(|rule| {
+        !(rule.codepoints.iter().any(|cp| cp == "U+202F")
             || rule
                 .glyph_names
                 .iter()
-                .any(|n| n.eq_ignore_ascii_case("uni202F") || n.eq_ignore_ascii_case("nnbsp"))
-        {
-            rule.kind = RuleKind::Passthrough;
-            rule.control.clear();
-        }
-    }
-    let uni_passthrough_202f = Shaper::from_bytes(noto_bytes(), 0, &passthrough_202f_prof).unwrap();
+                .any(|n| n.eq_ignore_ascii_case("uni202F") || n.eq_ignore_ascii_case("nnbsp")))
+    });
+    let uni_passthrough_202f = Shaper::from_bytes(noto_bytes(), 0, &unmapped_202f_prof).unwrap();
 
     // 1. Post-bracket / post-digit / standalone suffix (`!in_mongolian` before narrow space):
     //    - Menk PUA: `《ᠮᠣᠩᠭᠣᠯ》\u{E263}ᠤᠨ` (`U+E259` / `U+E25A` are PUA `《`/`》`)
@@ -5998,7 +5953,6 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
-        control: String::new(),
         glyph_names: vec!["uni1820".to_owned()],
         codepoints: vec!["U+1820".to_owned()],
         probes: Vec::new(),
@@ -6009,7 +5963,6 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
-        control: String::new(),
         glyph_names: vec!["uni182A".to_owned()],
         codepoints: vec!["U+182A".to_owned()],
         probes: Vec::new(),
@@ -6018,9 +5971,8 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
         note: String::new(),
     });
     synth_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
-        forms: None,
-        control: "Nirugu".to_owned(),
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("Nirugu:control")),
         glyph_names: vec!["uni180A".to_owned()],
         codepoints: vec!["U+180A".to_owned()],
         probes: Vec::new(),
@@ -6029,9 +5981,8 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
         note: String::new(),
     });
     synth_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
+        kind: RuleKind::Silent,
         forms: None,
-        control: "Mvs".to_owned(),
         glyph_names: vec!["uni180E".to_owned()],
         codepoints: vec!["U+180E".to_owned()],
         probes: Vec::new(),
@@ -6042,7 +5993,6 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Silent,
         forms: None,
-        control: String::new(),
         glyph_names: vec!["uni200C".to_owned(), "uni200D".to_owned()],
         codepoints: vec!["U+200C".to_owned(), "U+200D".to_owned()],
         probes: Vec::new(),
@@ -6180,7 +6130,6 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     notdef_zwnj_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
-        control: String::new(),
         glyph_names: vec!["uni1820".to_owned()],
         codepoints: vec!["U+1820".to_owned()],
         probes: Vec::new(),
@@ -6191,7 +6140,6 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     notdef_zwnj_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
-        control: String::new(),
         glyph_names: vec!["uni182A".to_owned()],
         codepoints: vec!["U+182A".to_owned()],
         probes: Vec::new(),
@@ -6264,7 +6212,6 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
-        control: String::new(),
         glyph_names: vec!["uni1820".to_owned()],
         codepoints: vec!["U+1820".to_owned()],
         probes: Vec::new(),
@@ -6275,7 +6222,6 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Units,
         forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
-        control: String::new(),
         glyph_names: vec!["uni182A".to_owned()],
         codepoints: vec!["U+182A".to_owned()],
         probes: Vec::new(),
@@ -6284,9 +6230,8 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
         note: String::new(),
     });
     synth_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
-        forms: None,
-        control: "Nirugu".to_owned(),
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::uniform("Nirugu:control")),
         glyph_names: vec!["uni180A".to_owned()],
         codepoints: vec!["U+180A".to_owned()],
         probes: Vec::new(),
@@ -6295,9 +6240,8 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
         note: String::new(),
     });
     synth_prof.rules.push(GlyphRuleSpec {
-        kind: RuleKind::Control,
+        kind: RuleKind::Silent,
         forms: None,
-        control: "Mvs".to_owned(),
         glyph_names: vec!["uni180E".to_owned()],
         codepoints: vec!["U+180E".to_owned()],
         probes: Vec::new(),
@@ -6308,7 +6252,6 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
     synth_prof.rules.push(GlyphRuleSpec {
         kind: RuleKind::Silent,
         forms: None,
-        control: String::new(),
         glyph_names: vec!["uni200C".to_owned(), "uni200D".to_owned()],
         codepoints: vec!["U+200C".to_owned(), "U+200D".to_owned()],
         probes: Vec::new(),
@@ -6941,7 +6884,6 @@ fn pool_union_notdef_attribution_across_encodings_and_broken_font() {
         forms: Some(PositionalForms::new(
             "Aa:isol", "A:init", "A:medi", "A:fina",
         )),
-        control: String::new(),
         glyph_names: vec!["uni1820".to_owned()],
         codepoints: vec!["U+1820".to_owned()],
         probes: Vec::new(),
@@ -6982,4 +6924,116 @@ fn pool_union_notdef_attribution_across_encodings_and_broken_font() {
         .unwrap();
     assert_eq!(b_rank.total_diagnostics.notdef_count, 1);
     assert_eq!(b_rank.defective_lines, 1);
+}
+
+/// Focused contract test for the 3-variant `RuleKind` (`Units` / `Silent` / `Invalid`),
+/// `Nirugu:control` slot validation, `DiagnosticIssue::InvalidGlyph`, and all 6 built-in profiles.
+#[test]
+fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
+    use mongol_font_shaper::profile::parse_letter_slot_units;
+
+    // 1. Slot parser accepts `"Nirugu:control"` and rejects every disallowed control/position combo.
+    assert_eq!(
+        parse_letter_slot_units("Nirugu:control", "isol").unwrap(),
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::Nirugu,
+            UnitPosition::Control
+        )]
+        .into_boxed_slice()
+    );
+    for bad in [
+        "Mvs:control",
+        "Mvs",
+        "Zwj:control",
+        "Zwnj:control",
+        "Zwj",
+        "Zwnj",
+        "Nirugu:isol",
+        "Nirugu:init",
+        "Nirugu:medi",
+        "Nirugu:fina",
+        "A:control",
+        "B:control",
+    ] {
+        assert!(
+            parse_letter_slot_units(bad, "medi").is_err(),
+            "slot parser must reject {bad:?}"
+        );
+    }
+
+    // 2. All 6 built-in profiles compile cleanly against the bundled font, carry only valid
+    //    3-variant rules (`Units` / `Silent` / `Invalid`), and handle Nirugu/MVS/NNBSP/ZWNJ/ZWJ.
+    let bytes = noto_bytes();
+    for id in FontProfile::builtin_ids() {
+        let profile = FontProfile::builtin_by_id(id)
+            .unwrap_or_else(|| panic!("missing built-in profile {id}"));
+        assert!(
+            profile.rules.iter().any(|r| {
+                r.kind == RuleKind::Units
+                    && r.forms.as_ref() == Some(&PositionalForms::uniform("Nirugu:control"))
+            }),
+            "{id}: expected at least one Nirugu:control Units rule"
+        );
+        let shaper = Shaper::from_bytes(bytes.clone(), 0, &profile)
+            .unwrap_or_else(|err| panic!("{id}: failed to compile profile: {err}"));
+        assert!(
+            shaper.bound_rule_count() > 0,
+            "{id}: expected bound rules on bundled font"
+        );
+    }
+
+    // 3. `utn57` end-to-end checks for Nirugu, MVS, NNBSP, ZWNJ, ZWJ, and InvalidGlyph (U+25CC & invalid FVS).
+    let utn57 = Shaper::from_bytes(bytes, 0, &FontProfile::builtin_utn57()).unwrap();
+
+    let nirugu_glyphs = utn57.shape_glyphs("\u{180A}").unwrap();
+    let nirugu_slot: Box<[PositionedWrittenUnit]> = vec![PositionedWrittenUnit::new(
+        WrittenUnit::Nirugu,
+        UnitPosition::Control,
+    )]
+    .into_boxed_slice();
+    assert_eq!(
+        nirugu_glyphs[0].entry,
+        CompiledGlyph::Units {
+            isol: nirugu_slot.clone(),
+            init: nirugu_slot.clone(),
+            medi: nirugu_slot.clone(),
+            fina: nirugu_slot,
+        }
+    );
+
+    let mvs_glyphs = utn57.shape_glyphs("\u{180E}").unwrap();
+    assert_eq!(mvs_glyphs[0].entry, CompiledGlyph::Silent);
+
+    let nnbsp_glyphs = utn57.shape_glyphs("\u{202F}").unwrap();
+    assert_eq!(nnbsp_glyphs[0].entry, CompiledGlyph::Silent);
+
+    for (input, expected_units) in [
+        ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
+        ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
+        ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("\u{200D}ᠠᠨ", "Zwj+A+A"),
+    ] {
+        let out = utn57.shape_units_str(input).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.value, expected_units, "{input:?}");
+    }
+
+    let dotted = utn57.normalize_text("\u{25CC}").unwrap();
+    assert_eq!(dotted.diagnostics.invalid_glyph_count, 1);
+    assert!(matches!(
+        dotted.diagnostics.issues.as_slice(),
+        [DiagnosticIssue::InvalidGlyph { cluster: 0, .. }]
+    ));
+
+    let bad_fvs = utn57.normalize_text("\u{182A}\u{180B}").unwrap();
+    assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
+    assert!(matches!(
+        bad_fvs.diagnostics.issues.as_slice(),
+        [DiagnosticIssue::InvalidGlyph { cluster: 1, .. }]
+    ));
 }

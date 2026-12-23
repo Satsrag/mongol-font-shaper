@@ -73,34 +73,28 @@ impl PositionalForms {
     }
 }
 
-/// How a single glyph contributes to the shaped stream.
-/// 单个 Glyph 在塑形结果流中的语义动作。
+/// How a single glyph contributes to the shaped stream in a [`FontProfile`].
+/// [`FontProfile`] 中单个 Glyph 在塑形结果流中的语义动作。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
-    /// Letter or ligature glyph with 4 non-empty [`PositionalForms`] slots (`isol`, `init`, `medi`, `fina`).
-    /// 产出带位置蒙古文字形单元的字母/合字字形（具备完整的 `isol`/`init`/`medi`/`fina` 四槽位非空映射）。
+    /// Letter, ligature, or visible `Nirugu` (`"Nirugu:control"`) glyph with 4 non-empty
+    /// [`PositionalForms`] slots (`isol`, `init`, `medi`, `fina`).
+    /// 产出带位置蒙古文字形单元的字母/合字或可见延音符 `Nirugu`（`"Nirugu:control"`）字形
+    /// （具备完整的 `isol`/`init`/`medi`/`fina` 四槽位非空映射）。
     Units,
 
-    /// Non-positional structural Mongolian control glyph (`Mvs`, `Nirugu`, or `Zwnj`).
-    /// 非位置性的蒙古文结构控制字形（`Mvs`、`Nirugu` 或 `Zwnj`）。
-    Control,
-
-    /// Zero-ink / consumed helper glyph (e.g. effective zero-width `FVS1` in Oyun/Menk2023, consumed joiner).
-    /// 已被正常消费的零宽辅助字形（如 Oyun/Menk2023 中合法生效后保留的零宽 `FVS1`、内部静默标记等）。
+    /// Zero-ink / consumed helper or control glyph (`FVS1–FVS4`, `ZWNJ`, `ZWJ`, `MVS`, `NNBSP`,
+    /// internal `marker.*`, `nirugu.extend`, `nirugu.ignored`, etc.).
+    /// 已被正常消费的零宽辅助或控制字形（如生效 `FVS1–FVS4`、`ZWNJ`、`ZWJ`、`MVS`、`NNBSP`、
+    /// 内部 `marker.*`、`nirugu.extend`、`nirugu.ignored` 等）。
     Silent,
 
-    /// Non-Mongolian character or punctuation/whitespace to preserve verbatim from input text.
-    /// 原样保留原始输入字符的非蒙文字形（如空格、标点、数字、汉字、拉丁字母等）。
-    Passthrough,
-
-    /// Visible unconsumed FVS or dotted-circle error glyph (`U+25CC` / invalid FVS box).
-    /// 可见的未消化 FVS 虚线圆圈或错码占位字形（触发错码诊断扣分）。
-    VisibleFvs,
-
-    /// `.notdef` missing-glyph tofu box.
-    /// `.notdef` 缺字豆腐块（触发缺字诊断扣分）。
-    NotDef,
+    /// Known error / invalid-input glyph emitted by the font (e.g. `U+25CC` dotted circle or
+    /// visible unconsumed FVS/control boxes), counted as [`DiagnosticIssue::InvalidGlyph`](crate::DiagnosticIssue::InvalidGlyph).
+    /// 字体吐出的已知非法输入/错误占位字形（如 `U+25CC` 虚线圆圈、可见未消化 FVS/控制符方框），
+    /// 计入 [`DiagnosticIssue::InvalidGlyph`](crate::DiagnosticIssue::InvalidGlyph) 诊断异常。
+    Invalid,
 }
 
 /// Shorthand shaping probe that dynamically locates a glyph ID in fonts stripped of `post` names
@@ -135,16 +129,13 @@ pub struct GlyphRuleSpec {
     pub kind: RuleKind,
 
     /// Four non-empty `PositionedWrittenUnit` sequence slots (`isol`, `init`, `medi`, `fina`)
-    /// required when `kind == RuleKind::Units` (e.g. `isol: "O:init", init: "O:init", medi: "O:medi", fina: "O:medi"`).
+    /// required when `kind == RuleKind::Units` (e.g. `isol: "O:init", init: "O:init", medi: "O:medi", fina: "O:medi"`
+    /// or uniform `"Nirugu:control"` for visible `Nirugu`).
     ///
-    /// 当 `kind == RuleKind::Units` 时必填的四槽位（`isol`/`init`/`medi`/`fina`）非空带位置字形单元映射。
+    /// 当 `kind == RuleKind::Units` 时必填的四槽位（`isol`/`init`/`medi`/`fina`）非空带位置字形单元映射
+    /// （可见延音符 `Nirugu` 在四个槽位均填写 `"Nirugu:control"`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forms: Option<PositionalForms>,
-
-    /// Structural control unit name (`"Mvs"`, `"Nirugu"`, or `"Zwnj"`) required when `kind == RuleKind::Control`.
-    /// 当 `kind == RuleKind::Control` 时必填的控制单元名称（`"Mvs"`、`"Nirugu"` 或 `"Zwnj"`）。
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub control: String,
 
     /// Candidate `post` / `CFF` glyph names (e.g. `["uni1820.Aa.fina", "u1820.Aa.fina"]`).
     /// 候选 `post` 或 `CFF` 字形名列表（同家族字体共享）。
@@ -273,12 +264,27 @@ impl FontProfile {
     }
 }
 
-/// O(1) runtime entry indexed by `GlyphId` after binding a [`FontProfile`] to a [`Font`].
-/// 将 [`FontProfile`] 绑定到具体 [`Font`] 后生成的按 `GlyphId` 下标 O(1) 访问的运行时条目。
+/// O(1) runtime entry indexed by `GlyphId` after binding a [`FontProfile`] to a [`Font`]
+/// (or describing a single codepoint in built-in zero-font shapers' [`Shaper::shape_glyphs`](crate::Shaper::shape_glyphs)).
+///
+/// External-font [`FontProfile`] rules only ever compile to [`CompiledGlyph::Units`],
+/// [`CompiledGlyph::Silent`], or [`CompiledGlyph::Invalid`]; `GID #0` is [`CompiledGlyph::NotDef`],
+/// and unmapped external-font GIDs are [`CompiledGlyph::Unmapped`]. [`CompiledGlyph::Control`] and
+/// [`CompiledGlyph::Passthrough`] are emitted solely by built-in zero-font shapers (`menk-pua` and
+/// `zcode`) when inspecting `Nnbsp` or mapped punctuation via `shape_glyphs`.
+///
+/// 将 [`FontProfile`] 绑定到具体 [`Font`] 后生成的按 `GlyphId` 下标 O(1) 访问的运行时条目
+/// （也用于内置免字体引擎的 [`Shaper::shape_glyphs`](crate::Shaper::shape_glyphs) 单码位描述）。
+///
+/// 外部字体 [`FontProfile`] 规则只会编译为 [`CompiledGlyph::Units`]、[`CompiledGlyph::Silent`]
+/// 或 [`CompiledGlyph::Invalid`]；`GID #0` 固定为 [`CompiledGlyph::NotDef`]，未覆盖字形为
+/// [`CompiledGlyph::Unmapped`]。[`CompiledGlyph::Control`] 与 [`CompiledGlyph::Passthrough`]
+/// 仅由内置免字体引擎（`menk-pua` 与 `zcode`）在 `shape_glyphs` 中描述 `Nnbsp` 或映射标点时产出。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledGlyph {
-    /// Emits positioned written units selected from 4 non-empty subchain slots (`isol`, `init`, `medi`, `fina`).
-    /// 按词内连写位置槽位（`isol`/`init`/`medi`/`fina`）择一产出非空的蒙古文字形单元序列。
+    /// Emits positioned written units selected from 4 non-empty subchain slots (`isol`, `init`, `medi`, `fina`),
+    /// including visible `Nirugu` (`"Nirugu:control"`).
+    /// 按词内连写位置槽位（`isol`/`init`/`medi`/`fina`）择一产出非空的蒙古文字形单元序列（含可见 `Nirugu:control`）。
     Units {
         /// Emitted at standalone slot `(!connects_left, !connects_right)` / 孤立槽位字形单元序列。
         isol: Box<[PositionedWrittenUnit]>,
@@ -289,20 +295,20 @@ pub enum CompiledGlyph {
         /// Emitted at final slot `(connects_left, !connects_right)` / 词尾槽位字形单元序列。
         fina: Box<[PositionedWrittenUnit]>,
     },
-    /// Non-positional structural Mongolian control (`Mvs`, `Nirugu`, or `Zwnj`).
-    /// 结构控制符字形（`Mvs`、`Nirugu` 或 `Zwnj`）。
+    /// Structural control codepoint description emitted only by built-in zero-font shapers' `shape_glyphs` (`Mvs`).
+    /// 仅由内置免字体引擎在 `shape_glyphs` 中产出的结构控制码位描述（如 `Mvs`）。
     Control(WrittenUnit),
-    /// Consumed silent helper glyph.
-    /// 已被正常消化的静默零宽辅助字形。
+    /// Consumed silent helper or control glyph.
+    /// 已被正常消化的静默零宽辅助或控制字形。
     Silent,
-    /// Preserves original input character(s) verbatim.
-    /// 原样透传输入字符（空格、标点、外文等）。
+    /// Mapped punctuation description emitted only by built-in zero-font shapers' `shape_glyphs`.
+    /// 仅由内置免字体引擎在 `shape_glyphs` 中产出的映射标点透传描述。
     Passthrough,
-    /// Visible unconsumed FVS / dotted-circle placeholder defect.
-    /// 可见的未消化 FVS 虚线圆圈或报错占位符。
-    VisibleFvs,
-    /// `.notdef` missing glyph box.
-    /// `.notdef` 缺字豆腐块。
+    /// Known invalid-input / error placeholder glyph (e.g. `U+25CC` dotted circle or visible unconsumed FVS box).
+    /// 已知非法输入/错误占位字形（如 `U+25CC` 虚线圆圈或可见未消化 FVS 报错方框）。
+    Invalid,
+    /// `.notdef` missing glyph box (`GID #0` in external fonts or out-of-table codepoints in built-in shapers).
+    /// `.notdef` 缺字豆腐块（外部字体的 `GID #0` 或内置码表之外的字符）。
     NotDef,
     /// Glyph not covered by any explicit rule; runtime inspects ink & codepoint to classify as passthrough or defect.
     /// 未被规则显式覆盖的字形；运行时根据是否有笔墨轮廓及码位判断透传或告警。
@@ -436,23 +442,47 @@ pub fn parse_codepoint_str(text: &str) -> Result<u32, Error> {
     })
 }
 
-/// Parse a non-empty letter-only positioned unit sequence for one slot (`isol` / `init` / `medi` / `fina`).
-/// 解析单个位置槽位（`isol`/`init`/`medi`/`fina`）的非空字母字形单元序列（拒绝在槽位中混入控制符）。
+/// Parse a non-empty positioned unit sequence for one slot (`isol` / `init` / `medi` / `fina`) of
+/// [`RuleKind::Units`].
+///
+/// Allows letter units with positional suffixes (`isol` / `init` / `medi` / `fina`) as well as
+/// visible `Nirugu` specifically with `UnitPosition::Control` (`"Nirugu:control"`). Rejects
+/// `Mvs`, `Zwj`, `Zwnj`, any non-`Nirugu` unit with `:control`, and `Nirugu` with any non-`Control`
+/// position (such as `Nirugu:init`).
+///
+/// 解析 [`RuleKind::Units`] 单个位置槽位（`isol`/`init`/`medi`/`fina`）的非空带位置字形单元序列。
+/// 允许带位置后缀的字母单元，以及明确使用 `UnitPosition::Control` 的可见延音符 `Nirugu`（`"Nirugu:control"`）；
+/// 拒绝 `Mvs`、`Zwj`、`Zwnj`、非 `Nirugu` 的 `:control` 单元以及非 `Control` 位置的 `Nirugu`（如 `Nirugu:init`）。
 pub fn parse_letter_slot_units(
     spec: &str,
     slot_name: &str,
 ) -> Result<Box<[PositionedWrittenUnit]>, Error> {
-    let list = parse_positioned_unit_list(spec).map_err(|_| Error::InvalidUnitToken {
-        token: spec.to_owned(),
-        reason: format!(
-            "slot '{slot_name}' in RuleKind::Units must be non-empty / Units 规则的 '{slot_name}' 槽位不能为空"
-        ),
+    let list = parse_positioned_unit_list(spec).map_err(|err| {
+        if spec.trim().is_empty() {
+            Error::InvalidUnitToken {
+                token: spec.to_owned(),
+                reason: format!(
+                    "slot '{slot_name}' in RuleKind::Units must be non-empty / Units 规则的 '{slot_name}' 槽位不能为空"
+                ),
+            }
+        } else {
+            err
+        }
     })?;
     for u in &list {
-        if u.position == UnitPosition::Control
+        if u.unit == WrittenUnit::Nirugu {
+            if u.position != UnitPosition::Control {
+                return Err(Error::InvalidUnitToken {
+                    token: spec.to_owned(),
+                    reason: format!(
+                        "Nirugu in slot '{slot_name}' must use ':control' position ('Nirugu:control') / 槽位 '{slot_name}' 中的 Nirugu 必须使用 ':control' 位置（'Nirugu:control'）"
+                    ),
+                });
+            }
+        } else if u.position == UnitPosition::Control
             || matches!(
                 u.unit,
-                WrittenUnit::Mvs | WrittenUnit::Nirugu | WrittenUnit::Zwj | WrittenUnit::Zwnj
+                WrittenUnit::Mvs | WrittenUnit::Zwj | WrittenUnit::Zwnj
             )
         {
             return Err(Error::InvalidUnitToken {
@@ -466,24 +496,6 @@ pub fn parse_letter_slot_units(
         }
     }
     Ok(list.into_boxed_slice())
-}
-
-/// Parse a structural control unit name (`"Mvs"` or `"Nirugu"`, plus legacy `"Zwnj"` accepted as a
-/// subchain-break compatibility alias for pre-0.5.0 draft profiles).
-/// 解析结构控制符单元名（标准 `"Mvs"` 或 `"Nirugu"`，同时兼容旧版草稿中的 `"Zwnj"` 断连规则）。
-pub fn parse_control_unit_token(spec: &str) -> Result<WrittenUnit, Error> {
-    let trimmed = spec.trim();
-    let unit = parse_unit_name(trimmed, spec)?;
-    match unit {
-        WrittenUnit::Mvs | WrittenUnit::Nirugu | WrittenUnit::Zwnj => Ok(unit),
-        other => Err(Error::InvalidUnitToken {
-            token: spec.to_owned(),
-            reason: format!(
-                "RuleKind::Control expects Mvs or Nirugu, got '{}' / Control 规则仅允许 Mvs 或 Nirugu",
-                other.as_str()
-            ),
-        }),
-    }
 }
 
 /// Extract a human-readable font identifier (PostScript name preferred, then full/family name).
@@ -612,11 +624,11 @@ pub fn compile_profile_for_font(
                 {
                     continue;
                 }
-                // Smart FVS guard: if a rule marks an FVS glyph as `VisibleFvs`, verify whether this specific font
-                // actually draws ink on it; zero-ink effective FVS markers become `Silent`.
-                // 智能 FVS 保护：若某字形被标为未消费 FVS，但在当前字体中实际无任何笔墨轮廓（零宽），自动降级为 `Silent`。
+                // Smart invalid-glyph guard: if a rule marks a glyph as `Invalid`, verify whether this specific font
+                // actually draws ink on it; zero-ink effective FVS/control markers downgrade to `Silent`.
+                // 智能非法字形保护：若某字形被标为 `Invalid`，但在当前字体中实际无任何笔墨轮廓（零宽），自动降级为 `Silent`。
                 let final_entry = match &compiled {
-                    CompiledGlyph::VisibleFvs
+                    CompiledGlyph::Invalid
                         if !glyph_has_ink(font, GlyphId::new(u32::from(gid))) =>
                     {
                         CompiledGlyph::Silent
@@ -660,14 +672,8 @@ fn build_compiled_glyph(spec: &GlyphRuleSpec) -> Result<CompiledGlyph, Error> {
                 fina: parse_letter_slot_units(&forms.fina, "fina")?,
             })
         }
-        RuleKind::Control => {
-            let unit = parse_control_unit_token(&spec.control)?;
-            Ok(CompiledGlyph::Control(unit))
-        }
         RuleKind::Silent => Ok(CompiledGlyph::Silent),
-        RuleKind::Passthrough => Ok(CompiledGlyph::Passthrough),
-        RuleKind::VisibleFvs => Ok(CompiledGlyph::VisibleFvs),
-        RuleKind::NotDef => Ok(CompiledGlyph::NotDef),
+        RuleKind::Invalid => Ok(CompiledGlyph::Invalid),
     }
 }
 

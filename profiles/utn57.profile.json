@@ -10293,7 +10293,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "fvs1"
       ],
@@ -10335,7 +10335,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "fvs2"
       ],
@@ -10377,7 +10377,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "fvs3"
       ],
@@ -10419,7 +10419,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "fvs4"
       ],
@@ -10444,15 +10444,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "mvs"
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "mvs.narrow"
       ],
@@ -10478,15 +10476,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "mvs.nominal"
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "mvs.wide"
       ],
@@ -10512,8 +10508,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "nirugu"
       ],
@@ -10571,8 +10572,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "nnbsp"
       ]
@@ -10621,7 +10621,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "uni25CC"
       ]

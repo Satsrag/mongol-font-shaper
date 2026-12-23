@@ -918,12 +918,6 @@ impl BuiltinTable for MenkPua {
     }
 
     fn describe_letters(shapes: Self::Letters) -> (String, CompiledGlyph) {
-        if shapes == [MenkShape::Nirugu] {
-            return (
-                "Nirugu".to_owned(),
-                CompiledGlyph::Control(WrittenUnit::Nirugu),
-            );
-        }
         let names: Vec<_> = shapes.iter().map(|s| s.name()).collect();
         let letters: Vec<_> = shapes
             .iter()

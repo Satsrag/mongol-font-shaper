@@ -46,8 +46,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "MSC"
       ],
@@ -172,8 +171,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "NIRUGU"
       ],
@@ -268,8 +272,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "MVS"
       ],
@@ -318,36 +321,61 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "nirugu0"
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "nirugu1"
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "nirugu2"
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "nirugu3"
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "nirugu4"
       ]
@@ -16059,7 +16087,7 @@
       ]
     },
     {
-      "kind": "visible_fvs",
+      "kind": "invalid",
       "glyph_names": [
         "FVS4"
       ]

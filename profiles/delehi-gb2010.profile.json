@@ -16,16 +16,26 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A.nirugu",
         "uni180A.nirugu"
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A.nirugu_00",
         "uni180A.nirugu_00"
@@ -40,8 +50,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A.nirugu_10",
         "uni180A.nirugu_10"
@@ -56,8 +71,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A.nirugu_20",
         "uni180A.nirugu_20"
@@ -72,8 +92,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A.nirugu_30",
         "uni180A.nirugu_30"
@@ -88,8 +113,13 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": [
         "u180A.nirugu_31",
         "uni180A.nirugu_31"
@@ -197,16 +227,14 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "u180E.mvs",
         "uni180E.mvs"
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "u180E.mvs_00",
         "uni180E.mvs_00"
@@ -233,8 +261,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "u180F.msc",
         "uni180F.msc"
@@ -248,8 +275,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "u180F.msc_00",
         "uni180F.msc_00"
@@ -19642,8 +19668,7 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
+      "kind": "silent",
       "glyph_names": [
         "uni202F.msc"
       ],

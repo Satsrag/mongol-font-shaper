@@ -15,7 +15,6 @@ use harfrust::{
     shape, Buffer, BufferFlags, ClusterLevel, Direction, Font, Script, ShapeOptions, ShapePlan,
     ShaperFont,
 };
-use mongol_norm::WrittenUnit;
 
 use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
 use super::{ShapedGlyphRecord, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ};
@@ -181,8 +180,8 @@ fn shape_group<'a>(
     if text.iter().any(|&ch| !is_supported_char(ch)) {
         gap.reset();
         for &(gid, _) in group.glyphs {
-            if matches!(cf.table.get(gid as usize), Some(CompiledGlyph::VisibleFvs)) {
-                builder.report().push(DiagnosticIssue::VisibleFvs {
+            if matches!(cf.table.get(gid as usize), Some(CompiledGlyph::Invalid)) {
+                builder.report().push(DiagnosticIssue::InvalidGlyph {
                     cluster: group.start,
                     glyph_id: gid,
                 });
@@ -209,33 +208,22 @@ fn shape_group<'a>(
     let was_in_mongolian = builder.in_mongolian();
     let first = text[0];
 
-    // `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) still emit `Token::Mvs`
-    // even if the font produced a silent/passthrough glyph or merged `MVS + A` into one letter
-    // glyph. Only emit the fallback when `group.glyphs` did not already emit a leading `Mvs`.
+    // `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) emit `Token::Mvs` directly
+    // from the Unicode input before walking `group.glyphs`. Because `MVS`/`NNBSP` glyphs in
+    // profiles are `Silent`, the glyph loop never emits a duplicate `Token::Mvs`, while an
+    // `MVS + A` ligature cluster still emits `Token::Mvs` followed by the `A` letter token.
     //
-    // 对于 `U+180E`（MVS）/ `U+202F`（NNBSP），只要处于蒙文 run 内或字体 `cmap` 有映射，
-    // 即使字体产出静默/透传字形，或把 `MVS + A` 合并为单个字母字形，仍应输出 `Token::Mvs`：
-    // 若 `group.glyphs` 产出的第一个有效 token 不是 `Mvs`（如全为静默/透传字形，或直接先
-    // 吐出了合并后的字母），就在循环前补发一个兜底的 `Token::Mvs`。
+    // 对于 `U+180E`（MVS）/ `U+202F`（NNBSP），只要处于蒙文 run 内或字体 `cmap` 有映射，就在遍历
+    // `group.glyphs` 前直接由 Unicode 输入发出 `Token::Mvs`。由于 profile 中 `MVS`/`NNBSP` 字形均为
+    // `Silent`，字形循环不会重复发出 `Token::Mvs`，同时 `MVS + A` 合字 cluster 仍会依次发出
+    // `Token::Mvs` 与 `A` 字母 token。
     let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
         matches!(
             cf.table.get(gid as usize).unwrap_or(&NOT_DEF),
             CompiledGlyph::NotDef
         )
     });
-    let needs_mvs_fallback = matches!(first, MVS | NNBSP) && (was_in_mongolian || !has_notdef);
-    let has_leading_mvs = needs_mvs_fallback
-        && group
-            .glyphs
-            .iter()
-            .find_map(
-                |&(gid, _)| match cf.table.get(gid as usize).unwrap_or(&NOT_DEF) {
-                    CompiledGlyph::Control(u) => Some(*u == WrittenUnit::Mvs),
-                    CompiledGlyph::Units { .. } => Some(false),
-                    _ => None,
-                },
-            )
-            .unwrap_or(false);
+    let emit_mvs = matches!(first, MVS | NNBSP) && (was_in_mongolian || !has_notdef);
 
     let (leading, trailing) = split_cluster_format(text);
     let mut has_token = false;
@@ -247,7 +235,7 @@ fn shape_group<'a>(
         gap.push_token(builder.tokens(range.clone()), token);
     };
 
-    if needs_mvs_fallback && !has_leading_mvs {
+    if emit_mvs {
         emit_token(Token::Mvs(group.start), builder, gap);
     }
 
@@ -270,11 +258,11 @@ fn shape_group<'a>(
     if in_run {
         if !has_token {
             // Keep `FVS`/`ZWNJ`/`ZWJ` and silent glyphs inside the open Mongolian run without
-            // emitting tokens (including legacy `Control(Zwnj)`, `NotDef`, `Unmapped`, or
-            // `Passthrough` glyphs for `ZWNJ`).
+            // emitting tokens (including `NotDef` or `Unmapped` glyphs when a font lacks `U+200C`
+            // in `cmap`).
             //
-            // 把 `FVS`/`ZWNJ`/`ZWJ` 与静默字形留在当前蒙文 run 内，不产生 token（包括旧式
-            // `ZWNJ` 对应的 `Control(Zwnj)`、`NotDef`、`Unmapped` 或 `Passthrough` 字形）。
+            // 把 `FVS`/`ZWNJ`/`ZWJ` 与静默字形留在当前蒙文 run 内，不产生 token（包括字体 `cmap`
+            // 缺少 `U+200C` 时 `ZWNJ` 产出的 `NotDef` 或 `Unmapped` 字形）。
             builder.extend_silently(range);
             gap.feed_slice(leading, builder.last_token_mut());
         }
@@ -308,8 +296,6 @@ fn glyph_token<'a>(entry: &'a CompiledGlyph, cluster: usize) -> Option<Token<'a>
             joins_right: false,
             defect: None,
         })),
-        CompiledGlyph::Control(WrittenUnit::Mvs) => Some(Token::Mvs(cluster)),
-        CompiledGlyph::Control(WrittenUnit::Nirugu) => Some(Token::Letter(Letter::nirugu(cluster))),
         _ => None,
     }
 }
@@ -325,7 +311,7 @@ fn glyph_issue(
     first: char,
 ) -> Option<DiagnosticIssue> {
     match entry {
-        CompiledGlyph::VisibleFvs => Some(DiagnosticIssue::VisibleFvs {
+        CompiledGlyph::Invalid => Some(DiagnosticIssue::InvalidGlyph {
             cluster,
             glyph_id: gid,
         }),
@@ -440,7 +426,7 @@ fn is_format_char(ch: char) -> bool {
 mod tests {
     use std::ops::Range;
 
-    use mongol_norm::{PositionedWrittenUnit, UnitPosition};
+    use mongol_norm::{PositionedWrittenUnit, UnitPosition, WrittenUnit};
 
     use super::super::run::Run;
     use super::*;
@@ -454,6 +440,18 @@ mod tests {
                 PositionedWrittenUnit::new(unit, UnitPosition::Medi),
                 PositionedWrittenUnit::new(unit, UnitPosition::Fina),
             ]),
+            joins_left: false,
+            joins_right: false,
+            defect: None,
+        })
+    }
+
+    fn nirugu_token(cluster: usize) -> Token<'static> {
+        Token::Letter(Letter {
+            cluster,
+            slots: Slots::Single(
+                [PositionedWrittenUnit::new(WrittenUnit::Nirugu, UnitPosition::Control); 4],
+            ),
             joins_left: false,
             joins_right: false,
             defect: None,
@@ -678,7 +676,7 @@ mod tests {
                 &[
                     (0..1, vec![a(0)]),
                     (1..2, vec![]),
-                    (2..3, vec![Token::Letter(Letter::nirugu(2))]),
+                    (2..3, vec![nirugu_token(2)]),
                 ]
             ),
             vec![(false, false), (false, false)]
@@ -688,7 +686,7 @@ mod tests {
             letter_joins(
                 &chars,
                 &[
-                    (0..1, vec![Token::Letter(Letter::nirugu(0))]),
+                    (0..1, vec![nirugu_token(0)]),
                     (1..2, vec![]),
                     (2..3, vec![a(2)]),
                 ]
@@ -739,7 +737,7 @@ mod tests {
                     (0..1, vec![a(0)]),
                     (1..2, vec![Token::Mvs(1)]),
                     (2..3, vec![]),
-                    (3..4, vec![Token::Letter(Letter::nirugu(3))]),
+                    (3..4, vec![nirugu_token(3)]),
                 ]
             ),
             vec![(false, false), (true, false)]

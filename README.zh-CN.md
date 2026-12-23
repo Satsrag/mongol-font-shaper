@@ -35,7 +35,7 @@
    - `probes`（字符簇锚定的动态塑形探针 `ShapingProbe`，**原生通吃剥离了全部字形名的 `post v3.0` `.otf` / `.ttf` 黑盒字体**，如 Noto OTF、`DraftNew-Regular.otf`、`monbaiti.ttf`）；
    - `gid` 兜底与 `overrides` 单字体微调覆盖。
 4. **多字体池错码筛查与整本词典语料投票 (`ShaperPool`)**  
-   内置四维错码探针：缺字豆腐块（`NotDef`）、未消化的显式变体选择符虚线框（`VisibleFvs`）、词首/词中/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射笔墨字形（`UnmappedGlyph`）：
+   内置四维错码探针：缺字豆腐块（`NotDef`）、已知非法报错字形如 `U+25CC` 虚线圆圈与未消化变体选择符（`InvalidGlyph`）、词首/词中/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射笔墨字形（`UnmappedGlyph`）：
    - 单条文本判别（`ShaperPool::detect_text`）：自动区分 **`Exact`（零分歧共识或唯一无错码胜出）** 与 **`Ambiguous`（多字体均合法但字形分歧提醒）**；
    - 语料级批量投票（`ShaperPool::detect_corpus` / `--corpus`）：汇总整本词典或整篇文档的错码罚分，一锤定音锁定真实录入字体（例如区分微软 Baiti、蒙科立 GB2010 与蒙科立/奥云 GB2023）。
 5. **全字形审计预生成与本地交互式竖排标定台 (`init-map`)**  
@@ -48,7 +48,7 @@
 | 配置 ID | 实现方式 | 编码类别 | 规则数 | 说明与适配字体 |
 | :--- | :--- | :--- | :---: | :--- |
 | `utn57` | `profiles/utn57.profile.json` | `unicode` | 410 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian v3.x（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
-| `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 521 | 内置、人工逐条核验（`FontProfile::builtin_noto_1x()`）—— 适配旧版 UTN #57 之前 Noto Sans Mongolian 1.x（已基于 `Noto Sans Mongolian` Version 1.04 uh 核验） |
+| `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 517 | 内置、人工逐条核验（`FontProfile::builtin_noto_1x()`）—— 适配旧版 UTN #57 之前 Noto Sans Mongolian 1.x（已基于 `Noto Sans Mongolian` Version 1.04 uh 核验） |
 | `baiti` | `profiles/baiti.profile.json` | `unicode` | 542 | 内置、人工逐条核验（`FontProfile::builtin_baiti()`）—— 适配微软 `Mongolian Baiti`（白体）家族（已基于 Win10/11 `v5.53` 无字形名版与 Win7 `v5.01` 具名版双重核验） |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
 | `delehi-gb2010` | `profiles/delehi-gb2010.profile.json` | `unicode` | 741 | 内置、人工逐条核验（`FontProfile::builtin_delehi_gb2010()`）—— 适配德力海 GB/T 25914-2010 系列字体（已基于 `Mongolian White` v1.1 / v1.2.0 OpenType `GSUB` 与 Apple `AAT/morx` 及无字形名 `post v3.0` `Mongolian Art` v1.00 核验） |
@@ -60,13 +60,13 @@
 
 ---
 
-## 四槽位家族配置结构（`forms` 与 `control`）
+## 四槽位家族配置结构（`forms` 与三分类 `RuleKind`）
 
-`FontProfile` 中的每条字母/合字映射（`kind: "units"`）均显式定义 **`isol`、`init`、`medi`、`fina` 四个非空位置槽位**（不再使用旧版单槽位 `units` + `Join` 开关）。塑形时 `Shaper` 按 `Mvs` / `U+200C`（`ZWNJ`）切分子链、跨 `Nirugu` / `U+200D`（`ZWJ`）延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 精确择取对应槽位：
+`FontProfile` 中的每条字形规则仅使用 **`"units"`、`"silent"`、`"invalid"` 三种 `RuleKind`**。塑形时 `Shaper` 直接由 Unicode 输入 `U+180E` / `U+202F` 发出 `Mvs`、将 `ZWNJ` / `ZWJ` 折算为连写状态、跨可见 `Nirugu` 延续连写，并依当前字形的左右连接状态 `(connects_left, connects_right)` 从 `units` 的四个非空槽位中精确择取目标单元：
 
-- **`kind: "units"`**：必填四槽位非空 `forms`（`isol` / `init` / `medi` / `fina`），槽位内仅允许带位置后缀的字母单元（如 `"Aa:isol"`、`"B:init A:fina"`），严格禁止写入 `Zwj`/`Zwnj` 或控制符（对齐 `mongol-norm 0.5.1`）。
-- **`kind: "control"`**：非位置性结构控制符，必填 `control: "Mvs"` 或 `"Nirugu"`（牙床/甩尾 `Aa:isol` 前的冗余 `Mvs` 会自动规范化折叠；历史草稿中残留的 `"Zwnj"` 控制规则仅作为子链断连边界处理）。
-- **`kind: "silent"` / `"visible_fvs"` / `"passthrough"` / `"not_def"`**：分别用于已消费的零宽辅助字形（生效 FVS、`zwj`、`zwnj`、`nirugu.extend`）、可见未消费 FVS 虚线圆圈、原样透传标点以及 `.notdef`。
+- **`kind: "units"`**：必填四槽位非空 `forms`（`isol` / `init` / `medi` / `fina`），允许带位置后缀的字母单元（如 `"Aa:isol"`、`"B:init A:fina"`）以及可见延音符 `Nirugu`（四槽位均填 `"Nirugu:control"`）；严格禁止写入 `Mvs`、`Zwj`、`Zwnj`、非 `Nirugu` 的 `:control` 或非 `:control` 位置的 `Nirugu`（对齐 `mongol-norm 0.5.1`）。
+- **`kind: "silent"`**：零宽或已被消费的辅助/控制字形（生效 `FVS1–FVS4`、`ZWNJ`、`ZWJ`、`MVS`、`NNBSP`、内部 `marker.*`、`nirugu.extend`、`nirugu.ignored` 等）。
+- **`kind: "invalid"`**：字体吐出的已知非法输入/错误占位字形（如 `U+25CC` 虚线圆圈、可见未消化 FVS/控制符方框），计入 `DiagnosticIssue::InvalidGlyph`（`invalid_glyph_count`）。
 
 ```json
 {
@@ -87,18 +87,22 @@
       ]
     },
     {
-      "kind": "control",
-      "control": "Mvs",
-      "glyph_names": ["nnbsp"]
-    },
-    {
-      "kind": "control",
-      "control": "Nirugu",
+      "kind": "units",
+      "forms": {
+        "isol": "Nirugu:control",
+        "init": "Nirugu:control",
+        "medi": "Nirugu:control",
+        "fina": "Nirugu:control"
+      },
       "glyph_names": ["nirugu"]
     },
     {
       "kind": "silent",
-      "glyph_names": ["zwnj"]
+      "glyph_names": ["nnbsp"]
+    },
+    {
+      "kind": "invalid",
+      "glyph_names": ["fvs1"]
     }
   ]
 }
@@ -222,7 +226,7 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 
 > **可视化标定台核心能力**：
 > - **全字体 `0..num_glyphs` 完整 GID 对账（`audit_font_gids`）**：按 GID 严格升序将全部字形无遗漏地划分为四个互斥分桶——`mapped_hudum`（已映射，含 `review` 待复核提示）、`unmapped_hudum`（胡都木 `cmap`、`GSUB` 闭包或胡都木字形名候选）、`pua_only` 与 `excluded_other`，页面提供实时对账总览、分桶筛选与分页浏览。
-> - **2×2 四槽位编辑器**：直接在网页内编辑非空 `isol` / `init` / `medi` / `fina` 四槽位，或切换为 `control`（`Mvs` / `Nirugu`）、`silent`、`visible_fvs`、`passthrough`、`not_def` 规则（已移除旧版 `Join` 控件）。
+> - **2×2 四槽位编辑器**：直接在网页内编辑非空 `isol` / `init` / `medi` / `fina` 四槽位（含 `"Nirugu:control"`），或在 `units`、`silent`、`invalid`、`ignore` 之间切换。
 > - **`localStorage` 实时自动保存与 `⌘S` / `Ctrl+S` 拦截**：所有修改即时缓存至 `localStorage`（`mongol-font-shaper:calib:v2:<id>`）并在重新打开时恢复；全局拦截 `⌘S` / `Ctrl+S` 防止浏览器误存静态网页，内置不跳页的 WebView 安全 JSON 复制/导入弹窗与适配 macOS WebKit `file://` 的 `data:` URI 文件下载。
 > - **零依赖本地直写服务（`--serve` / `--port`）**：`CalibrationServer` 仅监听回环地址 `127.0.0.1`（默认端口 `7878`，传 `0` 自动分配空闲端口），内置 nonce CSP 与 CSRF/Host/Origin 校验；网页内按 `⌘S` 即可原子写入 `*.profile.json`、伴生 `*.state.json` 快照及可选的静态 `--html` 文件，重启服务时自动从已有 `*.profile.json` 续接标定进度。
 

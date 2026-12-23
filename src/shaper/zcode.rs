@@ -835,12 +835,6 @@ impl BuiltinTable for ZCode {
     }
 
     fn describe_letters(shape: Self::Letters) -> (String, CompiledGlyph) {
-        if shape == ZCodeShape::Nirugu {
-            return (
-                "Nirugu".to_owned(),
-                CompiledGlyph::Control(WrittenUnit::Nirugu),
-            );
-        }
         let slots = single_slots(|pos| shape.to_utn57(pos));
         (shape.name().to_owned(), compiled_units(&[slots]))
     }
