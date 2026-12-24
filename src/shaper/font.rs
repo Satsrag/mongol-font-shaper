@@ -103,11 +103,12 @@ pub(super) fn tokenize<'a>(
     let groups = group_by_cluster(&glyphs, chars.len());
 
     let mut gap = JoinGap::default();
+    let mut pending: Vec<Token<'a>> = Vec::new();
     if let Some(first) = groups.first().filter(|g| g.start > 0) {
         builder.passthrough(0..first.start);
     }
     for group in &groups {
-        shape_group(builder, cf, chars, group, &mut gap);
+        shape_group(builder, cf, chars, group, &mut gap, &mut pending);
     }
 
     Ok(())
@@ -173,6 +174,7 @@ fn shape_group<'a>(
     chars: &[char],
     group: &ClusterGroup<'_>,
     gap: &mut JoinGap,
+    pending: &mut Vec<Token<'a>>,
 ) {
     let text = &chars[group.start..group.end];
     let range = group.start..group.end;
@@ -208,69 +210,68 @@ fn shape_group<'a>(
     let was_in_mongolian = builder.in_mongolian();
     let first = text[0];
 
-    // `U+180E` / `U+202F` (when in a Mongolian run or mapped in `cmap`) emit `Token::Mvs` directly
-    // from the Unicode input before walking `group.glyphs`. Because `MVS`/`NNBSP` glyphs in
-    // profiles are `Silent`, the glyph loop never emits a duplicate `Token::Mvs`, while an
-    // `MVS + A` ligature cluster still emits `Token::Mvs` followed by the `A` letter token.
+    // 1. Scan `group.glyphs` once to collect diagnostics and emitted tokens.
+    //    For `U+180E` (MVS) / `U+202F` (NNBSP), prepend `Token::Mvs` whenever we are inside a
+    //    Mongolian run or the font maps the codepoint: profile `MVS`/`NNBSP` glyphs are `Silent`,
+    //    so no duplicate `Token::Mvs` is produced while an `MVS + A` ligature cluster still yields
+    //    `Token::Mvs` followed by the `A` letter token.
     //
-    // 对于 `U+180E`（MVS）/ `U+202F`（NNBSP），只要处于蒙文 run 内或字体 `cmap` 有映射，就在遍历
-    // `group.glyphs` 前直接由 Unicode 输入发出 `Token::Mvs`。由于 profile 中 `MVS`/`NNBSP` 字形均为
-    // `Silent`，字形循环不会重复发出 `Token::Mvs`，同时 `MVS + A` 合字 cluster 仍会依次发出
-    // `Token::Mvs` 与 `A` 字母 token。
-    let has_notdef = group.glyphs.iter().any(|&(gid, _)| {
-        matches!(
-            cf.table.get(gid as usize).unwrap_or(&NOT_DEF),
-            CompiledGlyph::NotDef
-        )
-    });
-    let emit_mvs = matches!(first, MVS | NNBSP) && (was_in_mongolian || !has_notdef);
-
-    let (leading, trailing) = split_cluster_format(text);
-    let mut has_token = false;
-    let mut emit_token = |token: Token<'a>, builder: &mut RunBuilder<'a>, gap: &mut JoinGap| {
-        if !has_token {
-            has_token = true;
-            gap.feed_slice(leading, builder.last_token_mut());
-        }
-        gap.push_token(builder.tokens(range.clone()), token);
-    };
-
-    if emit_mvs {
-        emit_token(Token::Mvs(group.start), builder, gap);
-    }
-
+    // 1. 单次遍历 `group.glyphs`，收集诊断信息与本组产出的 token。
+    //    对于 `U+180E`（MVS）/ `U+202F`（NNBSP），只要处于蒙文 run 内或字体 `cmap` 有映射，就在
+    //    最前面插入 `Token::Mvs`：profile 中 `MVS`/`NNBSP` 字形均为 `Silent`，不会重复发出
+    //    `Token::Mvs`，同时 `MVS + A` 合字 cluster 仍会依次产出 `Token::Mvs` 与 `A` 字母 token。
+    pending.clear();
     let mut all_silent = true;
+    let mut has_notdef = false;
     for &(gid, _) in group.glyphs {
         let entry = cf.table.get(gid as usize).unwrap_or(&NOT_DEF);
         if let Some(issue) = glyph_issue(entry, gid, group.start, first) {
             builder.report().push(issue);
         }
         all_silent &= matches!(entry, CompiledGlyph::Silent);
+        has_notdef |= matches!(entry, CompiledGlyph::NotDef);
         if let Some(token) = glyph_token(entry, group.start) {
-            emit_token(token, builder, gap);
+            pending.push(token);
         }
+    }
+    if matches!(first, MVS | NNBSP) && (was_in_mongolian || !has_notdef) {
+        pending.insert(0, Token::Mvs(group.start));
     }
 
-    // Does the group belong to the current Mongolian run?
-    // 该分组是否属于当前蒙文 run？
-    let keep_zwnj = was_in_mongolian && first == ZWNJ;
-    let in_run = has_token || keep_zwnj || (all_silent && (was_in_mongolian || first == ZWJ));
-    if in_run {
-        if !has_token {
-            // Keep `FVS`/`ZWNJ`/`ZWJ` and silent glyphs inside the open Mongolian run without
-            // emitting tokens (including `NotDef` or `Unmapped` glyphs when a font lacks `U+200C`
-            // in `cmap`).
-            //
-            // 把 `FVS`/`ZWNJ`/`ZWJ` 与静默字形留在当前蒙文 run 内，不产生 token（包括字体 `cmap`
-            // 缺少 `U+200C` 时 `ZWNJ` 产出的 `NotDef` 或 `Unmapped` 字形）。
-            builder.extend_silently(range);
-            gap.feed_slice(leading, builder.last_token_mut());
-        }
-        gap.feed_slice(trailing, builder.last_token_mut());
-    } else {
+    // 2. Check whether this group belongs to the current Mongolian run; otherwise close the run
+    //    and pass the slice through verbatim. Pure-format `ZWJ` and `ZWNJ` stay in the run even
+    //    when a font lacks `U+200D` / `U+200C` in `cmap`, keeping `joins_left` / `joins_right`
+    //    intact on adjacent Mongolian letters while clusters with a missing visible letter still
+    //    pass through.
+    //
+    // 2. 判断该分组是否属于当前蒙文 run；不属于则结束 run 并原样透传。纯格式控制符 `ZWJ` 与
+    //    `ZWNJ` 即使字体 `cmap` 缺少 `U+200D` / `U+200C` 也会留在 run 内，保住相邻蒙文字母的
+    //    `joins_left` / `joins_right` 连写状态；包含缺失可见字母的 cluster 则仍原样透传。
+    let pure_format = text.iter().all(|&c| is_format_char(c));
+    let in_run = !pending.is_empty()
+        || (pure_format && (first == ZWJ || (was_in_mongolian && first == ZWNJ)))
+        || (all_silent && was_in_mongolian);
+    if !in_run {
         gap.reset();
         builder.passthrough(range);
+        return;
     }
+
+    // 3. Emit in physical order: leading format chars -> tokens (or silent run extension) ->
+    //    trailing format chars.
+    //
+    // 3. 按物理顺序写入：前导格式控制符 -> token（或静默延伸 run）-> 尾随格式控制符。
+    let (leading, trailing) = split_cluster_format(text);
+    gap.feed_slice(leading, builder.last_token_mut());
+    if pending.is_empty() {
+        builder.extend_silently(range);
+    } else {
+        let tokens = builder.tokens(range);
+        for token in pending.drain(..) {
+            gap.push_token(tokens, token);
+        }
+    }
+    gap.feed_slice(trailing, builder.last_token_mut());
 }
 
 // ----------------------------------------------------------------------------
@@ -468,13 +469,13 @@ mod tests {
         emitted: &[Token<'static>],
     ) {
         let (leading, trailing) = split_cluster_format(&chars[range.clone()]);
+        gap.feed_slice(leading, builder.last_token_mut());
         if emitted.is_empty() {
             builder.extend_silently(range);
-            gap.feed_slice(leading, builder.last_token_mut());
         } else {
-            gap.feed_slice(leading, builder.last_token_mut());
+            let tokens = builder.tokens(range);
             for &tok in emitted {
-                gap.push_token(builder.tokens(range.clone()), tok);
+                gap.push_token(tokens, tok);
             }
         }
         gap.feed_slice(trailing, builder.last_token_mut());

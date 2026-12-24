@@ -7131,3 +7131,211 @@ fn utn57_mvs_and_nnbsp_valid_vs_invalid_glyph_regression() {
         ));
     }
 }
+
+/// Regression test for pure-format `ZWJ` (`U+200D`) when a Unicode font lacks `U+200D` in `cmap`
+/// (so HarfBuzz emits `.notdef` for `ZWJ`):
+/// - `"ᠠ\u{200D}"` keeps `[A:init]`, emits a single `"\u{200D}"` (`"ᠠ\u{180B}\u{200D}"`, no
+///   duplicate `\u{200D}\u{200D}`), `chain_break_count == 0`, and `notdef_count == 1`;
+/// - `"ᠪ\u{200D}"` keeps `[B:init]` and matches canonical UTN #57 normalization without leaking a
+///   passthrough `"\u{200D}"`, `chain_break_count == 0`, and `notdef_count == 1`;
+/// - `"ᠠᠪ\u{200D}"` keeps `[A:init, B:medi]`, emits a single trailing `"\u{200D}"`,
+///   `chain_break_count == 0`, and `notdef_count == 1`;
+/// - `"\u{200D}ᠪ"` keeps `joins_left = true` (`[B:fina]`), emits a single leading `"\u{200D}"`,
+///   `chain_break_count == 0`, and `notdef_count == 1`;
+/// - standalone `"\u{200D}"` still passes through as `"\u{200D}"` with `notdef_count == 1`;
+/// - a missing visible letter (`"ᠺ"`) still passes through verbatim with `notdef_count == 1`.
+#[test]
+fn notdef_zwj_preserves_joining_without_duplication() {
+    let notdef_zwj_ttf = build_synthetic_ttf(
+        "SyntheticNotdefZwj",
+        &[
+            SyntheticGlyphSpec {
+                cps: &[0x1820],
+                has_ink: true,
+                post_name: Some("uni1820"),
+            },
+            SyntheticGlyphSpec {
+                cps: &[0x182A],
+                has_ink: true,
+                post_name: Some("uni182A"),
+            },
+        ],
+    );
+    let mut prof = FontProfile::new("synthetic-notdef-zwj");
+    prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("A:isol", "A:init", "A:medi", "A:fina")),
+        glyph_names: vec!["uni1820".to_owned()],
+        codepoints: vec!["U+1820".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    prof.rules.push(GlyphRuleSpec {
+        kind: RuleKind::Units,
+        forms: Some(PositionalForms::new("B:isol", "B:init", "B:medi", "B:fina")),
+        glyph_names: vec!["uni182A".to_owned()],
+        codepoints: vec!["U+182A".to_owned()],
+        probes: Vec::new(),
+        gid: None,
+        review: false,
+        note: String::new(),
+    });
+    let shaper = Shaper::from_bytes(notdef_zwj_ttf, 0, &prof).unwrap();
+
+    // 1a. `"ᠠ\u{200D}"` -> `[A:init]`, single trailing `"\u{200D}"` (no duplicate `"\u{200D}\u{200D}"`),
+    //     `chain_break_count == 0`, `notdef_count == 1`.
+    let trailing_a_pos = shaper.shape_positioned("ᠠ\u{200D}").unwrap();
+    assert_eq!(
+        trailing_a_pos.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::A,
+            UnitPosition::Init
+        )]
+    );
+    assert_eq!(trailing_a_pos.diagnostics.chain_break_count, 0);
+    assert_eq!(trailing_a_pos.diagnostics.notdef_count, 1);
+    assert_eq!(
+        trailing_a_pos.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 1,
+            codepoint: 0x200D,
+        }]
+    );
+    let trailing_a_norm = shaper.normalize_text("ᠠ\u{200D}").unwrap();
+    assert_eq!(trailing_a_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(trailing_a_norm.diagnostics.notdef_count, 1);
+    assert_eq!(
+        trailing_a_norm.value, "ᠠ\u{180B}\u{200D}",
+        "expected a single ZWJ without duplication, got {:?}",
+        trailing_a_norm.value
+    );
+
+    // 1b. `"ᠪ\u{200D}"` -> `[B:init]` (does not drop to `B:isol` and does not leak a passthrough `\u{200D}`),
+    //     `chain_break_count == 0`, `notdef_count == 1`.
+    let trailing_b_pos = shaper.shape_positioned("ᠪ\u{200D}").unwrap();
+    assert_eq!(
+        trailing_b_pos.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::B,
+            UnitPosition::Init
+        )]
+    );
+    assert_eq!(trailing_b_pos.diagnostics.chain_break_count, 0);
+    assert_eq!(trailing_b_pos.diagnostics.notdef_count, 1);
+    assert_eq!(
+        trailing_b_pos.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 1,
+            codepoint: 0x200D,
+        }]
+    );
+    let trailing_b_norm = shaper.normalize_text("ᠪ\u{200D}").unwrap();
+    assert_eq!(trailing_b_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(trailing_b_norm.diagnostics.notdef_count, 1);
+    assert_eq!(
+        trailing_b_norm.value,
+        utn57_shaper()
+            .normalize_positioned_written_units(&trailing_b_pos.value)
+            .unwrap(),
+        "must match canonical UTN #57 normalization for [B:init] without leaked passthrough ZWJ"
+    );
+    assert!(!trailing_b_norm.value.contains("\u{200D}\u{200D}"));
+
+    // 2. `"ᠠᠪ\u{200D}"` -> `[A:init, B:medi]`, single trailing `"\u{200D}"`, `chain_break_count == 0`, `notdef_count == 1`.
+    let medial_pos = shaper.shape_positioned("ᠠᠪ\u{200D}").unwrap();
+    assert_eq!(
+        medial_pos.value,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Medi),
+        ]
+    );
+    assert_eq!(medial_pos.diagnostics.chain_break_count, 0);
+    assert_eq!(medial_pos.diagnostics.notdef_count, 1);
+    assert_eq!(
+        medial_pos.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 2,
+            codepoint: 0x200D,
+        }]
+    );
+    let medial_norm = shaper.normalize_text("ᠠᠪ\u{200D}").unwrap();
+    assert_eq!(medial_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(medial_norm.diagnostics.notdef_count, 1);
+    assert_eq!(
+        medial_norm.value.matches('\u{200D}').count(),
+        1,
+        "expected a single trailing ZWJ, got {:?}",
+        medial_norm.value
+    );
+    assert!(
+        medial_norm.value.ends_with('\u{200D}') && !medial_norm.value.ends_with("\u{200D}\u{200D}"),
+        "got {:?}",
+        medial_norm.value
+    );
+
+    // 3. `"\u{200D}ᠪ"` -> `[B:fina]` (`joins_left = true`), `chain_break_count == 0`, `notdef_count == 1`.
+    let leading_pos = shaper.shape_positioned("\u{200D}ᠪ").unwrap();
+    assert_eq!(
+        leading_pos.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::B,
+            UnitPosition::Fina
+        )]
+    );
+    assert_eq!(leading_pos.diagnostics.chain_break_count, 0);
+    assert_eq!(leading_pos.diagnostics.notdef_count, 1);
+    assert_eq!(
+        leading_pos.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 0,
+            codepoint: 0x200D,
+        }]
+    );
+    let leading_norm = shaper.normalize_text("\u{200D}ᠪ").unwrap();
+    assert_eq!(leading_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(leading_norm.diagnostics.notdef_count, 1);
+    assert_eq!(
+        leading_norm.value.matches('\u{200D}').count(),
+        1,
+        "expected a single leading ZWJ, got {:?}",
+        leading_norm.value
+    );
+    assert!(
+        leading_norm.value.starts_with('\u{200D}'),
+        "got {:?}",
+        leading_norm.value
+    );
+
+    // 4. Standalone `"\u{200D}"` -> passthrough `"\u{200D}"`, `chain_break_count == 0`, `notdef_count == 1`.
+    let standalone_norm = shaper.normalize_text("\u{200D}").unwrap();
+    assert_eq!(standalone_norm.value, "\u{200D}");
+    assert_eq!(standalone_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(standalone_norm.diagnostics.notdef_count, 1);
+    assert_eq!(
+        standalone_norm.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 0,
+            codepoint: 0x200D,
+        }]
+    );
+
+    // 5. Missing visible letter `"ᠺ"` (`U+183A`) still closes the run and passes through verbatim.
+    let missing_letter = shaper.normalize_text("ᠠᠺ").unwrap();
+    assert!(
+        missing_letter.value.ends_with('ᠺ'),
+        "missing visible letter must pass through verbatim, got {:?}",
+        missing_letter.value
+    );
+    assert_eq!(missing_letter.diagnostics.chain_break_count, 0);
+    assert_eq!(missing_letter.diagnostics.notdef_count, 1);
+    assert_eq!(
+        missing_letter.diagnostics.issues,
+        vec![DiagnosticIssue::NotDef {
+            cluster: 1,
+            codepoint: 0x183A,
+        }]
+    );
+}
