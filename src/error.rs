@@ -16,6 +16,20 @@ pub enum Error {
     /// 无法解析字体二进制数据（`TTF` / `OTF` / `TTC`）。
     InvalidFont(String),
 
+    /// A pinned [`FontProfile`](crate::FontProfile) rejected a font that does not match its
+    /// required font binary fingerprint.
+    /// 已锁定字体的 [`FontProfile`](crate::FontProfile) 拒绝了二进制指纹不匹配的输入字体。
+    IncompatibleFont {
+        /// Profile identifier that rejected the font / 拒绝该字体的配置 ID。
+        profile_id: String,
+        /// Required 64-bit FNV-1a hex fingerprint / 要求匹配的 64 位 FNV-1a 十六进制指纹。
+        expected_fingerprint: String,
+        /// Identity name of the provided font / 实际传入字体的名称。
+        actual_font_name: String,
+        /// Fingerprint of the provided font, if raw SFNT bytes are available / 实际传入字体的指纹（若存在原始 SFNT 字节）。
+        actual_fingerprint: Option<String>,
+    },
+
     /// Failed to parse or serialize a JSON profile.
     /// 解析或序列化 JSON 家族配置文件失败。
     ProfileJson(serde_json::Error),
@@ -61,6 +75,21 @@ impl fmt::Display for Error {
         match self {
             Self::InvalidFont(msg) => {
                 write!(f, "invalid font data (无效的字体数据): {msg}")
+            }
+            Self::IncompatibleFont {
+                profile_id,
+                expected_fingerprint,
+                actual_font_name,
+                actual_fingerprint,
+            } => {
+                let actual_fp = actual_fingerprint.as_deref().unwrap_or("<unavailable>");
+                write!(
+                    f,
+                    "profile '{profile_id}' is strictly pinned to font fingerprint \
+                     '{expected_fingerprint}' and does not accept '{actual_font_name}' \
+                     (fingerprint '{actual_fp}') / 配置 '{profile_id}' 严格绑定字体指纹 \
+                     '{expected_fingerprint}'，不接受字体 '{actual_font_name}'（指纹 '{actual_fp}'）"
+                )
             }
             Self::ProfileJson(err) => {
                 write!(f, "profile JSON error (配置文件 JSON 错误): {err}")

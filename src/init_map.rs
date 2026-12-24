@@ -232,6 +232,7 @@ pub fn generate_draft_profile(
         schema: PROFILE_SCHEMA_V1.to_owned(),
         id: profile_id,
         description,
+        required_font_fingerprint: None,
         rules,
         overrides: Vec::new(),
     })
@@ -3061,6 +3062,11 @@ pub fn audit_font_gids(
 
     let shaper_font = ShaperFont::new(&font);
     let mut bound_by_gid: HashMap<u16, BoundRuleInfo> = HashMap::new();
+    let is_pinned = profile
+        .required_font_fingerprint
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let has_outlines = crate::profile::font_has_outlines(&font);
 
     let mut bind_rule = |spec: &GlyphRuleSpec, is_override: bool| -> Result<(), Error> {
         let mut matched_gids: Vec<u16> = Vec::new();
@@ -3094,9 +3100,10 @@ pub fn audit_font_gids(
             }
         }
         if matched_gids.is_empty()
-            && spec.glyph_names.is_empty()
-            && spec.codepoints.is_empty()
-            && spec.probes.is_empty()
+            && (is_pinned
+                || (spec.glyph_names.is_empty()
+                    && spec.codepoints.is_empty()
+                    && spec.probes.is_empty()))
         {
             if let Some(gid) = spec.gid {
                 if (gid as usize) < num_glyphs && gid != 0 {
@@ -3114,6 +3121,7 @@ pub fn audit_font_gids(
                 continue;
             }
             let effective_kind = if spec.kind == RuleKind::Invalid
+                && has_outlines
                 && !glyph_has_ink(&font, GlyphId::new(u32::from(gid)))
             {
                 RuleKind::Silent

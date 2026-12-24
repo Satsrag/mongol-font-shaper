@@ -20,9 +20,9 @@ The **same Unicode codepoint sequence** often renders completely different visua
 
 `mongol-font-shaper` solves this cleanly in pure Rust:
 
-1. **Arbitrary External Unicode Font Shaping & Built-in Zero-Font Engines (`Shaper`)**: Loads any Unicode Mongolian `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB` and Apple `AAT/morx`) and maps glyphs through human-editable family-level `*.profile.json` configurations, while Menksoft PUA and ZCode/Z52 run as built-in zero-font code-table engines (`Shaper::builtin_menk_pua()`, `Shaper::builtin_zcode()`).
-2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.1` with `default-features = false`):
-   - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.1`;
+1. **Arbitrary External Unicode Font Shaping & Built-in Shapers (`Shaper`)**: Loads any Unicode Mongolian `.ttf` / `.otf` / `.ttc` font file via pure-Rust HarfBuzz (`harfrust` — supporting OpenType `GSUB` and Apple `AAT/morx`) and maps glyphs through human-editable family-level `*.profile.json` configurations, while UTN #57 runs out of the box via `Shaper::builtin_utn57()` (pinned to `mongol-norm 0.5.2`'s bundled 30 KB outline-stripped `hudum.otf`), and Menksoft PUA and ZCode/Z52 run as built-in zero-font code-table engines (`Shaper::builtin_menk_pua()`, `Shaper::builtin_zcode()`).
+2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.2` with `default-features = false, features = ["font"]`):
+   - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.2`;
    - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
    - `String` (`Shaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
 3. **Multi-Font Defect Detection & Corpus Voting (`ShaperPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), known invalid-input/error glyphs such as `U+25CC` dotted circles and unconsumed variation selectors (`InvalidGlyph`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `ShaperPool::detect_corpus`.
@@ -39,11 +39,11 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 3. **`probes` (`ShapingProbe`)** — Shapes canonical miniature Mongolian contexts at load time and matches `(cluster, end_cluster)` spans, binding **100% of contextual glyphs even on nameless `post v3.0` `.otf` / `.ttf` fonts** (such as Noto OTF, `DraftNew-Regular.otf`, and Microsoft `Mongolian Baiti`).
 4. **`gid` + `overrides`** — Optional fallback GID or per-font PostScript-name override for rare single-font quirks.
 
-### Built-in Family Profiles & Fontless Shapers
+### Built-in Family Profiles & Ready-to-Use Shapers
 
 | ID | Implementation | Encoding | Rules | Status / Compatible Fonts |
 | :--- | :--- | :--- | :---: | :--- |
-| `utn57` | `profiles/utn57.profile.json` | `unicode` | 412 | Built-in (`FontProfile::builtin_utn57()`) — Noto Sans Mongolian v3.x (`.ttf` / nameless `.otf`), UTN #57 reference & `mongfontbuilder` fonts |
+| `utn57` | `profiles/utn57.profile.json` + bundled `hudum.otf` (`mongol-norm 0.5.2`) | `unicode` | 644 (`616` units, `22` silent, `6` invalid) | Built-in (`Shaper::builtin_utn57()` / `FontProfile::builtin_utn57()`) — **Strictly pinned** (`required_font_fingerprint`) to `mongol-norm`'s bundled `hudum.otf` (`mongfontbuilder 0.15.4`, 976 glyphs, OFL-1.1); rejects all other fonts |
 | `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 517 | Built-in, owner-reviewed (`FontProfile::builtin_noto_1x()`) — Legacy pre-UTN #57 Noto Sans Mongolian 1.x (verified against `Noto Sans Mongolian` Version 1.04 uh) |
 | `baiti` | `profiles/baiti.profile.json` | `unicode` | 542 | Built-in, owner-reviewed (`FontProfile::builtin_baiti()`) — Microsoft `Mongolian Baiti` family (verified against Win10/11 `v5.53` nameless `post v3.0` & Win7 `v5.01` named `post v2.0`) |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | Built-in, owner-reviewed (`FontProfile::builtin_menk_gb2010()`) — Menksoft GB/T 25914-2010 family (verified against `Menk Qagan Tig` v1.02 & `MQG8103` v1.03) |
@@ -52,7 +52,7 @@ Instead of per-file SHA-256 hashes (where Menksoft, FangZheng, Delehi, or Oyun s
 | `menk-pua` | Pure Rust (`src/shaper/menk_pua.rs`, zero font & zero JSON) | `pua` | 284 CPs (`45` `MenkShape`s + `45` punct/digits) | Built-in fontless shaper (`Shaper::builtin_menk_pua()`) — Menksoft PUA `U+E234..=U+E34F` (maps all 45 non-letter codepoints 1:1 to Unicode; ported from [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)) |
 | `zcode` (`z52`) | Pure Rust (`src/shaper/zcode.rs`, zero font & zero JSON) | `z52` | 73 CPs (`52` `ZCodeShape`s + `21` punct) | Built-in fontless shaper (`Shaper::builtin_zcode()`) — 1-to-1 ZCode/Z52 `U+1865..=U+18AA` + punctuation `U+184F..=U+1863` |
 
-Built-in JSON profiles can be loaded via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>`, while `menk-pua` and `zcode` (`z52`) run directly via `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`, `ShaperPool::push_menk_pua` / `ShaperPool::push_zcode`, or CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **without any `.ttf` file or `*.profile.json`**.
+`utn57`, `menk-pua`, and `zcode` (`z52`) all run **without supplying an external font file** via `Shaper::builtin_utn57()` / `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`, `ShaperPool::push_utn57` / `ShaperPool::push_menk_pua` / `ShaperPool::push_zcode`, or CLI `--profile utn57|menk-pua|zcode|z52` / `--pool utn57|menk-pua|zcode|z52`. Unpinned external family profiles (`noto-1x`, `baiti`, `menk-gb2010`, `delehi-gb2010`, `oyun-gb2010`) are loaded via `FontProfile::builtin_by_id(id)` or CLI `--profile <id>` paired with `--font <FILE>`. Note that `profiles/utn57.profile.json` carries `required_font_fingerprint` pinned strictly to `mongol-norm`'s `hudum.otf` and rejects any other font binary with `Error::IncompatibleFont`.
 
 ### 4-Slot Positional Model (`forms`) & 3-Variant `RuleKind`
 
@@ -66,19 +66,18 @@ Every `FontProfile` rule uses one of three `RuleKind` variants (`"units"`, `"sil
 {
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
+  "required_font_fingerprint": "d8b162c78952816a",
   "rules": [
     {
       "kind": "units",
       "forms": {
         "isol": "Aa:isol",
         "init": "Aa:isol",
-        "medi": "Aa:fina",
-        "fina": "Aa:fina"
+        "medi": "Aa:isol",
+        "fina": "Aa:isol"
       },
-      "glyph_names": ["u1820.Aa.isol", "uni1820.Aa.isol"],
-      "probes": [
-        { "text": "ᠠᠨ᠎ᠠ", "glyph_index": 3, "cluster": 3, "end_cluster": 4 }
-      ]
+      "glyph_names": ["u1820.Aa.isol"],
+      "gid": 333
     },
     {
       "kind": "units",
@@ -88,15 +87,18 @@ Every `FontProfile` rule uses one of three `RuleKind` variants (`"units"`, `"sil
         "medi": "Nirugu:control",
         "fina": "Nirugu:control"
       },
-      "glyph_names": ["nirugu"]
+      "glyph_names": ["nirugu"],
+      "gid": 7
     },
     {
       "kind": "silent",
-      "glyph_names": ["mvs.narrow"]
+      "glyph_names": ["mvs.narrow"],
+      "gid": 2
     },
     {
       "kind": "invalid",
-      "glyph_names": ["fvs1"]
+      "glyph_names": ["fvs1"],
+      "gid": 3
     }
   ]
 }
@@ -115,17 +117,14 @@ cargo build --release
 ### 2. Shape & Normalize Text (`shape`)
 
 ```bash
-# Built-in UTN #57 profile -> Canonical UTN #57 Unicode text
+# Built-in UTN #57 shaper (default `-p utn57`, backed by bundled `hudum.otf` — no `--font` needed!)
 mongol-font-shaper shape \
-  --font tests/fonts/NotoSansMongolian-Regular.ttf \
   --profile utn57 \
   --format text \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
 # Output canonical WrittenUnit sequence ("M+O+A+G+N+N+O+L+Mvs+O+A ...")
 mongol-font-shaper shape \
-  --font tests/fonts/NotoSansMongolian-Regular.ttf \
-  --profile utn57 \
   --format units \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
@@ -199,7 +198,7 @@ mongol-font-shaper detect \
 # Corpus-level batch voting across an entire dictionary or book (--corpus)
 mongol-font-shaper detect \
   --corpus \
-  --pool "utn57=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
+  --pool "utn57" \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
   --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
@@ -242,12 +241,14 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 ## Rust Library Quick Start
 
 ```rust
-use mongol_font_shaper::{DetectionStatus, FontProfile, Shaper, ShaperPool};
+use mongol_font_shaper::{DetectionStatus, Shaper, ShaperPool};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
-    // 1. Load a built-in profile (`builtin_utn57()`, `builtin_noto_1x()`, `builtin_baiti()`, `builtin_menk_gb2010()`, `builtin_delehi_gb2010()`, `builtin_oyun_gb2010()`, or `builtin_by_id(...)`)
-    let profile = FontProfile::builtin_utn57();
-    let shaper = Shaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
+    // 1. Built-in UTN #57 shaper (strictly pinned to `mongol-norm`'s bundled `hudum.otf`)
+    //    For external vendor fonts, load a family profile (`FontProfile::builtin_baiti()`,
+    //    `builtin_menk_gb2010()`, `builtin_delehi_gb2010()`, `builtin_oyun_gb2010()`, `builtin_noto_1x()`)
+    //    with `Shaper::from_path(font_path, 0, &profile)?`.
+    let shaper = Shaper::builtin_utn57();
 
     // Output 1: Vec<PositionedWrittenUnit>
     let positioned = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ ᠤᠨ")?;
@@ -261,9 +262,9 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     let normalized = shaper.normalize_text("《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57")?;
     println!("Normalized: {}", normalized.value);
 
-    // Multi-font pool detection (including zero-font Menksoft PUA & ZCode/Z52)
+    // Multi-font pool detection (including built-in `utn57`, Menksoft PUA & ZCode/Z52)
     let mut pool = ShaperPool::new();
-    pool.push("utn57", shaper);
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
     let result = pool.detect_text("ᠮᠣᠩᠭᠣᠯ")?;

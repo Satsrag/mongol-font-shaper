@@ -152,6 +152,23 @@ pub struct Shaper {
 }
 
 impl Shaper {
+    /// Built-in UTN #57 shaper backed by `mongol-norm`'s bundled outline-stripped `hudum.otf`
+    /// (`mongfontbuilder 0.15.4`, 976 glyphs) and [`FontProfile::builtin_utn57`].
+    /// 内置 UTN #57 标准塑形器，直接加载 `mongol-norm` 内置无轮廓 `hudum.otf`
+    /// （`mongfontbuilder 0.15.4`，976 字形）与 [`FontProfile::builtin_utn57`]。
+    pub fn builtin_utn57() -> Self {
+        let font = Font::new(mongol_norm::FontShaper::font_bytes(), 0)
+            .expect("mongol-norm bundled hudum.otf must parse cleanly");
+        Self::from_font(font, &FontProfile::builtin_utn57())
+            .expect("built-in utn57 profile must compile against mongol-norm hudum.otf")
+    }
+
+    /// Shorthand alias for [`Shaper::builtin_utn57`].
+    /// [`Shaper::builtin_utn57`] 的简写别名。
+    pub fn utn57() -> Self {
+        Self::builtin_utn57()
+    }
+
     /// Built-in zero-font Menksoft PUA (`U+E234..=U+E34F`) shaper.
     /// 内置免字体蒙科立私用区（`U+E234..=U+E34F`）直转塑形器。
     pub fn builtin_menk_pua() -> Self {

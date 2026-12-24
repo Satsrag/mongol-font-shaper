@@ -145,6 +145,13 @@ impl ShaperPool {
         });
     }
 
+    /// Register the built-in UTN #57 shaper ([`Shaper::builtin_utn57`], backed by `mongol-norm`'s
+    /// bundled `hudum.otf`) under `label`.
+    /// 向字体池注册内置 UTN #57 塑形器（[`Shaper::builtin_utn57`]，基于 `mongol-norm` 内置 `hudum.otf`）。
+    pub fn push_utn57(&mut self, label: impl Into<String>) {
+        self.push(label, Shaper::builtin_utn57());
+    }
+
     /// Register the built-in zero-font Menksoft PUA shaper ([`Shaper::builtin_menk_pua`]) under `label`.
     /// 向字体池注册内置免字体、免 JSON 的蒙科立私用区塑形器（[`Shaper::builtin_menk_pua`]）。
     pub fn push_menk_pua(&mut self, label: impl Into<String>) {

@@ -56,8 +56,8 @@ pub use pool::{
     SingleDetectionResult,
 };
 pub use profile::{
-    FontOverrideSpec, FontProfile, GlyphRuleSpec, PositionalForms, RuleKind, ShapingProbe,
-    PROFILE_SCHEMA_V1,
+    font_bytes_fingerprint, font_fingerprint, FontOverrideSpec, FontProfile, GlyphRuleSpec,
+    PositionalForms, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
 };
 pub use shaper::{utn57_shaper, ShapedGlyphRecord, ShapedOutput, Shaper};
 pub use zcode::{is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, Z52Shape, ZCodeShape};
@@ -90,11 +90,14 @@ impl FontProfile {
         }
     }
 
-    /// Load the built-in UTN #57 family profile (`profiles/utn57.profile.json`), compatible with
-    /// Noto Sans Mongolian (`.ttf` and nameless `post v3.0` `.otf`), UTN #57 reference fonts, and `mongfontbuilder` fonts.
+    /// Load the built-in UTN #57 reference profile (`profiles/utn57.profile.json`), strictly
+    /// pinned to `mongol-norm`'s bundled outline-stripped `hudum.otf` (`mongfontbuilder 0.15.4`,
+    /// 976 glyphs, OFL-1.1). Use [`Shaper::builtin_utn57`] directly or pass
+    /// `mongol_norm::FontShaper::font_bytes()`; any other font is rejected at compile time.
     ///
-    /// 加载内置的 UTN #57 标准家族配置（`profiles/utn57.profile.json`），同时兼容带字形名的 `.ttf`
-    /// 与剥离了字形名的 `post v3.0` `.otf`（如 Noto OTF、`DraftNew-Regular.otf`）及 `mongfontbuilder` 字体。
+    /// 加载内置的 UTN #57 标准配置（`profiles/utn57.profile.json`），严格绑定 `mongol-norm`
+    /// 内置的无轮廓 `hudum.otf`（`mongfontbuilder 0.15.4`，976 字形，OFL-1.1）。可直接调用
+    /// [`Shaper::builtin_utn57`] 或传入 `mongol_norm::FontShaper::font_bytes()`；其他任意字体均会被拒绝。
     pub fn builtin_utn57() -> Self {
         Self::from_json_str(include_str!("../profiles/utn57.profile.json"))
             .expect("built-in profiles/utn57.profile.json must be valid JSON")

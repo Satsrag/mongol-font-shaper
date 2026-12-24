@@ -205,6 +205,17 @@ pub struct FontProfile {
     #[serde(default)]
     pub description: String,
 
+    /// Optional exact 64-bit FNV-1a hex fingerprint of the sole permitted font binary
+    /// (e.g. `"d8b162c78952816a"` for `mongol-norm`'s bundled `hudum.otf`).
+    /// When set, [`compile_profile_for_font`] strictly rejects any font whose raw SFNT bytes
+    /// do not match this fingerprint; unpinned family profiles omit this field.
+    ///
+    /// 可选的唯一允许字体二进制 64 位 FNV-1a 十六进制指纹（例如 `mongol-norm` 内置 `hudum.otf`
+    /// 的 `"d8b162c78952816a"`）。设置后，[`compile_profile_for_font`] 严格拒绝任何字节不匹配的字体；
+    /// 通用家族级配置省略此字段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_font_fingerprint: Option<String>,
+
     /// Base family rules resolved dynamically against each loaded font.
     /// 针对所加载字体动态解析的基础家族字形规则列表。
     pub rules: Vec<GlyphRuleSpec>,
@@ -227,6 +238,7 @@ impl FontProfile {
             schema: default_schema(),
             id: id.into(),
             description: String::new(),
+            required_font_fingerprint: None,
             rules: Vec::new(),
             overrides: Vec::new(),
         }
@@ -493,8 +505,35 @@ pub fn parse_letter_slot_units(
     Ok(list.into_boxed_slice())
 }
 
+/// Compute the 64-bit FNV-1a lowercase hex fingerprint (16 hex characters) of raw SFNT font bytes.
+/// 计算原始 SFNT 字体字节序列的 64 位 FNV-1a 小写十六进制指纹（16 位十六进制字符串）。
+pub fn font_bytes_fingerprint(bytes: &[u8]) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
+    format!("{hash:016x}")
+}
+
+/// Compute the 64-bit FNV-1a fingerprint of a loaded `harfrust::Font`'s underlying SFNT bytes
+/// (`None` when the font was constructed from a lazy table callback without a raw byte buffer).
+/// 计算已加载 `harfrust::Font` 底层原始 SFNT 字节的 64 位 FNV-1a 指纹（若字体由回调表构造则返回 `None`）。
+pub fn font_fingerprint(font: &Font) -> Option<String> {
+    match font.source() {
+        harfrust::font::Source::Blob(blob) => Some(font_bytes_fingerprint(blob.as_ref())),
+        harfrust::font::Source::TableFunction(_) => None,
+    }
+}
+
 /// Extract a human-readable font identifier (PostScript name preferred, then full/family name).
+/// For `mongol-norm`'s outline-stripped `hudum.otf` (which omits its `name` table), returns
+/// `"mongol-norm:hudum.otf"`.
+///
 /// 提取字体内部标识名称（优先读取 PostScript 名，其次全名或家族名）。
+/// 对于剥离了 `name` 表的 `mongol-norm` 内置 `hudum.otf`，返回 `"mongol-norm:hudum.otf"`。
 pub fn extract_font_identity_name(font: &Font) -> String {
     let names = font.names();
     for id in [
@@ -509,7 +548,25 @@ pub fn extract_font_identity_name(font: &Font) -> String {
             }
         }
     }
+    if matches!(
+        font.source(),
+        harfrust::font::Source::Blob(blob)
+            if blob.as_ref() == mongol_norm::FontShaper::font_bytes()
+    ) {
+        return "mongol-norm:hudum.otf".to_owned();
+    }
     "UnknownFont".to_owned()
+}
+
+/// Returns `true` if `font` contains an outline table (`glyf`, `CFF `, or `CFF2`).
+/// 判断字体是否包含轮廓表（`glyf`、`CFF ` 或 `CFF2`；无轮廓裁剪字体如 `hudum.otf` 返回 `false`）。
+pub(crate) fn font_has_outlines(font: &Font) -> bool {
+    use read_fonts::types::Tag;
+    use read_fonts::TableProvider;
+    let tables = font.tables();
+    tables.data_for_tag(Tag::new(b"glyf")).is_some()
+        || tables.data_for_tag(Tag::new(b"CFF ")).is_some()
+        || tables.data_for_tag(Tag::new(b"CFF2")).is_some()
 }
 
 /// Returns `true` if `glyph` draws visible ink outlines in `font`.
@@ -526,6 +583,28 @@ pub fn compile_profile_for_font(
     font: &Font,
     profile: &FontProfile,
 ) -> Result<(Vec<CompiledGlyph>, usize), Error> {
+    let required_fp = profile
+        .required_font_fingerprint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(expected_fp) = required_fp {
+        let actual_fp = font_fingerprint(font);
+        if !actual_fp
+            .as_deref()
+            .is_some_and(|fp| fp.eq_ignore_ascii_case(expected_fp))
+        {
+            return Err(Error::IncompatibleFont {
+                profile_id: profile.id.clone(),
+                expected_fingerprint: expected_fp.to_owned(),
+                actual_font_name: extract_font_identity_name(font),
+                actual_fingerprint: actual_fp,
+            });
+        }
+    }
+    let is_pinned = required_fp.is_some();
+    let has_outlines = font_has_outlines(font);
+
     let num_glyphs = font.num_glyphs() as usize;
     let mut table: Vec<CompiledGlyph> = (0..num_glyphs)
         .map(|gid| {
@@ -597,12 +676,14 @@ pub fn compile_profile_for_font(
             }
         }
 
-        // Anchor Priority 4: Direct `gid` fallback (only when portable anchors are all empty).
-        // 优先级 4：仅当上述可移植锚点均为空时，才使用直接指定的 `gid`。
+        // Anchor Priority 4: Direct `gid` fallback (when portable anchors are all empty, or when
+        // the profile is strictly pinned to an exact font binary fingerprint).
+        // 优先级 4：当上述可移植锚点均为空，或配置已严格绑定字体二进制指纹时，使用直接指定的 `gid`。
         if matched_gids.is_empty()
-            && spec.glyph_names.is_empty()
-            && spec.codepoints.is_empty()
-            && spec.probes.is_empty()
+            && (is_pinned
+                || (spec.glyph_names.is_empty()
+                    && spec.codepoints.is_empty()
+                    && spec.probes.is_empty()))
         {
             if let Some(gid) = spec.gid {
                 if (gid as usize) < num_glyphs {
@@ -619,12 +700,16 @@ pub fn compile_profile_for_font(
                 {
                     continue;
                 }
-                // Smart invalid-glyph guard: if a rule marks a glyph as `Invalid`, verify whether this specific font
-                // actually draws ink on it; zero-ink effective FVS/control markers downgrade to `Silent`.
-                // 智能非法字形保护：若某字形被标为 `Invalid`，但在当前字体中实际无任何笔墨轮廓（零宽），自动降级为 `Silent`。
+                // Smart invalid-glyph guard: on fonts with outline tables, if a rule marks a glyph
+                // as `Invalid`, verify whether this specific font actually draws ink on it;
+                // zero-ink effective FVS/control markers downgrade to `Silent`. Outline-stripped
+                // shaping fonts (like `hudum.otf`) have no outline tables and keep explicit
+                // `Invalid` rules intact.
+                // 智能非法字形保护：在包含轮廓表的字体上，若某字形被标为 `Invalid` 但实际无任何笔墨轮廓
+                // （零宽），自动降级为 `Silent`；剥离了轮廓表的纯塑形字体（如 `hudum.otf`）保留显式 `Invalid`。
                 let final_entry = match &compiled {
                     CompiledGlyph::Invalid
-                        if !glyph_has_ink(font, GlyphId::new(u32::from(gid))) =>
+                        if has_outlines && !glyph_has_ink(font, GlyphId::new(u32::from(gid))) =>
                     {
                         CompiledGlyph::Silent
                     }

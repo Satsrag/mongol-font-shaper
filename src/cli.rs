@@ -41,18 +41,19 @@ GLOBAL OPTIONS / 全局选项:
 ";
 
 const HELP_SHAPE: &str = "\
-mongol-font-shaper shape — Shape & normalize text with a font/FontProfile or built-in Menk PUA / ZCode
-mongol-font-shaper shape — 使用外部字体与家族配置（或内置免字体 menk-pua / zcode）执行塑形及 UTN #57 规范化
+mongol-font-shaper shape — Shape & normalize text with a font/FontProfile or built-in utn57 / menk-pua / zcode
+mongol-font-shaper shape — 使用外部字体与家族配置（或内置 utn57 / menk-pua / zcode）执行塑形及 UTN #57 规范化
 
 USAGE / 用法:
-  mongol-font-shaper shape --font <FONT_FILE> [--profile <utn57|noto-1x|baiti|menk-gb2010|delehi-gb2010|oyun-gb2010|auto|PROFILE.json>] [OPTIONS] [TEXT]
-  mongol-font-shaper shape --profile <menk-pua|zcode|z52> [OPTIONS] [TEXT]
+  mongol-font-shaper shape [--profile <utn57|menk-pua|zcode|z52>] [OPTIONS] [TEXT]
+  mongol-font-shaper shape --font <FONT_FILE> [--profile <noto-1x|baiti|menk-gb2010|delehi-gb2010|oyun-gb2010|utn57|auto|PROFILE.json>] [OPTIONS] [TEXT]
 
 OPTIONS / 选项:
-  -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (optional when --profile menk-pua|zcode|z52) / 字体文件路径（menk-pua、zcode、z52 免传）
+  -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (optional for built-in utn57 / menk-pua / zcode / z52)
+                           字体文件路径（内置 utn57 / menk-pua / zcode / z52 免传；若为 utn57 显式传 --font 则仅接受 hudum.otf）
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
-  -p, --profile <SPEC>     Built-in ('utn57', 'noto-1x', 'baiti', 'menk-gb2010', 'delehi-gb2010', 'oyun-gb2010', fontless 'menk-pua'/'zcode'/'z52'), 'auto', or *.profile.json (default: utn57)
-                           内置（'utn57'、'noto-1x'、'baiti'、'menk-gb2010'、'delehi-gb2010'、'oyun-gb2010'、免字体 'menk-pua'/'zcode'/'z52'）、实时推断 'auto' 或 *.profile.json（默认 utn57）
+  -p, --profile <SPEC>     Built-in ('utn57' pinned to bundled hudum.otf, 'noto-1x', 'baiti', 'menk-gb2010', 'delehi-gb2010', 'oyun-gb2010', fontless 'menk-pua'/'zcode'/'z52'), 'auto', or *.profile.json (default: utn57)
+                           内置（绑定内置 hudum.otf 的 'utn57'、'noto-1x'、'baiti'、'menk-gb2010'、'delehi-gb2010'、'oyun-gb2010'、免字体 'menk-pua'/'zcode'/'z52'）、实时推断 'auto' 或 *.profile.json（默认 utn57）
       --format <FMT>       Output format: text | units | positioned | glyphs | json (default: text)
                            输出格式：text（标准文本）| units（字形单元）| positioned（带位置单元）| glyphs | json
   -i, --input <FILE>       Read input text from file (otherwise [TEXT] arg or stdin) / 输入文件路径
@@ -65,11 +66,11 @@ mongol-font-shaper detect — Multi-font encoding discrimination & corpus-level 
 mongol-font-shaper detect — 多字体池错码排除与语料级字体自动鉴定
 
 USAGE / 用法:
-  mongol-font-shaper detect --pool <LABEL=FONT[:PROFILE]|menk-pua|zcode|z52> [--pool ...] [OPTIONS] [TEXT]
+  mongol-font-shaper detect --pool <LABEL=FONT[:PROFILE]|utn57|menk-pua|zcode|z52> [--pool ...] [OPTIONS] [TEXT]
 
 OPTIONS / 选项:
-      --pool <SPEC>            Register a candidate: LABEL=FONT_PATH[:PROFILE] or fontless 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
-                               注册候选：标签=字体路径[:配置]，或免字体内置 'menk-pua' / 'zcode' / 'z52'（可带 '标签=' 前缀）
+      --pool <SPEC>            Register a candidate: LABEL=FONT_PATH[:PROFILE] or built-in 'utn57' / 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
+                               注册候选：标签=字体路径[:配置]，或内置 'utn57' / 'menk-pua' / 'zcode' / 'z52'（可带 '标签=' 前缀）
       --corpus                 Evaluate line-by-line across an entire file/dictionary (corpus voting mode)
                                启用整本词典/多行语料批量投票模式（逐行累计错码率锁定唯一胜出字体）
       --json                   Emit machine-readable JSON report / 输出结构化 JSON 报告
@@ -151,6 +152,13 @@ pub fn run_with_io(
             "unknown subcommand '{other}' (run --help for usage) / 未知子命令 '{other}'（请运行 --help 查看帮助）"
         )),
     }
+}
+
+fn is_builtin_utn57_spec(spec: &str) -> bool {
+    matches!(
+        spec.trim().to_ascii_lowercase().as_str(),
+        "utn57" | "builtin:utn57"
+    )
 }
 
 fn is_builtin_menk_pua_spec(spec: &str) -> bool {
@@ -281,9 +289,13 @@ fn cmd_shape(
         || font_path.as_deref().is_some_and(is_builtin_zcode_spec)
     {
         Shaper::builtin_zcode()
+    } else if (is_builtin_utn57_spec(&profile_spec) && font_path.is_none())
+        || font_path.as_deref().is_some_and(is_builtin_utn57_spec)
+    {
+        Shaper::builtin_utn57()
     } else {
         let font_path = font_path.ok_or_else(|| {
-            "missing required --font <FILE> option (or pass --profile menk-pua|zcode|z52) / 缺少必选参数 --font <字体文件>（或使用免字体的 --profile menk-pua|zcode|z52）".to_owned()
+            "missing required --font <FILE> option (or pass --profile utn57|menk-pua|zcode|z52) / 缺少必选参数 --font <字体文件>（或使用内置免传字体的 --profile utn57|menk-pua|zcode|z52）".to_owned()
         })?;
         let font_bytes = std::fs::read(&font_path).map_err(|e| {
             format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
@@ -424,6 +436,10 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
     let mut pool = ShaperPool::new();
 
     for spec in &pool_specs {
+        if is_builtin_utn57_spec(spec) {
+            pool.push_utn57("utn57");
+            continue;
+        }
         if is_builtin_menk_pua_spec(spec) {
             pool.push_menk_pua("menk-pua");
             continue;
@@ -434,9 +450,14 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
         }
         let (label, rest) = spec.split_once('=').ok_or_else(|| {
             format!(
-                "invalid --pool '{spec}': expected LABEL=FONT_PATH[:PROFILE], 'menk-pua', 'zcode', or 'z52' / --pool 格式错误，应为 标签=字体路径[:配置] 或 menk-pua / zcode / z52"
+                "invalid --pool '{spec}': expected LABEL=FONT_PATH[:PROFILE], 'utn57', 'menk-pua', 'zcode', or 'z52' / --pool 格式错误，应为 标签=字体路径[:配置] 或 utn57 / menk-pua / zcode / z52"
             )
         })?;
+        if is_builtin_utn57_spec(rest) || rest.strip_prefix(':').is_some_and(is_builtin_utn57_spec)
+        {
+            pool.push_utn57(label.to_owned());
+            continue;
+        }
         if is_builtin_menk_pua_spec(rest)
             || rest.strip_prefix(':').is_some_and(is_builtin_menk_pua_spec)
         {
@@ -554,13 +575,13 @@ fn parse_font_and_profile_pair(rest: &str) -> (&str, &str) {
         }
     }
     let lower = rest.to_ascii_lowercase();
-    let default_prof = if lower.contains("noto-1x")
+    let default_prof = if lower.contains("hudum") || lower.contains("utn57") {
+        "utn57"
+    } else if lower.contains("noto-1x")
         || lower.contains("noto_1x")
         || (lower.contains("noto") && (lower.contains("v1") || lower.contains("1.0")))
     {
         "noto-1x"
-    } else if lower.contains("noto") || lower.contains("utn57") || lower.contains("draftnew") {
-        "utn57"
     } else if lower.contains("baiti") || lower.contains("monbaiti") {
         "baiti"
     } else if lower.contains("menk-gb2010") || lower.contains("mqg8103") {
