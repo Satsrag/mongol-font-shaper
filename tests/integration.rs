@@ -6097,25 +6097,101 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     );
     assert_eq!(zwj_zwnj_mvs.value, "\u{200D}\u{200C}\u{202F}");
 
-    // 5. Leading `ZWNJ + a` outside a Mongolian run preserves `ZWNJ` as passthrough.
+    // 5. Stray leading `ZWNJ` before a Mongolian word is absorbed into the Mongolian run and
+    //    cleaned symmetrically with trailing `ZWNJ`, while standalone / non-Mongolian `ZWNJ`
+    //    still passes through verbatim via `RunBuilder::flush`.
+    let plain_a = synth.normalize_text("ᠠ").unwrap();
+    assert!(plain_a.diagnostics.is_clean(), "{:?}", plain_a.diagnostics);
+
     let leading_zwnj = synth.normalize_text("\u{200C}ᠠ").unwrap();
     assert!(
         leading_zwnj.diagnostics.is_clean(),
         "{:?}",
         leading_zwnj.diagnostics
     );
-    assert!(
-        leading_zwnj.value.starts_with('\u{200C}'),
-        "leading ZWNJ must be preserved as passthrough, got {:?}",
+    assert_eq!(
+        leading_zwnj.value, plain_a.value,
+        "stray leading ZWNJ before a Mongolian word must be normalized away, got {:?}",
         leading_zwnj.value
     );
+
+    let spaced_leading_zwnj = synth.normalize_text(" \u{200C}ᠠ").unwrap();
+    assert!(
+        spaced_leading_zwnj.diagnostics.is_clean(),
+        "{:?}",
+        spaced_leading_zwnj.diagnostics
+    );
+    assert_eq!(spaced_leading_zwnj.value, format!(" {}", plain_a.value));
+
+    let spaced_trailing_zwnj = synth.normalize_text("ᠠ\u{200C} ").unwrap();
+    assert!(
+        spaced_trailing_zwnj.diagnostics.is_clean(),
+        "{:?}",
+        spaced_trailing_zwnj.diagnostics
+    );
+    assert_eq!(spaced_trailing_zwnj.value, format!("{} ", plain_a.value));
+
+    let noto_plain_a = noto.normalize_text("ᠠ").unwrap();
     let noto_leading = noto.normalize_text("\u{200C}ᠠ").unwrap();
     assert_eq!(noto_leading.diagnostics.chain_break_count, 0);
-    assert!(
-        noto_leading.value.starts_with('\u{200C}'),
-        "leading ZWNJ on noto must be preserved as passthrough, got {:?}",
+    assert_eq!(
+        noto_leading.diagnostics.invalid_glyph_count, 1,
+        "Noto must still report its uni25CC InvalidGlyph on leading ZWNJ: {:?}",
+        noto_leading.diagnostics
+    );
+    assert_eq!(
+        noto_leading.value, noto_plain_a.value,
+        "stray leading ZWNJ on noto must be cleaned from normalized output, got {:?}",
         noto_leading.value
     );
+
+    // 5b. `"\u{200C}\u{200D}ᠠ"` strips the redundant leading `ZWNJ` while preserving the
+    //     effective `ZWJ` (`joins_left = true` -> `[A:fina]`).
+    let zwnj_zwj_leading_pos = synth.shape_positioned("\u{200C}\u{200D}ᠠ").unwrap();
+    assert!(
+        zwnj_zwj_leading_pos.diagnostics.is_clean(),
+        "{:?}",
+        zwnj_zwj_leading_pos.diagnostics
+    );
+    assert_eq!(
+        zwnj_zwj_leading_pos.value,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::A,
+            UnitPosition::Fina
+        )]
+    );
+    let zwnj_zwj_leading_norm = synth.normalize_text("\u{200C}\u{200D}ᠠ").unwrap();
+    assert!(
+        zwnj_zwj_leading_norm.diagnostics.is_clean(),
+        "{:?}",
+        zwnj_zwj_leading_norm.diagnostics
+    );
+    assert!(
+        !zwnj_zwj_leading_norm.value.contains('\u{200C}')
+            && zwnj_zwj_leading_norm.value.starts_with('\u{200D}'),
+        "expected redundant leading ZWNJ stripped and effective ZWJ preserved, got {:?}",
+        zwnj_zwj_leading_norm.value
+    );
+
+    // 5c. Standalone / non-Mongolian `ZWNJ` (no Mongolian letters in the run) still passes
+    //     through verbatim via `RunBuilder::flush` (`\u{180E}` detaches as `\u{202F}`).
+    for (input, expected) in [
+        ("\u{200C}", "\u{200C}"),
+        (" \u{200C} ", " \u{200C} "),
+        ("a\u{200C}b", "a\u{200C}b"),
+        ("\u{200C}\u{180E}", "\u{200C}\u{202F}"),
+    ] {
+        let out = synth.normalize_text(input).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "expected clean passthrough for {input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(
+            out.value, expected,
+            "standalone / non-Mongolian ZWNJ in {input:?} must pass through verbatim"
+        );
+    }
 
     // 6. Synthetic Unicode font where `U+200C` is unmapped (`.notdef`):
     //    reports `NotDef` AND still splits `a + ZWNJ + b` into two isolated chains.
