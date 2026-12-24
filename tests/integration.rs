@@ -10,11 +10,12 @@
 use std::io::Cursor;
 
 use mongol_font_shaper::{
-    audit_font_gids, cli::run_with_io, format_positioned_unit, generate_draft_profile,
-    inspect_font, menk_pua, profile::CompiledGlyph, render_calibration_html, utn57_shaper,
-    zcode_punctuation, CalibrationServer, DetectionStatus, DiagnosticIssue, FontProfile, GidBucket,
-    GlyphRuleSpec, MenkShape, PositionalForms, PositionedWrittenUnit, RuleKind, Shaper, ShaperPool,
-    UnitPosition, WrittenUnit, Z52Shape, ZCodeShape,
+    audit_font_gids, cli::run_with_io, font_bytes_fingerprint, format_positioned_unit,
+    generate_draft_profile, inspect_font, menk_pua, profile::CompiledGlyph,
+    render_calibration_html, utn57_shaper, zcode_punctuation, CalibrationServer, DetectionStatus,
+    DiagnosticIssue, Error, FontProfile, GidBucket, GlyphRuleSpec, MenkShape, PositionalForms,
+    PositionedWrittenUnit, RuleKind, Shaper, ShaperPool, UnitPosition, WrittenUnit, Z52Shape,
+    ZCodeShape,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -26,6 +27,10 @@ fn noto_bytes() -> Vec<u8> {
     std::fs::read(NOTO_TTF_PATH).expect("NotoSansMongolian-Regular.ttf must exist in tests/fonts/")
 }
 
+fn hudum_bytes() -> Vec<u8> {
+    mongol_norm::FontShaper::font_bytes().to_vec()
+}
+
 /// Test Output 1 (`PositionedWrittenUnit`), Output 2 (`WrittenUnit` matching `mongol-norm`),
 /// and Output 3 (canonical UTN #57 `String` with mixed-script passthrough).
 /// 测试三种标准输出形态：
@@ -34,9 +39,7 @@ fn noto_bytes() -> Vec<u8> {
 /// 3. 保留汉英数字与标点透传的标准 UTN #57 Unicode 文本。
 #[test]
 fn three_canonical_outputs_and_mongol_norm_parity() {
-    let profile = FontProfile::builtin_utn57();
-    let shaper = Shaper::from_bytes(noto_bytes(), 0, &profile)
-        .expect("Shaper should initialize cleanly / Shaper 应当成功初始化");
+    let shaper = Shaper::builtin_utn57();
     let ref_shaper = utn57_shaper();
 
     // Representative UTN #57 words covering bowed ligatures, NG+G velar clusters,
@@ -109,7 +112,7 @@ fn three_canonical_outputs_and_mongol_norm_parity() {
 /// 验证其不会误报 `ChainPositionBreak` 位置连写断裂。
 #[test]
 fn explicit_zwj_dictionary_affixes_shape_without_chain_break() {
-    let shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let shaper = Shaper::builtin_utn57();
 
     // Suffix entry starting with ZWJ (`‍ᠤᠨ`)
     // 以 ZWJ 开头的附加成分词条（`‍ᠤᠨ`）
@@ -133,15 +136,16 @@ fn explicit_zwj_dictionary_affixes_shape_without_chain_break() {
 }
 
 /// Simulate a nameless `post v3.0` `.otf` / `.ttf` font by stripping ALL `glyph_names` and `codepoints`
-/// from `Units`/`Silent` rules in `FontProfile::builtin_utn57()`, proving that cluster-anchored
+/// from `Units`/`Silent`/`Invalid` rules in a Noto family draft profile, proving that cluster-anchored
 /// `ShapingProbe`s alone bind 100% of contextual glyphs cleanly!
-/// 模拟剥离了全部字形名称的 `post v3.0` 黑盒字体（清空内置配置中所有 `Units`/`Silent` 规则的 `glyph_names`
-/// 与 `codepoints`，仅保留 `probes` 动态塑形探针），证明探针机制可独立实现 100% 零误差绑定！
+/// 模拟剥离了全部字形名称的 `post v3.0` 黑盒字体（清空家族配置中所有 `Units`/`Silent`/`Invalid` 规则的
+/// `glyph_names` 与 `codepoints`，仅保留 `probes` 动态塑形探针），证明探针机制可独立实现 100% 零误差绑定！
 #[test]
 fn nameless_post_v3_probe_only_binding_matches_named_profile() {
-    let named_profile = FontProfile::builtin_utn57();
+    let bytes = noto_bytes();
+    let named_profile = generate_draft_profile(&bytes, 0, Some("noto-named-test")).unwrap();
     let mut nameless_profile = named_profile.clone();
-    nameless_profile.id = "utn57-nameless-probe-only".to_owned();
+    nameless_profile.id = "noto-nameless-probe-only".to_owned();
     for rule in &mut nameless_profile.rules {
         if matches!(
             rule.kind,
@@ -153,7 +157,6 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
         }
     }
 
-    let bytes = noto_bytes();
     let shaper_named = Shaper::from_bytes(bytes.clone(), 0, &named_profile).unwrap();
     let shaper_nameless = Shaper::from_bytes(bytes, 0, &nameless_profile).unwrap();
 
@@ -179,21 +182,21 @@ fn nameless_post_v3_probe_only_binding_matches_named_profile() {
 /// 测试错码诊断机制（`InvalidGlyph` 非法报错字形、`ChainPositionBreak` 词尾连写断裂、`UnmappedGlyph` 未映射字形）。
 #[test]
 fn defect_diagnostics_catch_invalid_glyph_and_chain_position_break() {
-    let bytes = noto_bytes();
-    let shaper = Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let bytes = hudum_bytes();
+    let shaper = Shaper::builtin_utn57();
 
-    // 1. Invalid `B + FVS1` (`\u{182A}\u{180B}`) leaves an unconsumed visible FVS1 box in Noto!
-    // 1. 非法 `B + FVS1`（`\u{182A}\u{180B}`）在 Noto 中未被 GSUB 消费，应精准捕获 `invalid_glyph_count == 1`。
+    // 1. Invalid `B + FVS1` (`\u{182A}\u{180B}`) leaves an unconsumed visible FVS1 box in `hudum.otf`!
+    // 1. 非法 `B + FVS1`（`\u{182A}\u{180B}`）在 `hudum.otf` 中未被 GSUB 消费，应精准捕获 `invalid_glyph_count == 1`。
     let bad_fvs = shaper.normalize_text("\u{182A}\u{180B}\u{1820}").unwrap();
     assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
     assert!(!bad_fvs.diagnostics.is_clean());
 
-    // 2. Simulate a font bug where final `L` (`uni182F.L.fina`) is erroneously a `Medi` glyph
+    // 2. Simulate a font bug where final `L` (`u182F.L.fina`) is erroneously a `Medi` glyph
     //    (mirroring Baiti's broken word-end medial tooth in dictionary `170`), verifying `ChainPositionBreak`.
     // 2. 模拟字体在词尾错误输出 `Medi` 词中连写齿（复现 `170` 词典在 Baiti 下的断连错码），验证 `ChainPositionBreak`。
     let mut broken_profile = FontProfile::builtin_utn57();
     for rule in &mut broken_profile.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni182F.L.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u182F.L.fina") {
             rule.forms = Some(PositionalForms::uniform("L:medi"));
         }
     }
@@ -212,22 +215,22 @@ fn defect_diagnostics_catch_invalid_glyph_and_chain_position_break() {
 /// 以及整批词典语料投票 `detect_corpus`。
 #[test]
 fn font_pool_single_detection_and_corpus_voting() {
-    let bytes = noto_bytes();
+    let bytes = hudum_bytes();
 
     // Candidate A ("utn57-std"): standard UTN #57 profile (`\u{202F}ᠶᠢᠨ` -> straight-shin `I:init`).
     // 候选字体 A（"utn57-std"）：标准 UTN #57 映射（`\u{202F}ᠶᠢᠨ` 映射为直胫 `I:init`）。
     let profile_a = FontProfile::builtin_utn57();
 
-    // Candidate B ("alt-yin"): simulates a GB2023-like convention where `uni1836.I.init`
+    // Candidate B ("alt-yin"): simulates a GB2023-like convention where `u1836.I.init`
     // maps to hooked `Y:init` while ending on `R` triggers `ChainPositionBreak`.
     // 候选字体 B（"alt-yin"）：模拟在 `-yin` 上产出 `Y:init` 而在特定词条上触发 `ChainPositionBreak` 的另一流派。
     let mut profile_b = FontProfile::builtin_utn57();
     profile_b.id = "alt-yin".to_owned();
     for rule in &mut profile_b.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni1836.I.init") {
+        if rule.glyph_names.iter().any(|n| n == "u1836.I.init") {
             rule.forms = Some(PositionalForms::new("Y:init", "Y:init", "Y:medi", "Y:medi"));
         }
-        if rule.glyph_names.iter().any(|n| n == "uni1837.R.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u1837.R.fina") {
             // Simulate a joining defect whenever a word ends in `R` (`ᠭᠡᠷ`).
             // 模拟在以 `R` 结尾的词（如 `ᠭᠡᠷ`）上发生词尾断连错码。
             rule.forms = Some(PositionalForms::uniform("R:medi"));
@@ -392,16 +395,12 @@ fn cli_subcommands_and_bilingual_output() {
     let help_text = String::from_utf8(stdout).unwrap();
     assert!(help_text.contains("SUBCOMMANDS / 子命令"));
 
-    // 2. `shape --format units` via stdin.
+    // 2. `shape --format units` via stdin (default `-p utn57`, no `--font` needed!).
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
         &[
             "shape".to_owned(),
-            "-f".to_owned(),
-            NOTO_TTF_PATH.to_owned(),
-            "-p".to_owned(),
-            "utn57".to_owned(),
             "--format".to_owned(),
             "units".to_owned(),
         ],
@@ -413,14 +412,14 @@ fn cli_subcommands_and_bilingual_output() {
     assert_eq!(String::from_utf8(stdout).unwrap().trim(), "M+O+A+G+N+N+O+L");
     assert!(stderr.is_empty());
 
-    // 3. `detect --json` with built-in UTN #57 pool entry.
+    // 3. `detect --json` with built-in UTN #57 pool entry (fontless `--pool utn57`).
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
         &[
             "detect".to_owned(),
             "--pool".to_owned(),
-            format!("noto={NOTO_TTF_PATH}:utn57"),
+            "utn57".to_owned(),
             "--json".to_owned(),
             "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ".to_owned(),
         ],
@@ -467,7 +466,7 @@ fn cli_subcommands_and_bilingual_output() {
 /// - 验证任一槽位为空时严格拒绝编译。
 #[test]
 fn four_slot_positional_forms_and_chain_break_semantics() {
-    let bytes = noto_bytes();
+    let bytes = hudum_bytes();
 
     // 1. Simulate Menk 2010's shared `U1824_MEDI` glyph across all 4 positional contexts.
     let mut menk_like = FontProfile::builtin_utn57();
@@ -477,11 +476,7 @@ fn four_slot_positional_forms_and_chain_break_semantics() {
         if rule.glyph_names.iter().any(|n| {
             matches!(
                 n.as_str(),
-                "uni1824.U.isol"
-                    | "uni1824.O.init"
-                    | "uni1824.O.medi"
-                    | "uni1824.U.fina"
-                    | "uni1824.O.fina"
+                "u1824.U.isol" | "u1824.O.init" | "u1824.O.medi" | "u1824.U.fina" | "u1824.O.fina"
             )
         }) {
             rule.forms = Some(u1824_medi_forms.clone());
@@ -489,7 +484,7 @@ fn four_slot_positional_forms_and_chain_break_semantics() {
     }
     let shaper = Shaper::from_bytes(bytes.clone(), 0, &menk_like).unwrap();
 
-    // Slot `isol`: single borrowed `O:init` in isolation (`"ᠤ᠋"` -> `uni1824.U.isol`) -> `[O:init]` -> `"ᠤ\u{180B}\u{200D}"` cleanly.
+    // Slot `isol`: single borrowed `O:init` in isolation (`"ᠤ᠋"` -> `u1824.U.isol`) -> `[O:init]` -> `"ᠤ\u{180B}\u{200D}"` cleanly.
     let isol_pos = shaper.shape_positioned("ᠤ\u{180B}").unwrap();
     assert!(
         isol_pos.diagnostics.is_clean(),
@@ -556,7 +551,7 @@ fn four_slot_positional_forms_and_chain_break_semantics() {
         if rule.glyph_names.iter().any(|n| {
             matches!(
                 n.as_str(),
-                "uni1822.I.isol" | "uni1822.I.init" | "uni1822.I.medi" | "uni1822.I.fina"
+                "u1822.I.isol" | "u1822.I.init" | "u1822.I.medi" | "u1822.I.fina"
             )
         }) {
             rule.forms = Some(i_fina_forms.clone());
@@ -791,7 +786,7 @@ fn calibration_server_ephemeral_port_get_and_post_save() {
 /// 拆出为 `U+202F` 以及词内 `Mvs + Nirugu` 原样保留）。
 #[test]
 fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
-    let shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let shaper = Shaper::builtin_utn57();
     let ref_shaper = utn57_shaper();
 
     // 1. ZWNJ, ZWJ, Chachlag, and NNBSP parity with `utn57_shaper()`.
@@ -1024,7 +1019,7 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         );
     }
 
-    let zwnj_shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let zwnj_shaper = Shaper::builtin_utn57();
     assert_eq!(
         zwnj_shaper.shape_units("ᠪ\u{200C}ᠠ\u{180C}").unwrap().value,
         vec![WrittenUnit::B, WrittenUnit::Mvs, WrittenUnit::Aa]
@@ -1246,20 +1241,20 @@ fn menk_gb2010_synthetic_shaping_and_cli_lookup() {
     let mut synth = FontProfile::builtin_utn57();
     synth.id = "menk-gb2010-synthetic".to_owned();
     for rule in &mut synth.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni1833.Dd.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u1833.Dd.fina") {
             rule.forms = Some(menk_forms("U1833_FINA"));
-        } else if rule.glyph_names.iter().any(|n| n == "uni1820.Aa.isol") {
+        } else if rule.glyph_names.iter().any(|n| n == "u1820.Aa.isol") {
             rule.forms = Some(menk_forms("U1820_MVS"));
         } else if rule
             .glyph_names
             .iter()
-            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+            .any(|n| n == "u1824.O.init" || n == "u1824.O.medi")
         {
             rule.forms = Some(menk_forms("U1824_MEDI"));
         }
     }
 
-    let synth_shaper = Shaper::from_bytes(bytes, 0, &synth).unwrap();
+    let synth_shaper = Shaper::from_bytes(hudum_bytes(), 0, &synth).unwrap();
     for (word, expected_units_str) in [
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
@@ -1524,20 +1519,20 @@ fn delehi_gb2010_synthetic_shaping_and_cli_lookup() {
     let mut synth = FontProfile::builtin_utn57();
     synth.id = "delehi-gb2010-synthetic".to_owned();
     for rule in &mut synth.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni1833.Dd.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u1833.Dd.fina") {
             rule.forms = Some(delehi_forms("uni1833.d_30"));
-        } else if rule.glyph_names.iter().any(|n| n == "uni1820.Aa.isol") {
+        } else if rule.glyph_names.iter().any(|n| n == "u1820.Aa.isol") {
             rule.forms = Some(delehi_forms("uni1820.a_02"));
         } else if rule
             .glyph_names
             .iter()
-            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+            .any(|n| n == "u1824.O.init" || n == "u1824.O.medi")
         {
             rule.forms = Some(delehi_forms("uni1824.u_20"));
         }
     }
 
-    let synth_shaper = Shaper::from_bytes(bytes, 0, &synth).unwrap();
+    let synth_shaper = Shaper::from_bytes(hudum_bytes(), 0, &synth).unwrap();
     for (word, expected_units_str) in [
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
@@ -1800,20 +1795,20 @@ fn oyun_gb2010_synthetic_shaping_and_cli_lookup() {
     let mut synth = FontProfile::builtin_utn57();
     synth.id = "oyun-gb2010-synthetic".to_owned();
     for rule in &mut synth.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni1833.Dd.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u1833.Dd.fina") {
             rule.forms = Some(oyun_forms("da0.fina"));
-        } else if rule.glyph_names.iter().any(|n| n == "uni1820.Aa.isol") {
+        } else if rule.glyph_names.iter().any(|n| n == "u1820.Aa.isol") {
             rule.forms = Some(oyun_forms("a2.fina"));
         } else if rule
             .glyph_names
             .iter()
-            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+            .any(|n| n == "u1824.O.init" || n == "u1824.O.medi")
         {
             rule.forms = Some(oyun_forms("u0.medi"));
         }
     }
 
-    let synth_shaper = Shaper::from_bytes(bytes, 0, &synth).unwrap();
+    let synth_shaper = Shaper::from_bytes(hudum_bytes(), 0, &synth).unwrap();
     for (word, expected_units_str) in [
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
@@ -2080,20 +2075,20 @@ fn noto_1x_synthetic_shaping_and_cli_lookup() {
     let mut synth = FontProfile::builtin_utn57();
     synth.id = "noto-1x-synthetic".to_owned();
     for rule in &mut synth.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni1833.Dd.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u1833.Dd.fina") {
             rule.forms = Some(noto_1x_forms("u1833.fin"));
-        } else if rule.glyph_names.iter().any(|n| n == "uni1820.Aa.isol") {
+        } else if rule.glyph_names.iter().any(|n| n == "u1820.Aa.isol") {
             rule.forms = Some(noto_1x_forms("u1820.finV1"));
         } else if rule
             .glyph_names
             .iter()
-            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+            .any(|n| n == "u1824.O.init" || n == "u1824.O.medi")
         {
             rule.forms = Some(noto_1x_forms("u1823.med"));
         }
     }
 
-    let synth_shaper = Shaper::from_bytes(bytes, 0, &synth).unwrap();
+    let synth_shaper = Shaper::from_bytes(hudum_bytes(), 0, &synth).unwrap();
     for (word, expected_units_str) in [
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
@@ -2376,18 +2371,18 @@ fn baiti_synthetic_shaping_and_cli_lookup() {
     let mut synth = FontProfile::builtin_utn57();
     synth.id = "baiti-synthetic".to_owned();
     for rule in &mut synth.rules {
-        if rule.glyph_names.iter().any(|n| n == "uni1822.I.fina") {
+        if rule.glyph_names.iter().any(|n| n == "u1822.I.fina") {
             rule.forms = Some(baiti_forms_by_probe("ᠰᠠᠢ"));
         } else if rule
             .glyph_names
             .iter()
-            .any(|n| n == "uni1824.O.init" || n == "uni1824.O.medi")
+            .any(|n| n == "u1824.O.init" || n == "u1824.O.medi")
         {
             rule.forms = Some(baiti_forms_by_probe("ᠰᠠᠣᠠᠯ"));
         }
     }
 
-    let synth_shaper = Shaper::from_bytes(bytes, 0, &synth).unwrap();
+    let synth_shaper = Shaper::from_bytes(hudum_bytes(), 0, &synth).unwrap();
     for (word, expected_units_str) in [
         ("ᠰᠠᠢ", "S+A+I"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
@@ -3261,12 +3256,9 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         .iter()
         .all(|g| g.entry == CompiledGlyph::NotDef));
 
-    // `ShaperPool` discriminates zero-font `menk-pua` vs Unicode `utn57` cleanly via union coverage.
+    // `ShaperPool` discriminates zero-font `menk-pua` vs built-in `utn57` cleanly via union coverage.
     let mut pool = ShaperPool::new();
-    pool.push(
-        "utn57",
-        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
-    );
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     assert_eq!(pool.len(), 2);
 
@@ -3322,7 +3314,7 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         assert!(out_json.contains(&format!("\"text\": \"{expected_utn57}\"")));
     }
 
-    // CLI `detect --pool menk-pua --pool utn57=<NOTO>:utn57` works with zero font/JSON for `menk-pua`!
+    // CLI `detect --pool menk-pua --pool utn57` works with zero external fonts!
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
@@ -3331,7 +3323,7 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
             "--pool".to_owned(),
             "menk-pua".to_owned(),
             "--pool".to_owned(),
-            format!("utn57={NOTO_TTF_PATH}:utn57"),
+            "utn57".to_owned(),
             "--json".to_owned(),
             "\u{E2C1}\u{E276}\u{E31F}\u{E274}".to_owned(),
         ],
@@ -4272,10 +4264,7 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
 
     // `ShaperPool` cleanly discriminates `zcode` vs `menk-pua` vs `utn57`!
     let mut pool = ShaperPool::new();
-    pool.push(
-        "utn57",
-        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
-    );
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
     assert_eq!(pool.len(), 3);
@@ -4536,10 +4525,7 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
     //    flagged as `DiagnosticIssue::NotDef` on `menk-pua`, while unclaimed `U+FEFF` and `U+E262`
     //    remain neutral (`notdef_count == 0`).
     let mut pool = ShaperPool::new();
-    pool.push(
-        "utn57",
-        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
-    );
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
 
@@ -4806,10 +4792,7 @@ fn builtin_zcode_strict_codepoint_boundaries() {
     //    verbatim with `notdef_count == 0` standalone; in `ShaperPool`, Unicode controls
     //    (`U+180A`, `U+180E`, `U+200C`, `U+200D`) flag `DiagnosticIssue::NotDef` on `zcode`.
     let mut pool = ShaperPool::new();
-    pool.push(
-        "utn57",
-        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
-    );
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
 
@@ -4938,7 +4921,7 @@ fn builtin_zcode_strict_codepoint_boundaries() {
 ///   chars on `menk-pua` and leaves `U+1800..=U+1809`, `U+25CC`, and `U+FEFF` free of `NotDef`.
 #[test]
 fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
-    let bytes = noto_bytes();
+    let bytes = hudum_bytes();
 
     // 1. Unicode font shaper never swallows PUA codepoints (`U+E234`, `U+E2F1`, etc.),
     //    even if a rule explicitly tries to map a PUA codepoint on a Unicode profile.
@@ -4979,9 +4962,13 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
         );
     }
 
-    // Literal `U+25CC` still reports `InvalidGlyph` on Unicode profiles that map it.
-    let dotted = unicode_shaper.shape_positioned("\u{25CC}").unwrap();
+    // Literal `U+25CC` still reports `InvalidGlyph` on Unicode profiles that map it (`baiti`),
+    // while `utn57` (`hudum.otf`) reports `InvalidGlyph` on unconsumed FVS (`ᠪ᠋`).
+    let baiti_shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_baiti()).unwrap();
+    let dotted = baiti_shaper.shape_positioned("\u{25CC}").unwrap();
     assert_eq!(dotted.diagnostics.invalid_glyph_count, 1);
+    let bad_fvs = unicode_shaper.shape_positioned("ᠪ\u{180B}").unwrap();
+    assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
 
     // 2. Built-in `Shaper::menk_pua()` passes Unicode controls & letters verbatim standalone,
     //    and reports `CompiledGlyph::NotDef` in `shape_glyphs`.
@@ -5056,7 +5043,7 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
 /// and no `ZWJ` bleed across `ZWNJ`.
 #[test]
 fn unicode_single_control_emission_and_stray_mvs_cleanup() {
-    let shaper = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let shaper = Shaper::builtin_utn57();
 
     // Standard word without controls.
     let ana = shaper.shape_positioned("ᠠᠨᠠ").unwrap();
@@ -5194,7 +5181,7 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
     let bytes = noto_bytes();
 
     // 1. Ornamental Birga + FVS / ZWJ on `utn57` and `noto-1x`: clean passthrough, 0 `NotDef`.
-    let utn57 = Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let utn57 = Shaper::builtin_utn57();
     let noto_1x = Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_noto_1x()).unwrap();
     for (name, shaper) in [("utn57", &utn57), ("noto-1x", &noto_1x)] {
         for input in ["᠀᠋", "᠀᠌", "᠀᠍", "᠀\u{200D}"] {
@@ -5227,13 +5214,17 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
     }
 
     // 2. Literal `U+25CC`:
-    //    - 0 `NotDef` / `UnmappedGlyph` on `menk-gb2010` and `noto-1x`;
-    //    - still reports `InvalidGlyph` on `utn57` and `baiti`.
+    //    - 0 `NotDef` / `UnmappedGlyph` on `utn57` (`hudum.otf`), `menk-gb2010`, and `noto-1x`;
+    //    - still reports `InvalidGlyph` on `baiti` (which maps `U+25CC` as `Invalid`).
     let menk_gb2010 =
         Shaper::from_bytes(bytes.clone(), 0, &FontProfile::builtin_menk_gb2010()).unwrap();
     let baiti = Shaper::from_bytes(bytes, 0, &FontProfile::builtin_baiti()).unwrap();
 
-    for (name, shaper) in [("menk-gb2010", &menk_gb2010), ("noto-1x", &noto_1x)] {
+    for (name, shaper) in [
+        ("utn57", &utn57),
+        ("menk-gb2010", &menk_gb2010),
+        ("noto-1x", &noto_1x),
+    ] {
         let out = shaper.normalize_text("\u{25CC}").unwrap();
         assert_eq!(out.value, "\u{25CC}", "{name}: U+25CC passthrough");
         assert_eq!(out.diagnostics.notdef_count, 0, "{name}: U+25CC notdef");
@@ -5248,20 +5239,15 @@ fn pr20_review_regressions_birga_dotted_circle_zwnj_and_z52_holes() {
         );
     }
 
-    for (name, shaper) in [("utn57", &utn57), ("baiti", &baiti)] {
-        let out = shaper.normalize_text("\u{25CC}").unwrap();
-        assert_eq!(out.value, "\u{25CC}", "{name}: U+25CC passthrough");
-        assert_eq!(
-            out.diagnostics.invalid_glyph_count, 1,
-            "{name}: U+25CC must still report InvalidGlyph: {:?}",
-            out.diagnostics
-        );
-        assert_eq!(out.diagnostics.notdef_count, 0, "{name}: U+25CC notdef");
-        assert_eq!(
-            out.diagnostics.unmapped_glyph_count, 0,
-            "{name}: U+25CC unmapped"
-        );
-    }
+    let baiti_dotted = baiti.normalize_text("\u{25CC}").unwrap();
+    assert_eq!(baiti_dotted.value, "\u{25CC}", "baiti: U+25CC passthrough");
+    assert_eq!(
+        baiti_dotted.diagnostics.invalid_glyph_count, 1,
+        "baiti: U+25CC must still report InvalidGlyph: {:?}",
+        baiti_dotted.diagnostics
+    );
+    assert_eq!(baiti_dotted.diagnostics.notdef_count, 0);
+    assert_eq!(baiti_dotted.diagnostics.unmapped_glyph_count, 0);
 
     // 3. A `Silent` glyph on `U+180E` / `U+202F` still emits `Mvs` cleanly from the Unicode input.
     let mvs_silent_ttf = build_synthetic_ttf(
@@ -5467,9 +5453,9 @@ fn menk_pua_e263_nnbsp_maps_to_mvs_builtin() {
 fn unified_narrow_space_mvs_across_all_engines() {
     let menk = Shaper::builtin_menk_pua();
     let zcode = Shaper::builtin_zcode();
-    let utn57 = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let utn57 = Shaper::builtin_utn57();
 
-    // A Unicode font profile whose `U+202F` rule is removed (unmapped zero-ink glyph),
+    // A Unicode font profile whose `U+202F` rule (`nnbsp`) is removed (unmapped zero-ink glyph),
     // verifying `emit_mvs` still emits `Token::Mvs` when `!was_in_mongolian` (e.g. `"《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ"`).
     let mut unmapped_202f_prof = FontProfile::builtin_utn57();
     unmapped_202f_prof.rules.retain(|rule| {
@@ -5479,7 +5465,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
                 .iter()
                 .any(|n| n.eq_ignore_ascii_case("uni202F") || n.eq_ignore_ascii_case("nnbsp")))
     });
-    let uni_passthrough_202f = Shaper::from_bytes(noto_bytes(), 0, &unmapped_202f_prof).unwrap();
+    let uni_passthrough_202f = Shaper::from_bytes(hudum_bytes(), 0, &unmapped_202f_prof).unwrap();
 
     // 1. Post-bracket / post-digit / standalone suffix (`!in_mongolian` before narrow space):
     //    - Menk PUA: `《ᠮᠣᠩᠭᠣᠯ》\u{E263}ᠤᠨ` (`U+E259` / `U+E25A` are PUA `《`/`》`)
@@ -5541,10 +5527,26 @@ fn unified_narrow_space_mvs_across_all_engines() {
     );
 
     //    - UTN #57 across silent `ZWJ` + `FVS`: `"\u{180E}\u{200D}\u{182D}\u{180C}"`
+    //      (`hudum.otf` flags non-chachlag `MVS` GID #1 as `InvalidGlyph`, while `Shaper` still
+    //      preserves the run cleanly with 0 chain breaks and no detached `U+202F`).
     let zwj_fvs = utn57
         .normalize_text("\u{180E}\u{200D}\u{182D}\u{180C}")
         .unwrap();
-    assert!(zwj_fvs.diagnostics.is_clean(), "{:?}", zwj_fvs.diagnostics);
+    assert_eq!(
+        zwj_fvs.diagnostics.chain_break_count, 0,
+        "{:?}",
+        zwj_fvs.diagnostics
+    );
+    assert_eq!(
+        zwj_fvs.diagnostics.notdef_count, 0,
+        "{:?}",
+        zwj_fvs.diagnostics
+    );
+    assert_eq!(
+        zwj_fvs.diagnostics.unmapped_glyph_count, 0,
+        "{:?}",
+        zwj_fvs.diagnostics
+    );
     assert!(!zwj_fvs.value.contains('\u{202F}'));
 
     // 2. Detached `Aa:isol` deduplication on `Engine::ZCode`.
@@ -5907,11 +5909,11 @@ fn menk_pua_and_zcode_punctuation_preserves_spaces() {
 /// - synthetic Unicode font where `U+200C` hits `.notdef`: reports `NotDef` AND still breaks the chain.
 #[test]
 fn zwnj_raw_char_chain_break_and_joiner_precedence() {
-    let noto = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let utn57 = Shaper::builtin_utn57();
 
     // 1. Basic chain breaks: `a + ZWNJ + b`, `a + ZWNJ + ba`, `sai + ZWNJ + a`.
     for word in ["ᠠ\u{200C}ᠪ", "ᠠ\u{200C}ᠪᠠ", "ᠰᠠᠢ\u{200C}ᠠ"] {
-        let pos = noto.shape_positioned(word).unwrap();
+        let pos = utn57.shape_positioned(word).unwrap();
         assert!(
             pos.diagnostics.is_clean(),
             "expected clean diagnostics for {word:?}: {:?}",
@@ -5923,7 +5925,7 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
             pos.value
         );
     }
-    let a_zwnj_b = noto.shape_positioned("ᠠ\u{200C}ᠪ").unwrap();
+    let a_zwnj_b = utn57.shape_positioned("ᠠ\u{200C}ᠪ").unwrap();
     assert_eq!(
         a_zwnj_b.value,
         vec![
@@ -5932,7 +5934,7 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
             PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init),
         ]
     );
-    let a_zwnj_ba = noto.shape_positioned("ᠠ\u{200C}ᠪᠠ").unwrap();
+    let a_zwnj_ba = utn57.shape_positioned("ᠠ\u{200C}ᠪᠠ").unwrap();
     assert_eq!(
         &a_zwnj_ba.value[..2],
         &[
@@ -6103,12 +6105,12 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
             "expected trailing U+202F for {input:?}, got {:?}",
             out.value
         );
-        let noto_out = noto.normalize_text(input).unwrap();
-        assert_eq!(noto_out.diagnostics.chain_break_count, 0);
+        let utn57_out = utn57.normalize_text(input).unwrap();
+        assert_eq!(utn57_out.diagnostics.chain_break_count, 0);
         assert!(
-            noto_out.value.ends_with('\u{202F}'),
-            "expected trailing U+202F on noto for {input:?}, got {:?}",
-            noto_out.value
+            utn57_out.value.ends_with('\u{202F}'),
+            "expected trailing U+202F on utn57 for {input:?}, got {:?}",
+            utn57_out.value
         );
     }
     let zwj_zwnj_mvs = synth.normalize_text("\u{200D}\u{200C}\u{180E}").unwrap();
@@ -6153,18 +6155,18 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
     );
     assert_eq!(spaced_trailing_zwnj.value, format!("{} ", plain_a.value));
 
-    let noto_plain_a = noto.normalize_text("ᠠ").unwrap();
-    let noto_leading = noto.normalize_text("\u{200C}ᠠ").unwrap();
-    assert_eq!(noto_leading.diagnostics.chain_break_count, 0);
-    assert_eq!(
-        noto_leading.diagnostics.invalid_glyph_count, 1,
-        "Noto must still report its uni25CC InvalidGlyph on leading ZWNJ: {:?}",
-        noto_leading.diagnostics
+    let utn57_plain_a = utn57.normalize_text("ᠠ").unwrap();
+    let utn57_leading = utn57.normalize_text("\u{200C}ᠠ").unwrap();
+    assert_eq!(utn57_leading.diagnostics.chain_break_count, 0);
+    assert!(
+        utn57_leading.diagnostics.is_clean(),
+        "hudum.otf treats stray leading ZWNJ as silent zwnj.ignored: {:?}",
+        utn57_leading.diagnostics
     );
     assert_eq!(
-        noto_leading.value, noto_plain_a.value,
-        "stray leading ZWNJ on noto must be cleaned from normalized output, got {:?}",
-        noto_leading.value
+        utn57_leading.value, utn57_plain_a.value,
+        "stray leading ZWNJ on utn57 must be cleaned from normalized output, got {:?}",
+        utn57_leading.value
     );
 
     // 5b. `"\u{200C}\u{200D}ᠠ"` strips the redundant leading `ZWNJ` while preserving the
@@ -6489,7 +6491,7 @@ fn nirugu_and_zwj_as_chain_letters_edge_cases() {
 /// consecutive `Mvs`, and detach trailing `Mvs` as `U+202F`.
 #[test]
 fn mvs_before_medi_fina_and_nirugu_preserved_for_mongol_norm_051() {
-    let noto = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let noto = Shaper::builtin_utn57();
     let menk = Shaper::builtin_menk_pua();
     let zcode = Shaper::builtin_zcode();
     let ref_shaper = utn57_shaper();
@@ -6625,30 +6627,37 @@ fn mvs_before_medi_fina_and_nirugu_preserved_for_mongol_norm_051() {
 
     for (input, expected_pos, expected_units) in unicode_cases {
         let pos = noto.shape_positioned(input).unwrap();
-        assert!(
-            pos.diagnostics.is_clean(),
-            "positioned diagnostics for {input:?}: {:?}",
+        assert_eq!(
+            pos.diagnostics.chain_break_count, 0,
+            "positioned chain breaks for {input:?}: {:?}",
             pos.diagnostics
         );
+        assert_eq!(pos.diagnostics.notdef_count, 0, "{input:?}");
+        assert_eq!(pos.diagnostics.unmapped_glyph_count, 0, "{input:?}");
         assert_eq!(
             pos.value, *expected_pos,
             "positioned mismatch for {input:?}"
         );
 
         let units = noto.shape_units(input).unwrap();
-        assert!(
-            units.diagnostics.is_clean(),
-            "units diagnostics for {input:?}: {:?}",
+        assert_eq!(
+            units.diagnostics.chain_break_count, 0,
+            "units chain breaks for {input:?}: {:?}",
             units.diagnostics
         );
+        assert_eq!(units.diagnostics.notdef_count, 0, "{input:?}");
+        assert_eq!(units.diagnostics.unmapped_glyph_count, 0, "{input:?}");
         assert_eq!(units.value, *expected_units, "units mismatch for {input:?}");
 
         let norm = noto.normalize_text(input).unwrap();
-        assert!(
-            norm.diagnostics.is_clean(),
-            "norm diagnostics for {input:?}: {:?}",
+        assert_eq!(
+            norm.diagnostics.chain_break_count, 0,
+            "norm chain breaks for {input:?}: {:?}",
             norm.diagnostics
         );
+        assert_eq!(norm.diagnostics.notdef_count, 0, "{input:?}");
+        assert_eq!(norm.diagnostics.unmapped_glyph_count, 0, "{input:?}");
+        assert_eq!(norm.diagnostics.normalization_error_count, 0, "{input:?}");
         assert_eq!(
             norm.value,
             ref_shaper.normalize(input).unwrap(),
@@ -6835,10 +6844,7 @@ fn mvs_before_medi_fina_and_nirugu_preserved_for_mongol_norm_051() {
 #[test]
 fn pool_union_notdef_attribution_across_encodings_and_broken_font() {
     let mut pool = ShaperPool::new();
-    pool.push(
-        "utn57",
-        Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap(),
-    );
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
 
@@ -7067,9 +7073,11 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
         );
     }
 
-    // 2. All 6 built-in profiles compile cleanly against the bundled font, carry only valid
+    // 2. All 6 built-in profiles compile cleanly against their target font (`hudum.otf` for the
+    //    strictly pinned `utn57`, and Noto for the 5 unpinned family profiles), carry only valid
     //    3-variant rules (`Units` / `Silent` / `Invalid`), and handle Nirugu/MVS/NNBSP/ZWNJ/ZWJ.
-    let bytes = noto_bytes();
+    let noto = noto_bytes();
+    let hudum = hudum_bytes();
     for id in FontProfile::builtin_ids() {
         let profile = FontProfile::builtin_by_id(id)
             .unwrap_or_else(|| panic!("missing built-in profile {id}"));
@@ -7080,16 +7088,37 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
             }),
             "{id}: expected at least one Nirugu:control Units rule"
         );
-        let shaper = Shaper::from_bytes(bytes.clone(), 0, &profile)
+        let font_data = if *id == "utn57" {
+            assert!(
+                profile.required_font_fingerprint.is_some(),
+                "utn57 must carry required_font_fingerprint"
+            );
+            assert!(
+                matches!(
+                    Shaper::from_bytes(noto.clone(), 0, &profile),
+                    Err(Error::IncompatibleFont { .. })
+                ),
+                "utn57 must reject NotoSansMongolian-Regular.ttf"
+            );
+            hudum.clone()
+        } else {
+            assert!(
+                profile.required_font_fingerprint.is_none(),
+                "{id}: family profile must not pin a single font fingerprint"
+            );
+            noto.clone()
+        };
+        let shaper = Shaper::from_bytes(font_data, 0, &profile)
             .unwrap_or_else(|err| panic!("{id}: failed to compile profile: {err}"));
         assert!(
             shaper.bound_rule_count() > 0,
-            "{id}: expected bound rules on bundled font"
+            "{id}: expected bound rules on target font"
         );
     }
 
-    // 3. `utn57` end-to-end checks for Nirugu, MVS, NNBSP, ZWNJ, ZWJ, and InvalidGlyph (U+25CC & invalid FVS).
-    let utn57 = Shaper::from_bytes(bytes, 0, &FontProfile::builtin_utn57()).unwrap();
+    // 3. `utn57` (`Shaper::builtin_utn57()`) end-to-end checks for Nirugu, MVS, NNBSP, ZWNJ, ZWJ,
+    //    and InvalidGlyph (standalone MVS/NNBSP & invalid FVS).
+    let utn57 = Shaper::builtin_utn57();
 
     let nirugu_glyphs = utn57.shape_glyphs("\u{180A}").unwrap();
     let nirugu_slot: Box<[PositionedWrittenUnit]> = vec![PositionedWrittenUnit::new(
@@ -7107,8 +7136,8 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
         }
     );
 
-    // Standalone `U+180E` / `U+202F` in Noto render visible error boxes (`mvs.nominal` / `nnbsp` -> `Invalid`),
-    // while valid contextual MVS (`mvs.narrow`) and NNBSP (`mvs.wide`) compile to `Silent`.
+    // Standalone `U+180E` / `U+202F` in `hudum.otf` emit error glyphs (`mvs` #1 / `nnbsp` #11 -> `Invalid`),
+    // while valid contextual MVS (`mvs.narrow` #2) and NNBSP (`mvs.wide` #321 / `nbspace` #322) compile to `Silent`.
     let mvs_glyphs = utn57.shape_glyphs("\u{180E}").unwrap();
     assert_eq!(mvs_glyphs[0].entry, CompiledGlyph::Invalid);
 
@@ -7131,13 +7160,6 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
         assert_eq!(out.value, expected_units, "{input:?}");
     }
 
-    let dotted = utn57.normalize_text("\u{25CC}").unwrap();
-    assert_eq!(dotted.diagnostics.invalid_glyph_count, 1);
-    assert!(matches!(
-        dotted.diagnostics.issues.as_slice(),
-        [DiagnosticIssue::InvalidGlyph { cluster: 0, .. }]
-    ));
-
     let bad_fvs = utn57.normalize_text("\u{182A}\u{180B}").unwrap();
     assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
     assert!(matches!(
@@ -7146,24 +7168,23 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
     ));
 }
 
-/// Regression test for `utn57` MVS / NNBSP error-glyph classification:
-/// - Valid `"ᠲᠠᠯ\u{180E}ᠠ"` -> `mvs.narrow` (`Silent`), `is_clean()` (`invalid_glyph_count == 0`);
-/// - Double MVS `"ᠲᠠᠯ\u{180E}\u{180E}ᠠ"` -> first MVS emits `mvs.nominal`/`mvs` (`InvalidGlyph`),
-///   second MVS emits `mvs.narrow` (`Silent`), giving `invalid_glyph_count == 1`;
+/// Regression test for `utn57` (`hudum.otf`) MVS / NNBSP error-glyph classification:
+/// - Valid `"ᠲᠠᠯ\u{180E}ᠠ"` -> `mvs.narrow` (GID #2, `Silent`), `is_clean()` (`invalid_glyph_count == 0`);
+/// - Double MVS `"ᠲᠠᠯ\u{180E}\u{180E}ᠠ"` -> first MVS emits `mvs` (GID #1, `InvalidGlyph`),
+///   second MVS emits `mvs.narrow` (GID #2, `Silent`), giving `invalid_glyph_count == 1`;
 /// - Valid `"ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ"` -> `is_clean()` (`invalid_glyph_count == 0`, `unmapped_glyph_count == 0`);
 /// - Standalone `"\u{202F}"` and `"\u{180E}"` -> `InvalidGlyph` (`invalid_glyph_count == 1`).
 #[test]
 fn utn57_mvs_and_nnbsp_valid_vs_invalid_glyph_regression() {
-    let utn57 = Shaper::from_bytes(noto_bytes(), 0, &FontProfile::builtin_utn57()).unwrap();
+    let utn57 = Shaper::builtin_utn57();
 
-    // 1. Valid chachlag MVS: `"ᠲᠠᠯ\u{180E}ᠠ"` -> `mvs.narrow` (`Silent`), clean.
+    // 1. Valid chachlag MVS: `"ᠲᠠᠯ\u{180E}ᠠ"` -> `mvs.narrow` (GID #2, `Silent`), clean.
     let valid_mvs_glyphs = utn57.shape_glyphs("ᠲᠠᠯ\u{180E}ᠠ").unwrap();
     assert!(
         valid_mvs_glyphs
             .iter()
-            .any(|g| g.glyph_name.as_deref() == Some("mvs.narrow")
-                && g.entry == CompiledGlyph::Silent),
-        "expected mvs.narrow (Silent) in {valid_mvs_glyphs:?}"
+            .any(|g| g.glyph_id == 2 && g.entry == CompiledGlyph::Silent),
+        "expected mvs.narrow (GID #2, Silent) in {valid_mvs_glyphs:?}"
     );
     let valid_mvs = utn57.normalize_text("ᠲᠠᠯ\u{180E}ᠠ").unwrap();
     assert!(
@@ -7173,24 +7194,20 @@ fn utn57_mvs_and_nnbsp_valid_vs_invalid_glyph_regression() {
     );
     assert_eq!(valid_mvs.diagnostics.invalid_glyph_count, 0);
 
-    // 2. Double MVS: `"ᠲᠠᠯ\u{180E}\u{180E}ᠠ"` -> first MVS is `mvs.nominal`/`mvs` (`InvalidGlyph`),
-    //    second MVS is `mvs.narrow` (`Silent`), so `invalid_glyph_count == 1`.
+    // 2. Double MVS: `"ᠲᠠᠯ\u{180E}\u{180E}ᠠ"` -> first MVS is `mvs` (GID #1, `InvalidGlyph`),
+    //    second MVS is `mvs.narrow` (GID #2, `Silent`), so `invalid_glyph_count == 1`.
     let double_mvs_glyphs = utn57.shape_glyphs("ᠲᠠᠯ\u{180E}\u{180E}ᠠ").unwrap();
     assert!(
-        double_mvs_glyphs.iter().any(|g| {
-            g.cluster == 3
-                && matches!(g.glyph_name.as_deref(), Some("mvs" | "mvs.nominal"))
-                && g.entry == CompiledGlyph::Invalid
-        }),
-        "expected first MVS to be Invalid (mvs/mvs.nominal): {double_mvs_glyphs:?}"
+        double_mvs_glyphs
+            .iter()
+            .any(|g| g.cluster == 3 && g.glyph_id == 1 && g.entry == CompiledGlyph::Invalid),
+        "expected first MVS to be Invalid (mvs GID #1): {double_mvs_glyphs:?}"
     );
     assert!(
-        double_mvs_glyphs.iter().any(|g| {
-            g.cluster == 4
-                && g.glyph_name.as_deref() == Some("mvs.narrow")
-                && g.entry == CompiledGlyph::Silent
-        }),
-        "expected second MVS to be Silent (mvs.narrow): {double_mvs_glyphs:?}"
+        double_mvs_glyphs
+            .iter()
+            .any(|g| g.cluster == 4 && g.glyph_id == 2 && g.entry == CompiledGlyph::Silent),
+        "expected second MVS to be Silent (mvs.narrow GID #2): {double_mvs_glyphs:?}"
     );
     let double_mvs = utn57.normalize_text("ᠲᠠᠯ\u{180E}\u{180E}ᠠ").unwrap();
     assert_eq!(
@@ -7435,5 +7452,391 @@ fn notdef_zwj_preserves_joining_without_duplication() {
             cluster: 1,
             codepoint: 0x183A,
         }]
+    );
+}
+
+/// Verify that `utn57` (`profiles/utn57.profile.json`) is strictly pinned to `mongol-norm`'s
+/// bundled `hudum.otf`, rejecting Noto Sans Mongolian, synthetic fonts, and tampered binaries,
+/// while `Shaper::builtin_utn57()` / `Shaper::utn57()`, `ShaperPool::push_utn57()`, and fontless
+/// CLI `-p utn57` / `--pool utn57` all work seamlessly.
+///
+/// 验证 `utn57` 严格绑定 `mongol-norm` 内置 `hudum.otf`：拒绝 Noto、合成字体及篡改字节，
+/// 同时验证 `Shaper::builtin_utn57()` / `Shaper::utn57()`、`ShaperPool::push_utn57()` 与免传字体 CLI。
+#[test]
+fn utn57_strictly_pinned_to_mongol_norm_hudum_otf() {
+    let profile = FontProfile::builtin_utn57();
+    let expected_fp = font_bytes_fingerprint(mongol_norm::FontShaper::font_bytes());
+    assert_eq!(
+        profile.required_font_fingerprint.as_deref(),
+        Some(expected_fp.as_str())
+    );
+    assert_eq!(profile.pending_review_count(), 0);
+    assert_eq!(profile.rules.len(), 644);
+    assert_eq!(
+        profile
+            .rules
+            .iter()
+            .filter(|r| r.kind == RuleKind::Units)
+            .count(),
+        616
+    );
+    assert_eq!(
+        profile
+            .rules
+            .iter()
+            .filter(|r| r.kind == RuleKind::Silent)
+            .count(),
+        22
+    );
+    assert_eq!(
+        profile
+            .rules
+            .iter()
+            .filter(|r| r.kind == RuleKind::Invalid)
+            .count(),
+        6
+    );
+
+    // Canonical `to_json_pretty()` roundtrip parity on `profiles/utn57.profile.json`.
+    let disk_json = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/profiles/utn57.profile.json"
+    ))
+    .unwrap();
+    assert_eq!(
+        disk_json,
+        format!("{}\n", profile.to_json_pretty().unwrap())
+    );
+
+    // Full-font GID audit on `hudum.otf`: 644 mapped, 0 pending review, only the 35 unreachable
+    // nominal cmap glyphs in `unmapped_hudum`.
+    let audit = audit_font_gids(mongol_norm::FontShaper::font_bytes(), 0, &profile).unwrap();
+    assert_eq!(audit.num_glyphs, 976);
+    assert_eq!(audit.mapped_hudum_count, 644);
+    assert_eq!(audit.review_mapped_count, 0);
+    assert_eq!(audit.unmapped_hudum_count, 35);
+    assert!(audit
+        .entries
+        .iter()
+        .filter(|e| e.bucket == GidBucket::UnmappedHudum)
+        .all(|e| e.cmap_codepoints.len() == 1));
+
+    // Built-in constructors & direct `from_bytes` with `hudum.otf` succeed cleanly.
+    for shaper in [
+        Shaper::builtin_utn57(),
+        Shaper::utn57(),
+        Shaper::from_bytes(hudum_bytes(), 0, &profile).unwrap(),
+    ] {
+        assert_eq!(shaper.profile_id(), "utn57");
+        assert_eq!(shaper.font_name(), "mongol-norm:hudum.otf");
+        assert_eq!(shaper.bound_rule_count(), 644);
+    }
+
+    // Strictly reject Noto Sans Mongolian via `from_bytes`, `from_path`, and `from_font`.
+    let err_bytes = Shaper::from_bytes(noto_bytes(), 0, &profile)
+        .err()
+        .expect("utn57 must reject Noto via from_bytes");
+    assert!(
+        matches!(
+            &err_bytes,
+            Error::IncompatibleFont {
+                profile_id,
+                expected_fingerprint,
+                actual_font_name,
+                actual_fingerprint: Some(_),
+            } if profile_id == "utn57"
+                && expected_fingerprint == &expected_fp
+                && actual_font_name.contains("Noto")
+        ),
+        "unexpected error: {err_bytes:?}"
+    );
+    assert!(err_bytes.to_string().contains("strictly pinned"));
+    assert!(err_bytes.to_string().contains("严格绑定字体指纹"));
+
+    let err_path = Shaper::from_path(NOTO_TTF_PATH, 0, &profile)
+        .err()
+        .expect("utn57 must reject Noto via from_path");
+    assert!(matches!(err_path, Error::IncompatibleFont { .. }));
+
+    let noto_font = harfrust::Font::new(noto_bytes(), 0).unwrap();
+    let err_font = Shaper::from_font(noto_font, &profile)
+        .err()
+        .expect("utn57 must reject Noto via from_font");
+    assert!(matches!(err_font, Error::IncompatibleFont { .. }));
+
+    // Strictly reject a synthetic TTF font.
+    let synth_ttf = build_synthetic_ttf(
+        "SyntheticOtherFont",
+        &[SyntheticGlyphSpec {
+            cps: &[0x1820],
+            has_ink: true,
+            post_name: Some("u1820.A.isol"),
+        }],
+    );
+    let err_synth = Shaper::from_bytes(synth_ttf, 0, &profile)
+        .err()
+        .expect("utn57 must reject synthetic fonts");
+    assert!(matches!(err_synth, Error::IncompatibleFont { .. }));
+
+    // Strictly reject a 1-byte tampered copy of `hudum.otf` (flip a byte in `post` reserved area).
+    let mut tampered = hudum_bytes();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    assert!(
+        Shaper::from_bytes(tampered, 0, &profile).is_err(),
+        "utn57 must reject any modified copy of hudum.otf"
+    );
+
+    // CLI `shape` without `--font` (default `-p utn57`, explicit `-p utn57`, `-p builtin:utn57`)
+    // and `detect --pool utn57` / `--pool std=utn57` all work fontlessly.
+    for args in [
+        vec!["shape".to_owned(), "ᠮᠣᠩᠭᠣᠯ".to_owned()],
+        vec![
+            "shape".to_owned(),
+            "-p".to_owned(),
+            "utn57".to_owned(),
+            "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+        ],
+        vec![
+            "shape".to_owned(),
+            "-p".to_owned(),
+            "builtin:utn57".to_owned(),
+            "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+        ],
+    ] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_with_io(&args, &mut Cursor::new(""), &mut stdout, &mut stderr).unwrap();
+        assert!(
+            stderr.is_empty(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&stderr)
+        );
+        assert_eq!(
+            String::from_utf8(stdout).unwrap().trim(),
+            utn57_shaper().normalize("ᠮᠣᠩᠭᠣᠯ").unwrap()
+        );
+    }
+
+    // CLI `shape -f NOTO -p utn57` and `detect --pool noto=NOTO:utn57` strictly reject Noto!
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let cli_err = run_with_io(
+        &[
+            "shape".to_owned(),
+            "-f".to_owned(),
+            NOTO_TTF_PATH.to_owned(),
+            "-p".to_owned(),
+            "utn57".to_owned(),
+            "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut stdout,
+        &mut stderr,
+    )
+    .unwrap_err();
+    assert!(cli_err.contains(&expected_fp), "cli_err={cli_err}");
+
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let pool_cli_err = run_with_io(
+        &[
+            "detect".to_owned(),
+            "--pool".to_owned(),
+            format!("noto={NOTO_TTF_PATH}:utn57"),
+            "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut stdout,
+        &mut stderr,
+    )
+    .unwrap_err();
+    assert!(
+        pool_cli_err.contains(&expected_fp),
+        "pool_cli_err={pool_cli_err}"
+    );
+
+    // CLI `detect --pool std=utn57 --pool menk-pua --pool zcode` works with zero font files!
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run_with_io(
+        &[
+            "detect".to_owned(),
+            "--pool".to_owned(),
+            "std=utn57".to_owned(),
+            "--pool".to_owned(),
+            "menk-pua".to_owned(),
+            "--pool".to_owned(),
+            "zcode".to_owned(),
+            "--json".to_owned(),
+            "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut stdout,
+        &mut stderr,
+    )
+    .unwrap();
+    let out_json = String::from_utf8(stdout).unwrap();
+    assert!(out_json.contains("\"status\": \"exact\""));
+    assert!(out_json.contains("\"label\": \"std\""));
+}
+
+/// Comprehensive parity suite comparing `Shaper::builtin_utn57()` against BOTH
+/// `utn57_shaper()` (`mongol_norm::Shaper`) and `mongol_norm::FontShaper::new()` across
+/// core vocabulary, ligatures, bowed consonants, MVS, NNBSP, ZWJ, ZWNJ, FVS1–4, Nirugu,
+/// all 35 Hudum letters, and invalid-FVS / invalid-MVS diagnostic cases.
+#[test]
+fn utn57_comprehensive_parity_with_mongol_norm_rule_and_font_shapers() {
+    let shaper = Shaper::builtin_utn57();
+    let rule_shaper = utn57_shaper();
+    let font_shaper = mongol_norm::FontShaper::new();
+
+    // 1. Rich core vocabulary & structural combinations -> 0 disagreements, 0 defects.
+    let valid_words = [
+        "ᠮᠣᠩᠭᠣᠯ",
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ",
+        "ᠪᠢᠴᠢᠭ",
+        "ᠦᠨᠳᠦᠰᠦᠨ",
+        "ᠪᠠᠶᠢᠨ\u{180E}ᠠ",
+        "ᠰᠢᠨ\u{180E}ᠡ",
+        "ᠠᠬ\u{180E}ᠠ",
+        "ᠠᠨ\u{180E}ᠠ",
+        "ᠲᠠᠯ\u{180E}ᠠ",
+        "ᠠᠬ\u{180E}ᠠ\u{202F}ᠶᠢᠨ",
+        "ᠤᠯᠤᠰ\u{202F}ᠲᠤ",
+        "ᠭᠠᠵᠠᠷ\u{202F}ᠠᠴᠠ",
+        "ᠰᠠᠶᠢᠨ",
+        "ᠰᠠᠢᠨ",
+        "ᠪᠣᠯᠪᠠᠰᠤᠷᠠᠯ",
+        "ᠪᠥᠭᠡ",
+        "ᠫᠣᠯᠢᠲᠢᠺ",
+        "ᠬᠥᠬᠡ",
+        "ᠭᠡᠷ\u{202F}ᠲᠦ",
+        "ᠹᠠᠪᠷᠢᠺ",
+        "ᠺᠣᠮᠫᠢᠦ᠋ᠲ᠋ᠧᠷ",
+        "ᠻᠠᠩᠭᠠᠢ",
+        "ᠴᠢᠩᠭᠢᠰ",
+        "ᠵᠠᠷᠯᠢᠭ",
+        "ᠩ",
+        "ᠩᠠ",
+        "ᠠᠩ",
+        "ᠾ",
+        "ᠾᠠ",
+        "ᠠᠾ",
+        "ᡀ",
+        "ᡀᠠ",
+        "ᠠᡀ",
+        "ᡁ",
+        "ᡁᠠ",
+        "ᠠᡁ",
+        "ᠠᡁᠠ",
+        "ᡂ",
+        "ᡂᠠ",
+        "ᠠᡂ",
+        "ᠠᡂᠠ",
+        "ᠰ\u{180A}ᠠ",
+        "ᠠ\u{180A}",
+        "\u{180A}ᠠ",
+        "\u{180A}",
+        "\u{180A}\u{180A}",
+        "ᠪ\u{200C}ᠠ",
+        "ᠪ\u{200C}ᠢ",
+        "ᠠ\u{200C}ᠪ",
+        "\u{200D}ᠤᠨ",
+        "ᠪ\u{200D}",
+        "ᠠ\u{180B}\u{200D}",
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ",
+        "ᠪᠨ",
+    ];
+
+    for word in valid_words {
+        let u = shaper.shape_units(word).unwrap();
+        let n = shaper.normalize_text(word).unwrap();
+        let rule_u = rule_shaper.shape(word).unwrap();
+        let font_u = font_shaper.shape(word).unwrap();
+
+        assert!(
+            u.diagnostics.is_clean(),
+            "expected clean diagnostics on {word:?}, got {:?}",
+            u.diagnostics
+        );
+        assert_eq!(u.value, rule_u, "rule parity mismatch on {word:?}");
+        assert_eq!(u.value, font_u, "font parity mismatch on {word:?}");
+        assert!(
+            n.diagnostics.is_clean(),
+            "normalize defects on {word:?}: {:?}",
+            n.diagnostics
+        );
+        assert_eq!(
+            rule_shaper.shape(&n.value).unwrap(),
+            rule_u,
+            "normalized round-trip mismatch on {word:?} -> {:?}",
+            n.value
+        );
+    }
+
+    // 2. All 35 Hudum letters (`U+1820..=U+1842`) standalone, with ZWJ, and paired with `ᠠ`/`ᠪ`/`ᠨ`:
+    //    0 disagreements with both `mongol_norm::Shaper` and `mongol_norm::FontShaper`.
+    for ch in '\u{1820}'..='\u{1842}' {
+        for sample in [
+            ch.to_string(),
+            format!("\u{200D}{ch}"),
+            format!("{ch}\u{200D}"),
+            format!("\u{200D}{ch}\u{200D}"),
+            format!("{ch}ᠠ"),
+            format!("ᠠ{ch}"),
+            format!("{ch}ᠪ"),
+            format!("ᠪ{ch}"),
+            format!("{ch}\u{200C}ᠠ"),
+            format!("{ch}\u{180A}ᠠ"),
+            format!("{ch}\u{202F}ᠤᠨ"),
+        ] {
+            let u = shaper.shape_units(&sample).unwrap();
+            let rule_u = rule_shaper.shape(&sample).unwrap();
+            let font_u = font_shaper.shape(&sample).unwrap();
+            assert!(
+                u.diagnostics.is_clean(),
+                "expected clean diagnostics on {sample:?}: {:?}",
+                u.diagnostics
+            );
+            assert_eq!(u.value, rule_u, "rule parity mismatch on {sample:?}");
+            assert_eq!(u.value, font_u, "font parity mismatch on {sample:?}");
+        }
+    }
+
+    // 3. Invalid-FVS / invalid-MVS / trailing-MVS `DiagnosticIssue::InvalidGlyph` cases.
+    let bad_fvs = shaper.normalize_text("ᠪ\u{180B}").unwrap();
+    assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(bad_fvs.diagnostics.chain_break_count, 0);
+    assert!(matches!(
+        bad_fvs.diagnostics.issues.as_slice(),
+        [DiagnosticIssue::InvalidGlyph {
+            cluster: 1,
+            glyph_id: 3
+        }]
+    ));
+
+    let double_mvs_a = shaper.normalize_text("ᠠ\u{180E}\u{180E}ᠠ").unwrap();
+    assert_eq!(double_mvs_a.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(double_mvs_a.diagnostics.chain_break_count, 0);
+    assert_eq!(
+        shaper.shape_units("ᠠ\u{180E}\u{180E}ᠠ").unwrap().value,
+        rule_shaper.shape("ᠠ\u{180E}\u{180E}ᠠ").unwrap()
+    );
+    assert!(matches!(
+        double_mvs_a.diagnostics.issues.as_slice(),
+        [DiagnosticIssue::InvalidGlyph {
+            cluster: 1,
+            glyph_id: 1
+        }]
+    ));
+
+    let trailing_mvs = shaper.normalize_text("ᠠ\u{180E}").unwrap();
+    assert_eq!(trailing_mvs.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(trailing_mvs.diagnostics.chain_break_count, 0);
+    assert!(
+        trailing_mvs.value.ends_with('\u{202F}'),
+        "trailing MVS must detach as U+202F, got {:?}",
+        trailing_mvs.value
     );
 }

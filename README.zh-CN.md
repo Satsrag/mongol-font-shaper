@@ -22,10 +22,10 @@
 
 ## 核心特性
 
-1. **纯 Rust 任意外部 Unicode 字体塑形与内置免字体引擎 (`Shaper`)**  
-   基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意外部 Unicode 蒙古文 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB` 与 Apple `AAT/morx` 状态机；蒙科立私用区（Menk PUA）与 ZCode/Z52 则由内置免字体码表引擎（`Shaper::builtin_menk_pua()`、`Shaper::builtin_zcode()`）直接处理。
-2. **三种标准输出形态 (`mongol-norm 0.5.1`)**（以 `default-features = false` 依赖 `mongol-norm 0.5.1`，不耦合内置硬编码字库）：
-   - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.1` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
+1. **纯 Rust 任意外部 Unicode 字体塑形与内置塑形器 (`Shaper`)**  
+   基于 `harfrust`（纯 Rust 版 HarfBuzz，零 C/C++ 依赖）直接执行任意外部 Unicode 蒙古文 `.ttf` / `.otf` / `.ttc` 字体的 OpenType `GSUB` 与 Apple `AAT/morx` 状态机；UTN #57 标准流派开箱即用（`Shaper::builtin_utn57()`，严格绑定 `mongol-norm 0.5.2` 内置 30 KB 无轮廓 `hudum.otf`）；蒙科立私用区（Menk PUA）与 ZCode/Z52 则由内置免字体码表引擎（`Shaper::builtin_menk_pua()`、`Shaper::builtin_zcode()`）直接处理。
+2. **三种标准输出形态 (`mongol-norm 0.5.2`)**（以 `default-features = false, features = ["font"]` 依赖 `mongol-norm 0.5.2`，复用其内置 OFL-1.1 `hudum.otf` 参考塑形字体）：
+   - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.2` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
    - **输出 2 (`Shaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
    - **输出 3 (`Shaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
 3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
@@ -47,7 +47,7 @@
 
 | 配置 ID | 实现方式 | 编码类别 | 规则数 | 说明与适配字体 |
 | :--- | :--- | :--- | :---: | :--- |
-| `utn57` | `profiles/utn57.profile.json` | `unicode` | 412 | 内置（`FontProfile::builtin_utn57()`）—— 适配 Noto Sans Mongolian v3.x（`.ttf` 及无字形名 `.otf`）、UTN #57 参考字体及 `mongfontbuilder` 字体 |
+| `utn57` | `profiles/utn57.profile.json` + 内置 `hudum.otf`（`mongol-norm 0.5.2`） | `unicode` | 644（`616` units、`22` silent、`6` invalid） | 内置（`Shaper::builtin_utn57()` / `FontProfile::builtin_utn57()`）—— **严格指纹锁定**（`required_font_fingerprint`）至 `mongol-norm` 内置 `hudum.otf`（`mongfontbuilder 0.15.4`，976 字形，OFL-1.1），拒绝其他任意字体 |
 | `noto-1x` | `profiles/noto-1x.profile.json` | `unicode` | 517 | 内置、人工逐条核验（`FontProfile::builtin_noto_1x()`）—— 适配旧版 UTN #57 之前 Noto Sans Mongolian 1.x（已基于 `Noto Sans Mongolian` Version 1.04 uh 核验） |
 | `baiti` | `profiles/baiti.profile.json` | `unicode` | 542 | 内置、人工逐条核验（`FontProfile::builtin_baiti()`）—— 适配微软 `Mongolian Baiti`（白体）家族（已基于 Win10/11 `v5.53` 无字形名版与 Win7 `v5.01` 具名版双重核验） |
 | `menk-gb2010` | `profiles/menk-gb2010.profile.json` | `unicode` | 334 | 内置、人工逐条核验（`FontProfile::builtin_menk_gb2010()`）—— 适配蒙科立 GB/T 25914-2010 系列字体（已基于 `Menk Qagan Tig` v1.02 与 `MQG8103` v1.03 双重核验） |
@@ -56,7 +56,7 @@
 | `menk-pua` | 纯 Rust 代码直转（`src/shaper/menk_pua.rs`，免字体、免 JSON） | `pua` | 284 码位（`45` `MenkShape` + `45` 标点/数字） | 内置免字体塑形器（`Shaper::builtin_menk_pua()`）—— 蒙科立私用区 `U+E234..=U+E34F`（45 个非字母码位全量 1:1 映射为标准 Unicode；移植自 [`Satsrag/menk-to-utn57`](https://github.com/Satsrag/menk-to-utn57)） |
 | `zcode`（`z52`） | 纯 Rust 代码直转（`src/shaper/zcode.rs`，免字体、免 JSON） | `z52` | 73 码位（`52` `ZCodeShape` + `21` 标点） | 内置免字体塑形器（`Shaper::builtin_zcode()`）—— 1 对 1 ZCode/Z52 `U+1865..=U+18AA` 及 21 标点 `U+184F..=U+1863` |
 
-内置 JSON 配置可通过 `FontProfile::builtin_by_id(id)` 或 CLI 参数 `--profile <id>` 加载；`menk-pua` 与 `zcode`（`z52`）则直接通过 `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`、`ShaperPool::push_menk_pua` / `ShaperPool::push_zcode` 或 CLI `--profile menk-pua|zcode|z52` / `--pool menk-pua|zcode|z52` **零字体文件、零 JSON 配置**运行。
+`utn57`、`menk-pua` 与 `zcode`（`z52`）均**无需传入外部字体文件**即可直接通过 `Shaper::builtin_utn57()` / `Shaper::builtin_menk_pua()` / `Shaper::builtin_zcode()`、`ShaperPool::push_utn57` / `ShaperPool::push_menk_pua` / `ShaperPool::push_zcode` 或 CLI `--profile utn57|menk-pua|zcode|z52` / `--pool utn57|menk-pua|zcode|z52` 运行；其余外部家族配置（`noto-1x`、`baiti`、`menk-gb2010`、`delehi-gb2010`、`oyun-gb2010`）通过 `FontProfile::builtin_by_id(id)` 或 CLI `--profile <id>` 搭配 `--font <FILE>` 使用。注意 `profiles/utn57.profile.json` 通过 `required_font_fingerprint` 严格绑定 `mongol-norm` 内置 `hudum.otf`，若传入其他字体将返回 `Error::IncompatibleFont`。
 
 ---
 
@@ -72,19 +72,18 @@
 {
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
+  "required_font_fingerprint": "d8b162c78952816a",
   "rules": [
     {
       "kind": "units",
       "forms": {
         "isol": "Aa:isol",
         "init": "Aa:isol",
-        "medi": "Aa:fina",
-        "fina": "Aa:fina"
+        "medi": "Aa:isol",
+        "fina": "Aa:isol"
       },
-      "glyph_names": ["u1820.Aa.isol", "uni1820.Aa.isol"],
-      "probes": [
-        { "text": "ᠠᠨ᠎ᠠ", "glyph_index": 3, "cluster": 3, "end_cluster": 4 }
-      ]
+      "glyph_names": ["u1820.Aa.isol"],
+      "gid": 333
     },
     {
       "kind": "units",
@@ -94,15 +93,18 @@
         "medi": "Nirugu:control",
         "fina": "Nirugu:control"
       },
-      "glyph_names": ["nirugu"]
+      "glyph_names": ["nirugu"],
+      "gid": 7
     },
     {
       "kind": "silent",
-      "glyph_names": ["mvs.narrow"]
+      "glyph_names": ["mvs.narrow"],
+      "gid": 2
     },
     {
       "kind": "invalid",
-      "glyph_names": ["fvs1"]
+      "glyph_names": ["fvs1"],
+      "gid": 3
     }
   ]
 }
@@ -121,16 +123,13 @@ cargo build --release
 ### 2. 塑形与标准转换 (`shape`)
 
 ```bash
-# 1) 输出标准 UTN #57 蒙古文文本（默认格式 --format text）
+# 1) 输出标准 UTN #57 蒙古文文本（默认 `-p utn57`，直接复用内置 `hudum.otf`，无需传 `-f`！）
 mongol-font-shaper shape \
-  -f tests/fonts/NotoSansMongolian-Regular.ttf \
   -p utn57 \
   "《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — 传统蒙古文规范化"
 
-# 2) 输出与 mongol-norm 一致的 WrittenUnit 序列（--format units）
+# 2) 输出与 mongol-norm 一致的 WrittenUnit 序列（--format units，默认 `-p utn57`）
 mongol-font-shaper shape \
-  -f tests/fonts/NotoSansMongolian-Regular.ttf \
-  -p utn57 \
   --format units \
   "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠠᠶᠢᠨ᠎ᠠ"
 
@@ -197,7 +196,7 @@ mongol-font-shaper detect \
 # 整本词典/多行语料投票模式（--corpus），锁定整批语料所属的唯一正确字体
 mongol-font-shaper detect \
   --corpus \
-  --pool "utn57=tests/fonts/NotoSansMongolian-Regular.ttf:utn57" \
+  --pool "utn57" \
   --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
   --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
   --pool "baiti=/path/to/monbaiti.ttf:auto" \
@@ -235,12 +234,13 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 ## Rust 库调用示例
 
 ```rust
-use mongol_font_shaper::{DetectionStatus, FontProfile, Shaper, ShaperPool};
+use mongol_font_shaper::{DetectionStatus, Shaper, ShaperPool};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
-    // 加载内置家族配置（`builtin_utn57()`、`builtin_noto_1x()`、`builtin_baiti()`、`builtin_menk_gb2010()`、`builtin_delehi_gb2010()`、`builtin_oyun_gb2010()` 或 `builtin_by_id(...)`）与外部字体文件
-    let profile = FontProfile::builtin_utn57();
-    let shaper = Shaper::from_path("tests/fonts/NotoSansMongolian-Regular.ttf", 0, &profile)?;
+    // 1. 内置 UTN #57 塑形器（严格绑定 `mongol-norm` 内置 `hudum.otf`，无需外部字体路径）
+    //    外部厂商字体请搭配 `FontProfile::builtin_baiti()` / `builtin_menk_gb2010()` /
+    //    `builtin_delehi_gb2010()` / `builtin_oyun_gb2010()` / `builtin_noto_1x()` 与 `Shaper::from_path`
+    let shaper = Shaper::builtin_utn57();
 
     // 1. 带位置字形单元 (PositionedWrittenUnit)
     let pos = shaper.shape_positioned("ᠮᠣᠩᠭᠣᠯ ᠤᠨ")?;
@@ -254,9 +254,9 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     let text = shaper.normalize_text("《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57")?;
     println!("UTN #57: {}", text.value);
 
-    // 多字体池判别（含免字体、免 JSON 的内置蒙科立私用区 menk-pua 与 zcode）
+    // 多字体池判别（含内置 `utn57`、免字体蒙科立私用区 `menk-pua` 与 `zcode`）
     let mut pool = ShaperPool::new();
-    pool.push("utn57", shaper);
+    pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
     let detected = pool.detect_text("ᠮᠣᠩᠭᠣᠯ")?;
