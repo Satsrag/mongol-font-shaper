@@ -239,17 +239,23 @@ fn shape_group<'a>(
     }
 
     // 2. Check whether this group belongs to the current Mongolian run; otherwise close the run
-    //    and pass the slice through verbatim. Pure-format `ZWJ` and `ZWNJ` stay in the run even
-    //    when a font lacks `U+200D` / `U+200C` in `cmap`, keeping `joins_left` / `joins_right`
-    //    intact on adjacent Mongolian letters while clusters with a missing visible letter still
-    //    pass through.
+    //    and pass the slice through verbatim. Pure-format `ZWJ` and `ZWNJ` enter the Mongolian
+    //    run symmetrically regardless of `was_in_mongolian` or `all_silent`: stray leading `ZWNJ`
+    //    before a Mongolian word is absorbed and normalized away symmetrically with trailing
+    //    `ZWNJ`, adjacent letters keep their `joins_left` / `joins_right` state even when a font
+    //    lacks `U+200D` / `U+200C` in `cmap`, and standalone or non-Mongolian `ZWNJ`/`ZWJ` (a run
+    //    with no Mongolian letters) still passes through verbatim when `RunBuilder::flush` sees
+    //    empty `units`. Clusters containing a missing visible letter still pass through.
     //
     // 2. 判断该分组是否属于当前蒙文 run；不属于则结束 run 并原样透传。纯格式控制符 `ZWJ` 与
-    //    `ZWNJ` 即使字体 `cmap` 缺少 `U+200D` / `U+200C` 也会留在 run 内，保住相邻蒙文字母的
-    //    `joins_left` / `joins_right` 连写状态；包含缺失可见字母的 cluster 则仍原样透传。
+    //    `ZWNJ` 无论 `was_in_mongolian` 或 `all_silent` 取何值都对称进入蒙文 run：蒙文词前
+    //    多余的前导 `ZWNJ` 会与词尾 `ZWNJ` 一样被吸收并规整掉，即使字体 `cmap` 缺少 `U+200D` /
+    //    `U+200C` 也能保住相邻字母的 `joins_left` / `joins_right` 连写状态；而独立或非蒙文
+    //    上下文中的 `ZWNJ`/`ZWJ`（run 内没有蒙文字母）会在 `RunBuilder::flush` 看到空 `units`
+    //    时继续原样透传。包含缺失可见字母的 cluster 仍原样透传。
     let pure_format = text.iter().all(|&c| is_format_char(c));
     let in_run = !pending.is_empty()
-        || (pure_format && (first == ZWJ || (was_in_mongolian && first == ZWNJ)))
+        || (pure_format && matches!(first, ZWJ | ZWNJ))
         || (all_silent && was_in_mongolian);
     if !in_run {
         gap.reset();
