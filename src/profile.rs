@@ -267,19 +267,19 @@ impl FontProfile {
 /// O(1) runtime entry indexed by `GlyphId` after binding a [`FontProfile`] to a [`Font`]
 /// (or describing a single codepoint in built-in zero-font shapers' [`Shaper::shape_glyphs`](crate::Shaper::shape_glyphs)).
 ///
-/// External-font [`FontProfile`] rules only ever compile to [`CompiledGlyph::Units`],
-/// [`CompiledGlyph::Silent`], or [`CompiledGlyph::Invalid`]; `GID #0` is [`CompiledGlyph::NotDef`],
-/// and unmapped external-font GIDs are [`CompiledGlyph::Unmapped`]. [`CompiledGlyph::Control`] and
-/// [`CompiledGlyph::Passthrough`] are emitted solely by built-in zero-font shapers (`menk-pua` and
-/// `zcode`) when inspecting `Nnbsp` or mapped punctuation via `shape_glyphs`.
+/// The 5 variants consist of the 3 compiled rule outcomes from [`RuleKind`]
+/// ([`CompiledGlyph::Units`], [`CompiledGlyph::Silent`], [`CompiledGlyph::Invalid`]) plus 2 runtime
+/// glyph-table states (`GID #0` / out-of-table [`CompiledGlyph::NotDef`] and unmapped external-font
+/// GIDs [`CompiledGlyph::Unmapped`]). Built-in zero-font shapers (`menk-pua` and `zcode`) also reuse
+/// [`CompiledGlyph::Silent`] when describing `Nnbsp` or mapped punctuation via `shape_glyphs`.
 ///
 /// 将 [`FontProfile`] 绑定到具体 [`Font`] 后生成的按 `GlyphId` 下标 O(1) 访问的运行时条目
 /// （也用于内置免字体引擎的 [`Shaper::shape_glyphs`](crate::Shaper::shape_glyphs) 单码位描述）。
 ///
-/// 外部字体 [`FontProfile`] 规则只会编译为 [`CompiledGlyph::Units`]、[`CompiledGlyph::Silent`]
-/// 或 [`CompiledGlyph::Invalid`]；`GID #0` 固定为 [`CompiledGlyph::NotDef`]，未覆盖字形为
-/// [`CompiledGlyph::Unmapped`]。[`CompiledGlyph::Control`] 与 [`CompiledGlyph::Passthrough`]
-/// 仅由内置免字体引擎（`menk-pua` 与 `zcode`）在 `shape_glyphs` 中描述 `Nnbsp` 或映射标点时产出。
+/// 共 5 个变体：3 个由 [`RuleKind`] 编译而来（[`CompiledGlyph::Units`]、[`CompiledGlyph::Silent`]、
+/// [`CompiledGlyph::Invalid`]），外加 2 个运行时字形表状态（`GID #0` 或内置码表之外的
+/// [`CompiledGlyph::NotDef`]，以及外部字体未覆盖字形的 [`CompiledGlyph::Unmapped`]）。内置免字体引擎
+/// （`menk-pua` 与 `zcode`）在 `shape_glyphs` 中描述 `Nnbsp` 或映射标点时同样复用 [`CompiledGlyph::Silent`]。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CompiledGlyph {
     /// Emits positioned written units selected from 4 non-empty subchain slots (`isol`, `init`, `medi`, `fina`),
@@ -295,15 +295,10 @@ pub enum CompiledGlyph {
         /// Emitted at final slot `(connects_left, !connects_right)` / 词尾槽位字形单元序列。
         fina: Box<[PositionedWrittenUnit]>,
     },
-    /// Structural control codepoint description emitted only by built-in zero-font shapers' `shape_glyphs` (`Mvs`).
-    /// 仅由内置免字体引擎在 `shape_glyphs` 中产出的结构控制码位描述（如 `Mvs`）。
-    Control(WrittenUnit),
-    /// Consumed silent helper or control glyph.
-    /// 已被正常消化的静默零宽辅助或控制字形。
+    /// Consumed silent helper/control glyph, or a built-in zero-font `Nnbsp` / mapped punctuation
+    /// entry in `shape_glyphs`.
+    /// 已被正常消化的静默零宽辅助/控制字形，或内置免字体引擎在 `shape_glyphs` 中对 `Nnbsp`/映射标点的描述。
     Silent,
-    /// Mapped punctuation description emitted only by built-in zero-font shapers' `shape_glyphs`.
-    /// 仅由内置免字体引擎在 `shape_glyphs` 中产出的映射标点透传描述。
-    Passthrough,
     /// Known invalid-input / error placeholder glyph (e.g. `U+25CC` dotted circle or visible unconsumed FVS box).
     /// 已知非法输入/错误占位字形（如 `U+25CC` 虚线圆圈或可见未消化 FVS 报错方框）。
     Invalid,

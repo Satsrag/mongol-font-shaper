@@ -3079,7 +3079,7 @@ fn menk_pua_exhaustive_236_char_aa_split_partition() {
     );
 
     // Interior and leading Menk PUA `Nirugu` joins open neighbors cleanly, while `Nirugu + A_INIT`
-    // starts a fresh chain and `shape_glyphs` still reports `CompiledGlyph::Control(Nirugu)`.
+    // starts a fresh chain and `shape_glyphs` reports `CompiledGlyph::Units` (`Nirugu:Control`).
     for (word, expected) in [
         (
             "\u{E23E}\u{E269}",
@@ -3949,7 +3949,7 @@ fn zcode_aa_chachlag_vs_cursive_and_tail_fusion() {
     );
 
     // `Nirugu + A_INIT` starts a fresh chain on `A_INIT`, interior/leading `Nirugu` joins open
-    // neighbors cleanly, and `shape_glyphs` reports `CompiledGlyph::Control(Nirugu)` for `U+186E`.
+    // neighbors cleanly, and `shape_glyphs` reports `CompiledGlyph::Units` (`Nirugu:Control`) for `U+186E`.
     for (word, expected) in [
         (
             "\u{186E}\u{1865}",
@@ -4391,11 +4391,18 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
         );
         let s = ch.to_string();
 
+        let expected_punct = menk_pua::menk_pua_punctuation(ch).unwrap();
         let glyphs = shaper.shape_glyphs(&s).unwrap();
         assert_eq!(glyphs.len(), 1);
         assert_eq!(
+            glyphs[0].glyph_name,
+            Some(format!("Punctuation({expected_punct})")),
+            "shape_glyphs glyph_name for U+{:04X}",
+            ch as u32
+        );
+        assert_eq!(
             glyphs[0].entry,
-            CompiledGlyph::Passthrough,
+            CompiledGlyph::Silent,
             "shape_glyphs for U+{:04X}",
             ch as u32
         );
@@ -4432,10 +4439,7 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
     let e263_glyphs = shaper.shape_glyphs("\u{E263}").unwrap();
     assert_eq!(e263_glyphs.len(), 1);
     assert_eq!(e263_glyphs[0].glyph_name, Some("Mvs".to_owned()));
-    assert_eq!(
-        e263_glyphs[0].entry,
-        CompiledGlyph::Control(WrittenUnit::Mvs)
-    );
+    assert_eq!(e263_glyphs[0].entry, CompiledGlyph::Silent);
 
     let menk_monggol = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}";
     let detached_e263_cases = [
@@ -4708,20 +4712,28 @@ fn builtin_zcode_strict_codepoint_boundaries() {
         assert!(norm.diagnostics.is_clean(), "{:?}", norm.diagnostics);
     }
 
-    // 2. All 21 overloaded punctuation (`U+184F..=U+1863`) report `Passthrough` in `shape_glyphs`
-    //    and remap cleanly; all 10 standard Mongolian punctuation marks (`U+1800..=U+1809`) are
-    //    outside ZCode's table (`CompiledGlyph::NotDef` in `shape_glyphs`) and pass through cleanly.
+    // 2. All 21 overloaded punctuation (`U+184F..=U+1863`) report `Some("Punctuation(…)")` +
+    //    `CompiledGlyph::Silent` in `shape_glyphs` and remap cleanly; all 10 standard Mongolian
+    //    punctuation marks (`U+1800..=U+1809`) are outside ZCode's table (`CompiledGlyph::NotDef`
+    //    in `shape_glyphs`) and pass through cleanly.
     for cp in (0x184Fu32..=0x1863).chain(0x1800u32..=0x1809) {
         let ch = char::from_u32(cp).unwrap();
         let s = ch.to_string();
 
         let glyphs = shaper.shape_glyphs(&s).unwrap();
         assert_eq!(glyphs.len(), 1);
-        let expected_glyph = if zcode_punctuation(ch).is_some() {
-            CompiledGlyph::Passthrough
+        let (expected_name, expected_glyph) = if let Some(mapped) = zcode_punctuation(ch) {
+            (
+                Some(format!("Punctuation({mapped})")),
+                CompiledGlyph::Silent,
+            )
         } else {
-            CompiledGlyph::NotDef
+            (None, CompiledGlyph::NotDef)
         };
+        assert_eq!(
+            glyphs[0].glyph_name, expected_name,
+            "shape_glyphs glyph_name for U+{cp:04X}"
+        );
         assert_eq!(
             glyphs[0].entry, expected_glyph,
             "shape_glyphs for U+{cp:04X}"
@@ -4752,9 +4764,11 @@ fn builtin_zcode_strict_codepoint_boundaries() {
     // 3a. Intra-word suffix bridge: `monggol + U+202F + un` (`O + A:fina`) -> single run with `Mvs`.
     let suffix_case = format!("{zcode_monggol}\u{202F}\u{186D}\u{1867}");
     let suf_glyphs = shaper.shape_glyphs(&suffix_case).unwrap();
-    assert!(suf_glyphs
-        .iter()
-        .any(|g| g.ch == '\u{202F}' && g.entry == CompiledGlyph::Control(WrittenUnit::Mvs)));
+    assert!(suf_glyphs.iter().any(|g| {
+        g.ch == '\u{202F}'
+            && g.glyph_name.as_deref() == Some("Mvs")
+            && g.entry == CompiledGlyph::Silent
+    }));
     let suf_pos = shaper.shape_positioned(&suffix_case).unwrap();
     assert!(suf_pos.diagnostics.is_clean(), "{:?}", suf_pos.diagnostics);
     assert!(suf_pos.value.contains(&PositionedWrittenUnit::new(
@@ -5745,8 +5759,9 @@ fn menk_pua_all_45_non_letter_mappings_and_hole() {
 }
 
 /// Verify that Menk PUA (`U+E263`), ZCode (`U+202F`), and ASCII space (`U+0020`) adjacent to
-/// punctuation are never stripped (strict 1:1 punctuation mapping), `shape_glyphs` reports
-/// `Control(Mvs)` vs `Passthrough` accurately on built-in `MenkPua` and `ZCode`.
+/// punctuation are never stripped (strict 1:1 punctuation mapping), and `shape_glyphs` reports
+/// `Some("Mvs")` / `Some("Punctuation(…)")` with `CompiledGlyph::Silent` accurately on built-in
+/// `MenkPua` and `ZCode`.
 #[test]
 fn menk_pua_and_zcode_punctuation_preserves_spaces() {
     let menk = Shaper::builtin_menk_pua();
@@ -5856,22 +5871,29 @@ fn menk_pua_and_zcode_punctuation_preserves_spaces() {
         assert_eq!(&out.value, expected, "{input:?}");
     }
 
-    // 3. `shape_glyphs`: `U+E263`/`U+202F` next to punctuation stays `Control(Mvs)`; mapped
-    //    punctuation reports `Passthrough`; non-table characters (`U+0020`) report `NotDef`.
+    // 3. `shape_glyphs`: `U+E263`/`U+202F` next to punctuation reports `Some("Mvs")` + `Silent`;
+    //    mapped punctuation reports `Some("Punctuation(…)")` + `Silent`; non-table characters
+    //    (`U+0020`) report `None` + `NotDef`.
     let menk_glyphs = menk.shape_glyphs("\u{E271}\u{E263}\u{E236} ").unwrap();
+    assert_eq!(menk_glyphs[1].glyph_name.as_deref(), Some("Mvs"));
+    assert_eq!(menk_glyphs[1].entry, CompiledGlyph::Silent);
     assert_eq!(
-        menk_glyphs[1].entry,
-        CompiledGlyph::Control(WrittenUnit::Mvs)
+        menk_glyphs[2].glyph_name.as_deref(),
+        Some("Punctuation(\u{1802})")
     );
-    assert_eq!(menk_glyphs[2].entry, CompiledGlyph::Passthrough);
+    assert_eq!(menk_glyphs[2].entry, CompiledGlyph::Silent);
+    assert_eq!(menk_glyphs[3].glyph_name, None);
     assert_eq!(menk_glyphs[3].entry, CompiledGlyph::NotDef);
 
     let zcode_glyphs = zcode.shape_glyphs("\u{186D}\u{202F}\u{1852} ").unwrap();
+    assert_eq!(zcode_glyphs[1].glyph_name.as_deref(), Some("Mvs"));
+    assert_eq!(zcode_glyphs[1].entry, CompiledGlyph::Silent);
     assert_eq!(
-        zcode_glyphs[1].entry,
-        CompiledGlyph::Control(WrittenUnit::Mvs)
+        zcode_glyphs[2].glyph_name.as_deref(),
+        Some("Punctuation(!)")
     );
-    assert_eq!(zcode_glyphs[2].entry, CompiledGlyph::Passthrough);
+    assert_eq!(zcode_glyphs[2].entry, CompiledGlyph::Silent);
+    assert_eq!(zcode_glyphs[3].glyph_name, None);
     assert_eq!(zcode_glyphs[3].entry, CompiledGlyph::NotDef);
 }
 
