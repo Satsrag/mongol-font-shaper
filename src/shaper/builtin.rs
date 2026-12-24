@@ -11,7 +11,7 @@
 //! 一对一映射标点与子链连写规则；任何码表之外的字符都会先重置当前子链状态，再原样透传且不置位
 //! `handled`（跨编码 `NotDef` 由 `ShaperPool` 统一判定）。
 
-use mongol_norm::{Position, PositionedWrittenUnit, WrittenUnit};
+use mongol_norm::{Position, PositionedWrittenUnit};
 
 use super::run::{slot_position, Letter, RunBuilder, Slots, Token};
 use crate::profile::CompiledGlyph;
@@ -85,11 +85,11 @@ pub(super) trait BuiltinTable: Default {
                 let (name, glyph) = Self::describe_letters(letters);
                 (Some(name), glyph)
             }
-            Some(NativeChar::Nnbsp) => (
-                Some("Mvs".to_owned()),
-                CompiledGlyph::Control(WrittenUnit::Mvs),
+            Some(NativeChar::Nnbsp) => (Some("Mvs".to_owned()), CompiledGlyph::Silent),
+            Some(NativeChar::Punctuation(mapped)) => (
+                Some(format!("Punctuation({mapped})")),
+                CompiledGlyph::Silent,
             ),
-            Some(NativeChar::Punctuation(_)) => (None, CompiledGlyph::Passthrough),
             None => (None, CompiledGlyph::NotDef),
         }
     }

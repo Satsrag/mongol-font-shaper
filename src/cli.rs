@@ -12,7 +12,7 @@ use crate::init_map::{
     CalibrationServer,
 };
 use crate::pool::ShaperPool;
-use crate::profile::{CompiledGlyph, FontProfile};
+use crate::profile::FontProfile;
 use crate::shaper::Shaper;
 
 const HELP_MAIN: &str = "\
@@ -823,7 +823,6 @@ fn cmd_inspect(args: &[String], stdout: &mut dyn Write) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     }
 
-    let _ = CompiledGlyph::Silent; // keep import used cleanly
     Ok(())
 }
 
