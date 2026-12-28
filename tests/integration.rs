@@ -904,11 +904,11 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
         (
             "ᠪ\u{200C}ᠠ\u{180C}",
             vec![
-                PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init),
+                PositionedWrittenUnit::new(WrittenUnit::U, UnitPosition::Isol),
                 PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
             ],
-            vec![WrittenUnit::B, WrittenUnit::Mvs, WrittenUnit::Aa],
-            "ᠪ\u{180E}ᠠ",
+            vec![WrittenUnit::U, WrittenUnit::Mvs, WrittenUnit::Aa],
+            "ᠤ\u{180B}\u{180E}ᠠ",
         ),
         (
             "ᠠ\u{180C}",
@@ -1022,12 +1022,12 @@ fn mongol_norm_050_contracts_zwj_zwnj_zkeep_chachlag_and_nnbsp() {
     let zwnj_shaper = Shaper::builtin_utn57();
     assert_eq!(
         zwnj_shaper.shape_units("ᠪ\u{200C}ᠠ\u{180C}").unwrap().value,
-        vec![WrittenUnit::B, WrittenUnit::Mvs, WrittenUnit::Aa]
+        vec![WrittenUnit::U, WrittenUnit::Mvs, WrittenUnit::Aa]
     );
     assert_eq!(
         zwnj_shaper.shape_units("ᠪ\u{200C}ᠠ").unwrap().value,
         vec![
-            WrittenUnit::B,
+            WrittenUnit::U,
             WrittenUnit::Zwnj,
             WrittenUnit::A,
             WrittenUnit::A,
@@ -1259,7 +1259,7 @@ fn menk_gb2010_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "U+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -1537,7 +1537,7 @@ fn delehi_gb2010_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "U+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -1813,7 +1813,7 @@ fn oyun_gb2010_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "U+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -2093,7 +2093,7 @@ fn noto_1x_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠳ", "S+A+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "U+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -2387,7 +2387,7 @@ fn baiti_synthetic_shaping_and_cli_lookup() {
         ("ᠰᠠᠢ", "S+A+I"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "U+Mvs+Aa"),
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
     ] {
         let pos = synth_shaper.shape_positioned(word).unwrap();
@@ -5659,7 +5659,7 @@ fn unified_narrow_space_mvs_across_all_engines() {
     let zwj_norm = utn57.normalize_text("ᠪ\u{200D}\u{202F}").unwrap();
     assert_eq!(zwj_norm.diagnostics.invalid_glyph_count, 1);
     assert_eq!(zwj_norm.diagnostics.chain_break_count, 0);
-    assert_eq!(zwj_norm.value, "ᠪ\u{202F}");
+    assert_eq!(zwj_norm.value, "ᠤ\u{180B}\u{202F}");
 }
 
 /// Verify all 45 Menk PUA non-letter mappings (`0xE234..=0xE23D`, `0xE23F..=0xE261`), confirming
@@ -5931,7 +5931,7 @@ fn zwnj_raw_char_chain_break_and_joiner_precedence() {
         vec![
             PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
             PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Fina),
-            PositionedWrittenUnit::new(WrittenUnit::B, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::U, UnitPosition::Isol),
         ]
     );
     let a_zwnj_ba = utn57.shape_positioned("ᠠ\u{200C}ᠪᠠ").unwrap();
@@ -7148,7 +7148,7 @@ fn three_variant_rule_kind_and_all_builtin_profiles_contract() {
         ("ᠰ\u{180A}ᠠ", "S+Nirugu+A"),
         ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ", "M+O+A+G+N+N+O+L+Mvs+O+A"),
         ("ᠪᠠᠶᠢᠨ\u{180E}ᠠ", "B+A+Y+I+N+Mvs+Aa"),
-        ("ᠪ\u{200C}ᠠ\u{180C}", "B+Mvs+Aa"),
+        ("ᠪ\u{200C}ᠠ\u{180C}", "U+Mvs+Aa"),
         ("\u{200D}ᠠᠨ", "Zwj+A+A"),
     ] {
         let out = utn57.shape_units_str(input).unwrap();
@@ -7358,7 +7358,9 @@ fn notdef_zwj_preserves_joining_without_duplication() {
     );
     assert!(!trailing_b_norm.value.contains("\u{200D}\u{200D}"));
 
-    // 2. `"ᠠᠪ\u{200D}"` -> `[A:init, B:medi]`, single trailing `"\u{200D}"`, `chain_break_count == 0`, `notdef_count == 1`.
+    // 2. `"ᠠᠪ\u{200D}"` -> `[A:init, B:medi]`, folds via `B:medi + Zwj ≡ U:fina` to `"ᠠ\u{180B}ᠣ\u{180C}"`
+    //    without leaking a passthrough `\u{200D}`; and `"ᠠᠠ\u{200D}"` -> `[A:init, A:medi]`, single trailing
+    //    `"\u{200D}"` without duplication; both have `chain_break_count == 0`, `notdef_count == 1`.
     let medial_pos = shaper.shape_positioned("ᠠᠪ\u{200D}").unwrap();
     assert_eq!(
         medial_pos.value,
@@ -7380,15 +7382,28 @@ fn notdef_zwj_preserves_joining_without_duplication() {
     assert_eq!(medial_norm.diagnostics.chain_break_count, 0);
     assert_eq!(medial_norm.diagnostics.notdef_count, 1);
     assert_eq!(
-        medial_norm.value.matches('\u{200D}').count(),
+        medial_norm.value,
+        utn57_shaper()
+            .normalize_positioned_written_units(&medial_pos.value)
+            .unwrap(),
+        "must match canonical UTN #57 normalization for [A:init, B:medi] without leaked passthrough ZWJ"
+    );
+    assert!(!medial_norm.value.contains('\u{200D}'));
+
+    let medial_aa_norm = shaper.normalize_text("ᠠᠠ\u{200D}").unwrap();
+    assert_eq!(medial_aa_norm.diagnostics.chain_break_count, 0);
+    assert_eq!(medial_aa_norm.diagnostics.notdef_count, 1);
+    assert_eq!(
+        medial_aa_norm.value.matches('\u{200D}').count(),
         1,
         "expected a single trailing ZWJ, got {:?}",
-        medial_norm.value
+        medial_aa_norm.value
     );
     assert!(
-        medial_norm.value.ends_with('\u{200D}') && !medial_norm.value.ends_with("\u{200D}\u{200D}"),
+        medial_aa_norm.value.ends_with('\u{200D}')
+            && !medial_aa_norm.value.ends_with("\u{200D}\u{200D}"),
         "got {:?}",
-        medial_norm.value
+        medial_aa_norm.value
     );
 
     // 3. `"\u{200D}ᠪ"` -> `[B:fina]` (`joins_left = true`), `chain_break_count == 0`, `notdef_count == 1`.
@@ -7749,22 +7764,72 @@ fn utn57_comprehensive_parity_with_mongol_norm_rule_and_font_shapers() {
         "ᠪᠨ",
     ];
 
+    // Borrowed-medial glyphs in `hudum.otf` (`AG.medi._init`/`_isol` starting with `A:medi`,
+    // `AHr.init._isol`/`LHr.init._isol`/`LHr.medi._fina`/`Zr.init._fina` ending with `Hr:medi`)
+    // genuinely borrow an unclosed medial edge, so `validate_letter` reports 1 `ChainPositionBreak`
+    // on the raw unjoined input while `shape_units` matches `mongol-norm` 100% and their
+    // normalized UTN #57 outputs (which carry explicit `ZWJ` or canonical `ᡁ`) shape cleanly with 0 breaks.
+    let expected_borrowed_medial_breaks = |s: &str| -> usize {
+        matches!(
+            s,
+            "ᠩ" | "ᠩ\u{200D}"
+                | "ᠩᠠ"
+                | "ᠩᠪ"
+                | "ᠩ\u{200C}ᠠ"
+                | "ᠩ\u{180A}ᠠ"
+                | "ᠩ\u{202F}ᠤᠨ"
+                | "ᠾ"
+                | "ᠾ\u{200C}ᠠ"
+                | "ᠾ\u{202F}ᠤᠨ"
+                | "ᡀ"
+                | "\u{200D}ᡀ"
+                | "ᠠᡀ"
+                | "ᠪᡀ"
+                | "ᡀ\u{200C}ᠠ"
+                | "ᡀ\u{202F}ᠤᠨ"
+                | "\u{200D}ᡁ"
+                | "ᠠᡁ"
+                | "ᠪᡁ"
+        ) as usize
+    };
+
     for word in valid_words {
         let u = shaper.shape_units(word).unwrap();
         let n = shaper.normalize_text(word).unwrap();
         let rule_u = rule_shaper.shape(word).unwrap();
         let font_u = font_shaper.shape(word).unwrap();
+        let exp_breaks = expected_borrowed_medial_breaks(word);
 
-        assert!(
-            u.diagnostics.is_clean(),
-            "expected clean diagnostics on {word:?}, got {:?}",
+        assert_eq!(
+            u.diagnostics.chain_break_count, exp_breaks,
+            "unexpected chain_break_count on {word:?}: {:?}",
+            u.diagnostics
+        );
+        assert_eq!(
+            u.diagnostics.notdef_count, 0,
+            "{word:?}: {:?}",
+            u.diagnostics
+        );
+        assert_eq!(
+            u.diagnostics.invalid_glyph_count, 0,
+            "{word:?}: {:?}",
+            u.diagnostics
+        );
+        assert_eq!(
+            u.diagnostics.unmapped_glyph_count, 0,
+            "{word:?}: {:?}",
+            u.diagnostics
+        );
+        assert_eq!(
+            u.diagnostics.normalization_error_count, 0,
+            "{word:?}: {:?}",
             u.diagnostics
         );
         assert_eq!(u.value, rule_u, "rule parity mismatch on {word:?}");
         assert_eq!(u.value, font_u, "font parity mismatch on {word:?}");
-        assert!(
-            n.diagnostics.is_clean(),
-            "normalize defects on {word:?}: {:?}",
+        assert_eq!(
+            n.diagnostics.chain_break_count, exp_breaks,
+            "normalize chain_break_count on {word:?}: {:?}",
             n.diagnostics
         );
         assert_eq!(
@@ -7773,6 +7838,14 @@ fn utn57_comprehensive_parity_with_mongol_norm_rule_and_font_shapers() {
             "normalized round-trip mismatch on {word:?} -> {:?}",
             n.value
         );
+        let rt = shaper.shape_units(&n.value).unwrap();
+        assert!(
+            rt.diagnostics.is_clean(),
+            "normalized round-trip must shape cleanly on {word:?} -> {:?}: {:?}",
+            n.value,
+            rt.diagnostics
+        );
+        assert_eq!(rt.value, rule_u);
     }
 
     // 2. All 35 Hudum letters (`U+1820..=U+1842`) standalone, with ZWJ, and paired with `ᠠ`/`ᠪ`/`ᠨ`:
@@ -7792,16 +7865,57 @@ fn utn57_comprehensive_parity_with_mongol_norm_rule_and_font_shapers() {
             format!("{ch}\u{202F}ᠤᠨ"),
         ] {
             let u = shaper.shape_units(&sample).unwrap();
+            let n = shaper.normalize_text(&sample).unwrap();
             let rule_u = rule_shaper.shape(&sample).unwrap();
             let font_u = font_shaper.shape(&sample).unwrap();
-            assert!(
-                u.diagnostics.is_clean(),
-                "expected clean diagnostics on {sample:?}: {:?}",
+            let exp_breaks = expected_borrowed_medial_breaks(&sample);
+            assert_eq!(
+                u.diagnostics.chain_break_count, exp_breaks,
+                "unexpected chain_break_count on {sample:?}: {:?}",
                 u.diagnostics
             );
+            assert_eq!(u.diagnostics.notdef_count, 0, "{sample:?}");
+            assert_eq!(u.diagnostics.invalid_glyph_count, 0, "{sample:?}");
+            assert_eq!(u.diagnostics.unmapped_glyph_count, 0, "{sample:?}");
+            assert_eq!(u.diagnostics.normalization_error_count, 0, "{sample:?}");
             assert_eq!(u.value, rule_u, "rule parity mismatch on {sample:?}");
             assert_eq!(u.value, font_u, "font parity mismatch on {sample:?}");
+            let rt = shaper.shape_units(&n.value).unwrap();
+            assert!(
+                rt.diagnostics.is_clean(),
+                "normalized round-trip must shape cleanly on {sample:?} -> {:?}: {:?}",
+                n.value,
+                rt.diagnostics
+            );
+            assert_eq!(rt.value, rule_u);
         }
+    }
+
+    // 2b. Explicit regression pins for BL/GL ligatures (`L:medi`, not `M:medi`),
+    //     borrowed-form / visual-equivalence glyphs, and PR #91 interior `Zwnj + Aa -> Mvs + Aa`
+    //     aligned with `mongol-norm` 0.6.0 (`mng-canonical/7`).
+    for word in [
+        "ᠲᠥᠪᠯᠡᠷᠡᠩᠭᠦᠶ",
+        "ᠯᠠᠪᠯᠠᠯᠲᠠ",
+        "ᠴᠢᠭᠯᠡᠯ",
+        "ᠲᠦᠰᠢᠭᠯᠡᠨ",
+        "ᠨ\u{180B}",
+        "ᠵ",
+        "ᠶ\u{180B}",
+        "ᠪ",
+        "ᠬ\u{180C}",
+        "ᠭ\u{180C}",
+        "ᠠ\u{200C}ᠠ\u{180C}",
+        "ᠠ\u{200C}ᠡ\u{180B}",
+        "ᠪ\u{200C}ᠠ\u{180C}",
+    ] {
+        let u = shaper.shape_units(word).unwrap();
+        let n = shaper.normalize_text(word).unwrap();
+        let rule_u = rule_shaper.shape(word).unwrap();
+        assert!(u.diagnostics.is_clean(), "{word:?}: {:?}", u.diagnostics);
+        assert_eq!(u.value, rule_u, "{word:?}");
+        assert_eq!(u.value, font_shaper.shape(word).unwrap(), "{word:?}");
+        assert_eq!(rule_shaper.shape(&n.value).unwrap(), rule_u, "{word:?}");
     }
 
     // 3. Invalid-FVS / invalid-MVS / trailing-MVS `DiagnosticIssue::InvalidGlyph` cases.
