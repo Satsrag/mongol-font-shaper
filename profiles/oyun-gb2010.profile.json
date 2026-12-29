@@ -2773,10 +2773,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "uni1829"
@@ -2785,10 +2785,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "ng0.isol"
@@ -2817,10 +2817,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "ng0.init"
@@ -2849,10 +2849,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "ng0.medi"
@@ -5325,7 +5325,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -5421,7 +5421,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -5529,7 +5529,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -5677,8 +5677,8 @@
       "forms": {
         "isol": "G:init A:medi Aa:fina",
         "init": "G:init A:medi Aa:fina",
-        "medi": "G:init A:medi Aa:fina",
-        "fina": "G:init A:medi Aa:fina"
+        "medi": "G:medi A:medi Aa:fina",
+        "fina": "G:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "ht_he0"
@@ -5761,8 +5761,8 @@
       "forms": {
         "isol": "G:init A:medi Aa:fina",
         "init": "G:init A:medi Aa:fina",
-        "medi": "G:init A:medi Aa:fina",
-        "fina": "G:init A:medi Aa:fina"
+        "medi": "G:medi A:medi Aa:fina",
+        "fina": "G:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "ht_he3"
@@ -6911,7 +6911,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -7007,7 +7007,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -7115,7 +7115,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -7303,8 +7303,8 @@
       "forms": {
         "isol": "G:init A:medi Aa:fina",
         "init": "G:init A:medi Aa:fina",
-        "medi": "G:init A:medi Aa:fina",
-        "fina": "G:init A:medi Aa:fina"
+        "medi": "G:medi A:medi Aa:fina",
+        "fina": "G:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "ht_ge0"
@@ -7393,8 +7393,8 @@
       "forms": {
         "isol": "G:init A:medi Aa:fina",
         "init": "G:init A:medi Aa:fina",
-        "medi": "G:init A:medi Aa:fina",
-        "fina": "G:init A:medi Aa:fina"
+        "medi": "G:medi A:medi Aa:fina",
+        "fina": "G:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "ht_ge3"

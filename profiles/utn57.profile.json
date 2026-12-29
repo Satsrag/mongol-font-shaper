@@ -1,7 +1,7 @@
 {
   "schema": "mongol-font-shaper-profile-v1",
   "id": "utn57",
-  "description": "UTN #57 Hudum reference profile strictly pinned to mongol-norm 0.5.2 bundled hudum.otf (mongfontbuilder 0.15.4, 976 glyphs, outline-stripped OFL-1.1) / 严格绑定 mongol-norm 0.5.2 内置 hudum.otf 的 UTN #57 标准胡都木文配置（mongfontbuilder 0.15.4，976 字形，无轮廓 OFL-1.1）",
+  "description": "UTN #57 Hudum reference profile strictly pinned to mongol-norm 0.6.0 bundled hudum.otf (mongfontbuilder 0.15.4, 976 glyphs, outline-stripped OFL-1.1) / 严格绑定 mongol-norm 0.6.0 内置 hudum.otf 的 UTN #57 标准胡都木文配置（mongfontbuilder 0.15.4，976 字形，无轮廓 OFL-1.1）",
   "required_font_fingerprint": "d8b162c78952816a",
   "rules": [
     {
