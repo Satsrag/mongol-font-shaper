@@ -80,9 +80,9 @@ dependencies = [
 
 [[package]]
 name = "mongol-norm"
-version = "0.5.2"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73cea00db7d8905628755ea1951b2ba227b50dae4c873f4e642aec4c0565bde0"
+checksum = "c23aa05234914474705e70f644c287ca5900b03acfd7df03cd0a754c2d8d6f01"
 dependencies = [
  "harfrust",
 ]
