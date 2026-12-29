@@ -746,11 +746,8 @@ impl ZCodeShape {
             (Self::Hr, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::Zr, UnitPosition::Init)
             }
-            (Self::Hr, Position::Medi) => {
+            (Self::Hr, Position::Medi | Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::Hr, UnitPosition::Medi)
-            }
-            (Self::Hr, Position::Fina) => {
-                PositionedWrittenUnit::new(WrittenUnit::Hr, UnitPosition::Fina)
             }
             (Self::Rh, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::Rh, UnitPosition::Init)

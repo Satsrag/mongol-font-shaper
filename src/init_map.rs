@@ -3012,6 +3012,20 @@ pub fn audit_font_gids(
     face_index: u32,
     profile: &FontProfile,
 ) -> Result<FontGidAuditReport, Error> {
+    audit_font_gids_with_anchors(font_bytes, face_index, profile).map(|(report, _)| report)
+}
+
+#[derive(Clone, Default)]
+struct BoundRuleAnchors {
+    glyph_names: Vec<String>,
+    codepoints: Vec<String>,
+}
+
+fn audit_font_gids_with_anchors(
+    font_bytes: &[u8],
+    face_index: u32,
+    profile: &FontProfile,
+) -> Result<(FontGidAuditReport, HashMap<u16, BoundRuleAnchors>), Error> {
     let font = Font::new(font_bytes.to_vec(), face_index).ok_or_else(|| {
         Error::InvalidFont(
             "failed to parse font for GID audit / 无法解析字体以执行全字形审计".to_owned(),
@@ -3055,6 +3069,8 @@ pub fn audit_font_gids(
     struct BoundRuleInfo {
         kind: RuleKind,
         forms: Option<PositionalForms>,
+        glyph_names: Vec<String>,
+        codepoints: Vec<String>,
         probes: Vec<ShapingProbe>,
         review: bool,
         note: String,
@@ -3129,7 +3145,7 @@ pub fn audit_font_gids(
                 spec.kind.clone()
             };
 
-            // Isolate probes that specifically produce `gid` when expanding a multi-GID rule.
+            // Isolate probes and codepoints that specifically produce `gid` when expanding a multi-GID rule.
             let specific_probes = if multi_gid_rule && !spec.probes.is_empty() {
                 spec.probes
                     .iter()
@@ -3141,12 +3157,29 @@ pub fn audit_font_gids(
             } else {
                 spec.probes.clone()
             };
+            let specific_codepoints = if multi_gid_rule && !spec.codepoints.is_empty() {
+                spec.codepoints
+                    .iter()
+                    .filter(|cp_s| {
+                        crate::profile::parse_codepoint_str(cp_s)
+                            .ok()
+                            .and_then(|cp| charmap.map_unicode(cp))
+                            .and_then(|g| u16::try_from(g.to_u32()).ok())
+                            == Some(gid)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                spec.codepoints.clone()
+            };
 
             bound_by_gid.insert(
                 gid,
                 BoundRuleInfo {
                     kind: effective_kind,
                     forms: spec.forms.clone(),
+                    glyph_names: spec.glyph_names.clone(),
+                    codepoints: specific_codepoints,
                     probes: specific_probes,
                     review: spec.review,
                     note: spec.note.clone(),
@@ -3169,6 +3202,7 @@ pub fn audit_font_gids(
     }
 
     let mut entries = Vec::with_capacity(num_glyphs);
+    let mut bound_anchors: HashMap<u16, BoundRuleAnchors> = HashMap::new();
     let mut mapped_hudum_count = 0usize;
     let mut review_mapped_count = 0usize;
     let mut unmapped_hudum_count = 0usize;
@@ -3210,6 +3244,15 @@ pub fn audit_font_gids(
             mapped_hudum_count += 1;
             if bound.review {
                 review_mapped_count += 1;
+            }
+            if !bound.glyph_names.is_empty() || !bound.codepoints.is_empty() {
+                bound_anchors.insert(
+                    gid,
+                    BoundRuleAnchors {
+                        glyph_names: bound.glyph_names,
+                        codepoints: bound.codepoints,
+                    },
+                );
             }
             entries.push(GidAuditEntry {
                 gid,
@@ -3322,16 +3365,19 @@ pub fn audit_font_gids(
         num_glyphs
     );
 
-    Ok(FontGidAuditReport {
-        font_name,
-        num_glyphs,
-        mapped_hudum_count,
-        review_mapped_count,
-        unmapped_hudum_count,
-        pua_only_count,
-        excluded_other_count,
-        entries,
-    })
+    Ok((
+        FontGidAuditReport {
+            font_name,
+            num_glyphs,
+            mapped_hudum_count,
+            review_mapped_count,
+            unmapped_hudum_count,
+            pua_only_count,
+            excluded_other_count,
+            entries,
+        },
+        bound_anchors,
+    ))
 }
 
 // ============================================================================
@@ -3491,7 +3537,7 @@ fn render_calibration_html_with_options(
         .map_err(|e| Error::InvalidFont(format!("FontRef error: {e}")))?;
 
     let upem = font.units_per_em();
-    let audit = audit_font_gids(font_bytes, face_index, profile)?;
+    let (audit, bound_anchors) = audit_font_gids_with_anchors(font_bytes, face_index, profile)?;
 
     #[derive(Serialize)]
     struct ProfileMeta<'a> {
@@ -3512,6 +3558,8 @@ fn render_calibration_html_with_options(
         gname: Option<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         rnames: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        rcps: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         cps: Vec<String>,
         gsub: bool,
@@ -3544,11 +3592,20 @@ fn render_calibration_html_with_options(
         }
         .to_owned();
 
+        let anchors = bound_anchors.get(&entry.gid);
+        let rnames = if !entry.rule_glyph_names.is_empty() {
+            entry.rule_glyph_names.clone()
+        } else {
+            anchors.map(|a| a.glyph_names.clone()).unwrap_or_default()
+        };
+        let rcps = anchors.map(|a| a.codepoints.clone()).unwrap_or_default();
+
         cards.push(HtmlGidCard {
             gid: entry.gid,
             bucket: entry.bucket,
             gname: entry.glyph_name.clone(),
-            rnames: entry.rule_glyph_names.clone(),
+            rnames,
+            rcps,
             cps: entry.cmap_codepoints.clone(),
             gsub: entry.in_hudum_gsub_closure,
             kind: kind_str,
@@ -5947,11 +6004,13 @@ function isPuaCodepointStr(s) {{
   return !Number.isNaN(cp) && cp >= 0xE000 && cp <= 0xF8FF;
 }}
 
-function isHudumControlCpStr(s) {{
+function isHudumExportableCpStr(s) {{
   const hex = s.replace(/^U\+/i, '').replace(/^0x/i, '');
   const cp = parseInt(hex, 16);
   return !Number.isNaN(cp) && (
-    (cp >= 0x180A && cp <= 0x180F) || cp === 0x200C || cp === 0x200D || cp === 0x202F || cp === 0x25CC
+    (cp >= 0x180A && cp <= 0x180F)
+    || (cp >= 0x1820 && cp <= 0x1842)
+    || cp === 0x200C || cp === 0x200D || cp === 0x202F || cp === 0x25CC
   );
 }}
 
@@ -5977,10 +6036,13 @@ function buildExportProfileResult() {{
     }}
 
     const rnames = Array.isArray(c.rnames) ? [...c.rnames] : [];
+    const rcps = Array.isArray(c.rcps) ? [...c.rcps] : [];
     const probes = Array.isArray(c.probes) ? [...c.probes] : [];
     let codepoints = [];
-    if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
-      codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumControlCpStr(cp));
+    if (rcps.length > 0) {{
+      codepoints = rcps.filter(cp => !isPuaCodepointStr(cp));
+    }} else if (rnames.length === 0 && probes.length === 0 && Array.isArray(c.cps)) {{
+      codepoints = c.cps.filter(cp => !isPuaCodepointStr(cp) && isHudumExportableCpStr(cp));
     }}
 
     const rule = {{ kind: c.kind }};
@@ -7733,5 +7795,50 @@ mod tests {
         assert!(!html.contains("alert("));
         assert!(!html.contains("confirm("));
         assert!(!html.contains("prompt("));
+    }
+
+    #[test]
+    fn calibration_html_preserves_letter_codepoints_without_bare_gid_fallback() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let mut profile = FontProfile::new("codepoint-roundtrip-test");
+        for (cp, forms) in [
+            (
+                "U+1824",
+                PositionalForms::new("U:isol", "B:init", "B:medi", "U:fina"),
+            ),
+            (
+                "U+1826",
+                PositionalForms::new("U:isol", "B:init", "B:medi", "U:fina"),
+            ),
+            (
+                "U+1833",
+                PositionalForms::new("D:init", "D:init", "D:medi", "D:fina"),
+            ),
+        ] {
+            profile.rules.push(GlyphRuleSpec {
+                kind: RuleKind::Units,
+                forms: Some(forms),
+                glyph_names: Vec::new(),
+                codepoints: vec![cp.to_owned()],
+                probes: Vec::new(),
+                gid: None,
+                review: false,
+                note: String::new(),
+            });
+        }
+
+        let html = render_calibration_html(&bytes, 0, &profile).unwrap();
+        assert!(html.contains("function isHudumExportableCpStr("));
+        assert!(html.contains("(cp >= 0x1820 && cp <= 0x1842)"));
+        for cp in ["U+1824", "U+1826", "U+1833"] {
+            assert!(
+                html.contains(&format!("\"rcps\":[\"{cp}\"]")),
+                "expected calibration HTML card payload to embed rcps for {cp}"
+            );
+        }
     }
 }

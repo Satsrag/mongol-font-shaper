@@ -1175,10 +1175,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "O:isol",
+        "isol": "U:isol",
         "init": "B:init",
         "medi": "B:medi",
-        "fina": "O:fina"
+        "fina": "U:fina"
       },
       "probes": [
         {
@@ -1818,7 +1818,7 @@
       ],
       "probes": [
         {
-          "text": "ᠨ᠋᠎ᠠ",
+          "text": "ᠨ᠋‍᠎ᠠ",
           "glyph_index": 0,
           "cluster": 0,
           "end_cluster": 2
@@ -1828,10 +1828,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "probes": [
         {
@@ -1845,10 +1845,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "probes": [
         {
@@ -1874,10 +1874,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "probes": [
         {
@@ -4416,7 +4416,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "I:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -4710,9 +4710,9 @@
       "kind": "units",
       "forms": {
         "isol": "Gx:init I:fina",
-        "init": "Hx:init I:fina",
+        "init": "Gx:init I:fina",
         "medi": "Gx:medi I:fina",
-        "fina": "Hx:medi I:fina"
+        "fina": "Gx:medi I:fina"
       },
       "probes": [
         {
@@ -4727,9 +4727,9 @@
       "kind": "units",
       "forms": {
         "isol": "Gx:init I:fina",
-        "init": "Hx:init I:fina",
+        "init": "Gx:init I:fina",
         "medi": "Gx:medi I:fina",
-        "fina": "Hx:medi I:fina"
+        "fina": "Gx:medi I:fina"
       },
       "probes": [
         {
@@ -4882,7 +4882,7 @@
       "kind": "units",
       "forms": {
         "isol": "Gx:init O:fina",
-        "init": "Gx:init O:fina",
+        "init": "Gx:init O:medi",
         "medi": "Gx:medi O:medi",
         "fina": "Gx:medi O:fina"
       },
@@ -5207,7 +5207,7 @@
       "kind": "units",
       "forms": {
         "isol": "Gx:init O:fina",
-        "init": "Gx:init O:fina",
+        "init": "Gx:init O:medi",
         "medi": "Gx:medi O:medi",
         "fina": "Gx:medi O:fina"
       },
@@ -5802,7 +5802,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "I:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -5938,7 +5938,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "I:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -5967,7 +5967,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "I:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -6290,9 +6290,9 @@
       "kind": "units",
       "forms": {
         "isol": "Gx:init I:fina",
-        "init": "Hx:init I:fina",
+        "init": "Gx:init I:fina",
         "medi": "Gx:medi I:fina",
-        "fina": "Hx:medi I:fina"
+        "fina": "Gx:medi I:fina"
       },
       "probes": [
         {
@@ -6671,10 +6671,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init Ue:fina",
-        "init": "G:init Ue:fina",
-        "medi": "G:medi Ue:fina",
-        "fina": "G:medi Ue:fina"
+        "isol": "G:init O:fina",
+        "init": "G:init O:medi",
+        "medi": "G:medi O:medi",
+        "fina": "G:medi O:fina"
       },
       "probes": [
         {
@@ -7180,10 +7180,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "H:init L:medi",
-        "init": "H:init L:medi",
-        "medi": "H:medi L:medi",
-        "fina": "H:medi L:medi"
+        "isol": "G:init L:medi",
+        "init": "G:init L:medi",
+        "medi": "G:medi L:medi",
+        "fina": "G:medi L:medi"
       },
       "probes": [
         {

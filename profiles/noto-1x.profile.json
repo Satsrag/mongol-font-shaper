@@ -1,7 +1,7 @@
 {
   "schema": "mongol-font-shaper-profile-v1",
   "id": "noto-1x",
-  "description": "Noto Sans Mongolian 1.x legacy pre-UTN #57 profile (owner-reviewed against Noto Sans Mongolian Version 1.04 uh, Unicode, 521 rules) / Noto Sans Mongolian 1.x 旧版（UTN #57 之前）字形映射配置（基于 Noto Sans Mongolian Version 1.04 uh 人工逐条核验，Unicode，共 521 条规则）",
+  "description": "Noto Sans Mongolian 1.x legacy pre-UTN #57 profile (owner-reviewed against Noto Sans Mongolian Version 1.04 uh, Unicode, 517 rules) / Noto Sans Mongolian 1.x 旧版（UTN #57 之前）字形映射配置（基于 Noto Sans Mongolian Version 1.04 uh 人工逐条核验，Unicode，共 517 条规则）",
   "rules": [
     {
       "kind": "silent",
@@ -257,10 +257,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "u1829.med",
@@ -1337,10 +1337,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "u1829"
@@ -1357,10 +1357,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "A:medi G:medi",
+        "isol": "A:medi I:fina",
         "init": "A:medi G:medi",
         "medi": "A:medi G:medi",
-        "fina": "A:medi G:medi"
+        "fina": "A:medi I:fina"
       },
       "glyph_names": [
         "u1829.ini",
@@ -1795,7 +1795,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "B:init",
+        "isol": "U:isol",
         "init": "B:init",
         "medi": "B:medi",
         "fina": "U:fina"
@@ -2904,7 +2904,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -5077,7 +5077,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "B:init",
+        "isol": "U:isol",
         "init": "B:init",
         "medi": "B:medi",
         "fina": "U:fina"
@@ -5427,7 +5427,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "B:init",
+        "isol": "U:isol",
         "init": "B:init",
         "medi": "B:medi",
         "fina": "U:fina"
@@ -8107,10 +8107,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "F:init Aa:fina",
-        "init": "F:init Aa:fina",
-        "medi": "F:medi Aa:fina",
-        "fina": "F:medi Aa:fina"
+        "isol": "F:init A:medi Aa:fina",
+        "init": "F:init A:medi Aa:fina",
+        "medi": "F:medi A:medi Aa:fina",
+        "fina": "F:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u1839_1820"
@@ -8246,10 +8246,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "F:init Aa:fina",
-        "init": "F:init Aa:fina",
-        "medi": "F:medi Aa:fina",
-        "fina": "F:medi Aa:fina"
+        "isol": "F:init A:medi Aa:fina",
+        "init": "F:init A:medi Aa:fina",
+        "medi": "F:medi A:medi Aa:fina",
+        "fina": "F:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u1839_1820.fin"
@@ -8278,10 +8278,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "F:init Aa:fina",
-        "init": "F:init Aa:fina",
-        "medi": "F:medi Aa:fina",
-        "fina": "F:medi Aa:fina"
+        "isol": "F:init A:medi Aa:fina",
+        "init": "F:init A:medi Aa:fina",
+        "medi": "F:medi A:medi Aa:fina",
+        "fina": "F:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u1839_1821"
@@ -8350,10 +8350,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "F:init Aa:fina",
-        "init": "F:init Aa:fina",
-        "medi": "F:medi Aa:fina",
-        "fina": "F:medi Aa:fina"
+        "isol": "F:init A:medi Aa:fina",
+        "init": "F:init A:medi Aa:fina",
+        "medi": "F:medi A:medi Aa:fina",
+        "fina": "F:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u1839_1821.fin"
@@ -10877,7 +10877,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -10904,7 +10904,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -11294,10 +11294,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "K2:init Aa:fina",
-        "init": "K2:init Aa:fina",
-        "medi": "K2:medi Aa:fina",
-        "fina": "K2:medi Aa:fina"
+        "isol": "K2:init A:medi Aa:fina",
+        "init": "K2:init A:medi Aa:fina",
+        "medi": "K2:medi A:medi Aa:fina",
+        "fina": "K2:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u183A_1820"
@@ -11314,10 +11314,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "K2:init Aa:fina",
-        "init": "K2:init Aa:fina",
-        "medi": "K2:medi Aa:fina",
-        "fina": "K2:medi Aa:fina"
+        "isol": "K2:init A:medi Aa:fina",
+        "init": "K2:init A:medi Aa:fina",
+        "medi": "K2:medi A:medi Aa:fina",
+        "fina": "K2:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u183A_1820.fin"
@@ -11346,10 +11346,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "K2:init Aa:fina",
-        "init": "K2:init Aa:fina",
-        "medi": "K2:medi Aa:fina",
-        "fina": "K2:medi Aa:fina"
+        "isol": "K2:init A:medi Aa:fina",
+        "init": "K2:init A:medi Aa:fina",
+        "medi": "K2:medi A:medi Aa:fina",
+        "fina": "K2:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u183A_1821"
@@ -11418,10 +11418,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "K2:init Aa:fina",
-        "init": "K2:init Aa:fina",
-        "medi": "K2:medi Aa:fina",
-        "fina": "K2:medi Aa:fina"
+        "isol": "K2:init A:medi Aa:fina",
+        "init": "K2:init A:medi Aa:fina",
+        "medi": "K2:medi A:medi Aa:fina",
+        "fina": "K2:medi A:medi Aa:fina"
       },
       "glyph_names": [
         "u183A_1821.fin"
@@ -12450,7 +12450,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -12483,7 +12483,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -12689,10 +12689,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "Hx:medi",
-        "init": "Hx:medi",
-        "medi": "Hx:medi",
-        "fina": "Hx:medi"
+        "isol": "N:medi N:medi",
+        "init": "N:medi N:medi",
+        "medi": "N:medi N:medi",
+        "fina": "N:medi N:medi"
       },
       "glyph_names": [
         "u182D.medNV",
@@ -12743,10 +12743,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "Hx:medi",
-        "init": "Hx:medi",
-        "medi": "Hx:medi",
-        "fina": "Hx:medi"
+        "isol": "N:medi N:medi",
+        "init": "N:medi N:medi",
+        "medi": "N:medi N:medi",
+        "fina": "N:medi N:medi"
       },
       "glyph_names": [
         "u182D.med",
@@ -12809,7 +12809,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -13040,7 +13040,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -13088,7 +13088,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -13154,7 +13154,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -13187,10 +13187,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "Hx:medi",
-        "init": "Hx:medi",
-        "medi": "Hx:medi",
-        "fina": "Hx:medi"
+        "isol": "N:medi N:medi",
+        "init": "N:medi N:medi",
+        "medi": "N:medi N:medi",
+        "fina": "N:medi N:medi"
       },
       "glyph_names": [
         "u182C.medV2",
@@ -13240,7 +13240,7 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:init",
+        "isol": "I:isol",
         "init": "G:init",
         "medi": "G:medi",
         "fina": "I:fina"
@@ -13261,10 +13261,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "G:fina",
-        "init": "G:fina",
-        "medi": "G:fina",
-        "fina": "G:fina"
+        "isol": "I:init Aa:fina",
+        "init": "I:init Aa:fina",
+        "medi": "I:medi Aa:fina",
+        "fina": "I:medi Aa:fina"
       },
       "glyph_names": [
         "u182D.finV2",
@@ -13327,10 +13327,10 @@
     {
       "kind": "units",
       "forms": {
-        "isol": "Dd:medi",
-        "init": "Dd:medi",
-        "medi": "Dd:medi",
-        "fina": "Dd:medi"
+        "isol": "O:init A:medi",
+        "init": "O:init A:medi",
+        "medi": "O:medi A:medi",
+        "fina": "O:medi A:medi"
       },
       "glyph_names": [
         "u1833.medV1",

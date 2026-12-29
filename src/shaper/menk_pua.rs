@@ -97,10 +97,10 @@ pub const fn menk_pua_punctuation(ch: char) -> Option<char> {
     }
 }
 
-/// Single-character Menk glyph shape (`45` distinct shapes: `Nirugu` `U+E23E` plus `44` letter
+/// Single-character Menk glyph shape (`46` distinct shapes: `Nirugu` `U+E23E` plus `45` letter
 /// shapes in `U+E264..=U+E34F`).
 ///
-/// 孟克编码单字符基础字形（共 `45` 种：`Nirugu` `U+E23E` 与位于 `U+E264..=U+E34F` 的 `44` 种字母字形）。
+/// 孟克编码单字符基础字形（共 `46` 种：`Nirugu` `U+E23E` 与位于 `U+E264..=U+E34F` 的 `45` 种字母字形）。
 #[allow(non_camel_case_types)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum MenkShape {
@@ -190,16 +190,18 @@ pub enum MenkShape {
     C,
     /// `Z`: `''` (`U+E342`).
     Z,
-    /// `Hr`: `''` (`U+E346`).
+    /// `Hr`: `''` (`U+E347`) — short-hook Galik `Hr`/`Zr` (`Zr:init` / `Hr:medi`).
     Hr,
+    /// `Hr_FINA`: `''` (`U+E346`) — long-tailed final Galik `Hr` (`Hr:fina`).
+    Hr_FINA,
     /// `Rh`: `''` (`U+E348`).
     Rh,
 }
 
 impl MenkShape {
-    /// All 45 single-character Menk shapes.
+    /// All 46 single-character Menk shapes.
     ///
-    /// 全部 45 种孟克单字符基础字形。
+    /// 全部 46 种孟克单字符基础字形。
     pub const ALL: &'static [Self] = &[
         Self::Nirugu,
         Self::A_INIT,
@@ -245,6 +247,7 @@ impl MenkShape {
         Self::C,
         Self::Z,
         Self::Hr,
+        Self::Hr_FINA,
         Self::Rh,
     ];
 
@@ -297,6 +300,7 @@ impl MenkShape {
             Self::C => "C",
             Self::Z => "Z",
             Self::Hr => "Hr",
+            Self::Hr_FINA => "Hr_FINA",
             Self::Rh => "Rh",
         }
     }
@@ -496,12 +500,10 @@ impl MenkShape {
             (Self::Hr, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::Zr, UnitPosition::Init)
             }
-            (Self::Hr, Position::Medi) => {
+            (Self::Hr, Position::Medi | Position::Fina) => {
                 PositionedWrittenUnit::new(WrittenUnit::Hr, UnitPosition::Medi)
             }
-            (Self::Hr, Position::Fina) => {
-                PositionedWrittenUnit::new(WrittenUnit::Hr, UnitPosition::Fina)
-            }
+            (Self::Hr_FINA, _) => PositionedWrittenUnit::new(WrittenUnit::Hr, UnitPosition::Fina),
             (Self::Rh, Position::Isol | Position::Init) => {
                 PositionedWrittenUnit::new(WrittenUnit::Rh, UnitPosition::Init)
             }
@@ -700,8 +702,8 @@ pub const fn menk_char_shapes(ch: char) -> Option<&'static [MenkShape]> {
         '' // U+E342 (ž)
         | '' // U+E343 (ž)
         | '' => Some(&[Z]), // U+E344 (ž)
-        '' // U+E346 (ħ)
-        | '' // U+E347 (ħ)
+        '' => Some(&[Hr_FINA]), // U+E346 (ħ)
+        '' // U+E347 (ħ)
         | '' => Some(&[Hr]), // U+E34E (ẑ)
         '' // U+E348 (ř)
         | '' // U+E349 (ř)
@@ -892,8 +894,9 @@ impl BuiltinTable for MenkPua {
     /// built (`None` when no sub-chain is open). A shape starts a new sub-chain when:
     /// - no sub-chain is open (the previous char was `only_fina`, a control, or there is none);
     /// - its char is `only_init`;
-    /// - it is an `Aa` following `G` / `B` / `K` (whose final forms `I:fina` / `U:fina` / `R:fina`
-    ///   share glyphs with init/medi; `only_fina` chars already reset `self.prev` to `None`).
+    /// - it is an `Aa` following any bowed shape (`G` / `B` / `K` / `P` / `F` / `Gx`, matching
+    ///   `mongol-norm` E8 so bare `<bowed> + Aa` detaches as `Aa:isol` without synthesizing an
+    ///   extra medial `A` tooth; `only_fina` chars already reset `self.prev` to `None`).
     fn push_letters(
         &mut self,
         tokens: &mut Vec<Token<'_>>,
@@ -907,7 +910,17 @@ impl BuiltinTable for MenkPua {
         for &shape in shapes {
             let join_prev = self.prev.is_some()
                 && !(shape == MenkShape::Aa
-                    && matches!(self.prev, Some(MenkShape::G | MenkShape::B | MenkShape::K)));
+                    && matches!(
+                        self.prev,
+                        Some(
+                            MenkShape::G
+                                | MenkShape::B
+                                | MenkShape::K
+                                | MenkShape::P
+                                | MenkShape::F
+                                | MenkShape::Gx
+                        )
+                    ));
             let slots = single_slots(|pos| shape.to_utn57(pos));
             push_letter(tokens, letter(cluster, slots), join_prev);
             self.prev = Some(shape);

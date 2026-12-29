@@ -1060,7 +1060,7 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
     assert_eq!(profile.id, "menk-gb2010");
     assert!(!profile.description.contains("Draft family profile"));
     assert_eq!(profile.pending_review_count(), 0);
-    assert_eq!(profile.rules.len(), 334);
+    assert_eq!(profile.rules.len(), 335);
 
     let mut units_count = 0usize;
     let mut silent_count = 0usize;
@@ -1112,7 +1112,7 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
         }
     }
 
-    assert_eq!(units_count, 324);
+    assert_eq!(units_count, 325);
     assert_eq!(silent_count, 6);
     assert_eq!(invalid_count, 4);
 
@@ -1156,12 +1156,13 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
             "O:init", "O:init", "O:medi", "O:fina"
         ))
     );
-    // Pin owner-updated rounded-bow (B/U) and leftward-shin (G/I) positional-form rules.
+    // Pin owner-updated rounded-bow (B/U) and leftward-shin (G/I) positional-form rules,
+    // plus U182C_MED1_SS (`Gx:medi`), U1830_FIN2 (`S:fina`), and U1829 (`A:medi I:fina`).
     for gname in ["U182A", "U182A_INIT", "U182A_MEDI"] {
         assert_eq!(
             find_rule(gname).forms.as_ref(),
             Some(&PositionalForms::new(
-                "B:init", "B:init", "B:medi", "U:fina"
+                "U:isol", "B:init", "B:medi", "U:fina"
             )),
             "unexpected forms for '{gname}'"
         );
@@ -1184,7 +1185,7 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
         assert_eq!(
             find_rule(gname).forms.as_ref(),
             Some(&PositionalForms::new(
-                "G:init", "G:init", "G:medi", "I:fina"
+                "I:isol", "G:init", "G:medi", "I:fina"
             )),
             "unexpected forms for '{gname}'"
         );
@@ -1198,6 +1199,26 @@ fn builtin_menk_gb2010_profile_contract_and_invariants() {
             "unexpected forms for '{gname}'"
         );
     }
+    assert_eq!(
+        find_rule("U182C_MED1_SS").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "Gx:init", "Gx:init", "Gx:medi", "Gx:medi"
+        ))
+    );
+    assert_eq!(
+        find_rule("U1830_FIN2").forms.as_ref(),
+        Some(&PositionalForms::uniform("S:fina"))
+    );
+    assert!(!find_rule("U1830_FIN2").probes.is_empty());
+    assert_eq!(
+        find_rule("U1829").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi I:fina",
+            "A:medi G:medi",
+            "A:medi G:medi",
+            "A:medi I:fina",
+        ))
+    );
 
     // Exact canonical JSON serialization round-trip parity with the checked-in file.
     let raw_on_disk = include_str!("../profiles/menk-gb2010.profile.json");
@@ -1389,8 +1410,8 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
     }
 
     assert_eq!(units_count, 726);
-    assert_eq!(silent_count, 15);
-    assert_eq!(invalid_count, 0);
+    assert_eq!(silent_count, 13);
+    assert_eq!(invalid_count, 2);
 
     // Pin critical owner-calibrated & 0.5.0-contract rules across simplex, CV ligature,
     // 3-char ligature, contextual S/Sh variant, Nirugu, MVS/MSC/NNBSP, and ZWJ/ZWNJ rules.
@@ -1470,8 +1491,10 @@ fn builtin_delehi_gb2010_profile_contract_and_invariants() {
         find_rule("uni180A.nirugu_31").forms.as_ref(),
         Some(&PositionalForms::uniform("Nirugu:control"))
     );
+    assert_eq!(find_rule("uni180E.mvs").kind, RuleKind::Invalid);
     assert_eq!(find_rule("uni180E.mvs_00").kind, RuleKind::Silent);
-    assert_eq!(find_rule("uni180F.msc").kind, RuleKind::Silent);
+    assert_eq!(find_rule("uni180F.msc").kind, RuleKind::Invalid);
+    assert_eq!(find_rule("uni180F.msc_00").kind, RuleKind::Silent);
     assert_eq!(find_rule("uni202F.msc").kind, RuleKind::Silent);
     assert_eq!(find_rule("zero_width_joiner").kind, RuleKind::Silent);
     assert_eq!(find_rule("zero_width_non_joiner").kind, RuleKind::Silent);
@@ -2314,6 +2337,14 @@ fn builtin_baiti_profile_contract_and_invariants() {
         ))
     );
     assert_eq!(
+        find_by_gname("uni1828.finavar3")
+            .probes
+            .iter()
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ᠨ\u{180B}\u{200D}\u{180E}ᠠ"]
+    );
+    assert_eq!(
         find_by_gname("uni1822.var1").forms.as_ref(),
         Some(&PositionalForms::new(
             "I:isol", "G:init", "G:medi", "I:fina",
@@ -2733,20 +2764,22 @@ const fn utn(unit: WrittenUnit, pos: UnitPosition) -> PositionedWrittenUnit {
     PositionedWrittenUnit::new(unit, pos)
 }
 
-/// Verify all 45 `MenkShape` variants and all 236 Menk PUA codepoints (`U+E264..=U+E34F`),
-/// confirming `39` `only_init`, `48` `only_fina`, `mongol-norm 0.5.0` normalization, and
+/// Verify all 46 `MenkShape` variants and all 236 Menk PUA codepoints (`U+E264..=U+E34F`),
+/// confirming `39` `only_init`, `48` `only_fina`, `mongol-norm 0.6.0` normalization, and
 /// clean shaping through `Shaper::builtin_menk_pua()`.
 ///
-/// 校验全部 45 种 `MenkShape` 基础字形与全部 236 个蒙科立码位（`U+E264..=U+E34F`）的一致性、
-/// 首尾约束计数（`39` `only_init`、`48` `only_fina`）、`mongol-norm 0.5.0` 可归一化性，以及
+/// 校验全部 46 种 `MenkShape` 基础字形与全部 236 个蒙科立码位（`U+E264..=U+E34F`）的一致性、
+/// 首尾约束计数（`39` `only_init`、`48` `only_fina`）、`mongol-norm 0.6.0` 可归一化性，以及
 /// `Shaper::builtin_menk_pua()` 的完整塑形表现。
 #[test]
-fn all_236_menk_codepoints_and_45_shapes_are_consistent() {
-    assert_eq!(MenkShape::ALL.len(), 45);
+fn all_236_menk_codepoints_and_46_shapes_are_consistent() {
+    assert_eq!(MenkShape::ALL.len(), 46);
     for &shape in MenkShape::ALL {
         assert!(!shape.name().is_empty());
     }
     assert_eq!(MenkShape::Nirugu.name(), "Nirugu");
+    assert_eq!(MenkShape::Hr.name(), "Hr");
+    assert_eq!(MenkShape::Hr_FINA.name(), "Hr_FINA");
     assert!(menk_pua::menk_char_shapes('\u{E23E}').is_none());
     for pos in [
         mongol_norm::Position::Isol,
@@ -2935,8 +2968,9 @@ fn menk_pua_dynamic_aa_and_subchain_splitting() {
 
 /// Exhaustively verify all 236 Menk PUA letter codepoints (`U+E264..=U+E34F`) followed by each
 /// `MenkShape::Aa` codepoint (`U+E269`, `U+E26A`, `U+E274`): `Aa` detaches as `Aa:isol` iff
-/// `is_menk_char_only_fina(ch)` or the trailing shape is `G` / `B` / `K` (90 codepoints), and
-/// joins as `Aa:fina` otherwise (146 codepoints), plus explicit spot checks.
+/// `is_menk_char_only_fina(ch)` or the trailing shape is a bowed consonant
+/// (`G` / `B` / `K` / `P` / `F` / `Gx`, 105 codepoints), and joins as `Aa:fina` otherwise
+/// (131 codepoints), plus explicit spot checks.
 #[test]
 fn menk_pua_exhaustive_236_char_aa_split_partition() {
     let shaper = Shaper::builtin_menk_pua();
@@ -2955,7 +2989,14 @@ fn menk_pua_exhaustive_236_char_aa_split_partition() {
         let expected_split = menk_pua::is_menk_char_only_fina(ch)
             || matches!(
                 shapes.last(),
-                Some(MenkShape::G | MenkShape::B | MenkShape::K)
+                Some(
+                    MenkShape::G
+                        | MenkShape::B
+                        | MenkShape::K
+                        | MenkShape::P
+                        | MenkShape::F
+                        | MenkShape::Gx
+                )
             );
         if expected_split {
             split_count += 1;
@@ -2993,8 +3034,8 @@ fn menk_pua_exhaustive_236_char_aa_split_partition() {
     }
 
     assert_eq!(total_count, 236);
-    assert_eq!(split_count, 90);
-    assert_eq!(join_count, 146);
+    assert_eq!(split_count, 105);
+    assert_eq!(join_count, 131);
 
     // Explicit spot checks for non-only_fina open-spine joins vs shared-shape only_fina splits.
     let spot_cases: &[(&str, Vec<PositionedWrittenUnit>)] = &[
@@ -7953,4 +7994,494 @@ fn utn57_comprehensive_parity_with_mongol_norm_rule_and_font_shapers() {
         "trailing MVS must detach as U+202F, got {:?}",
         trailing_mvs.value
     );
+}
+
+/// Regression tests for built-in profile bugfixes and `mongol-norm 0.6.0` alignment across
+/// `baiti`, `oyun-gb2010`, `menk-gb2010`, `noto-1x`, `delehi-gb2010`, and `utn57`.
+#[test]
+fn builtin_profiles_v06_bugfix_and_alignment_regressions() {
+    use mongol_font_shaper::profile::parse_positioned_unit_list;
+
+    // 1. Baiti: fixed bowl, GL, Gx+I, G+O, init O:medi, isol I:isol, and AG.medi rules.
+    let baiti = FontProfile::builtin_baiti();
+    let baiti_by_probe = |text: &str| {
+        baiti
+            .rules
+            .iter()
+            .find(|r| r.probes.iter().any(|p| p.text == text))
+            .unwrap_or_else(|| panic!("missing baiti rule for probe {text:?}"))
+    };
+    assert_eq!(
+        baiti_by_probe("ᠰᠠᠥ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "U:isol", "B:init", "B:medi", "U:fina",
+        ))
+    );
+    assert_eq!(
+        baiti_by_probe("ᠡᠭ\u{180D}ᠯᠡ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "G:init L:medi",
+            "G:init L:medi",
+            "G:medi L:medi",
+            "G:medi L:medi",
+        ))
+    );
+    assert_eq!(
+        baiti_by_probe("ᠰᠠᠬ\u{180B}ᠢ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "Gx:init I:fina",
+            "Gx:init I:fina",
+            "Gx:medi I:fina",
+            "Gx:medi I:fina",
+        ))
+    );
+    assert_eq!(
+        baiti_by_probe("ᠰᠠᠭ\u{180B}ᠢ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "Gx:init I:fina",
+            "Gx:init I:fina",
+            "Gx:medi I:fina",
+            "Gx:medi I:fina",
+        ))
+    );
+    assert_eq!(
+        baiti_by_probe("ᠭᠦ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "G:init O:fina",
+            "G:init O:medi",
+            "G:medi O:medi",
+            "G:medi O:fina",
+        ))
+    );
+    assert_eq!(
+        baiti_by_probe("ᠩ").forms.as_ref(),
+        Some(&PositionalForms::new(
+            "A:medi I:fina",
+            "A:medi G:medi",
+            "A:medi G:medi",
+            "A:medi I:fina",
+        ))
+    );
+
+    // Synthetic Baiti shaping on hudum.otf for the concrete reproducers.
+    let mut synth_baiti = FontProfile::builtin_utn57();
+    synth_baiti.id = "baiti-bugfix-synth".to_owned();
+    for rule in &mut synth_baiti.rules {
+        if rule
+            .glyph_names
+            .iter()
+            .any(|n| n == "u1825.U.fina" || n == "u1825.Ue.fina")
+        {
+            rule.forms = baiti_by_probe("ᠰᠠᠥ").forms.clone();
+        } else if rule.glyph_names.iter().any(|n| n == "u182D_182F.GL.medi") {
+            rule.forms = baiti_by_probe("ᠡᠭ\u{180D}ᠯᠡ").forms.clone();
+        } else if rule.glyph_names.iter().any(|n| n == "u1829.AG.medi") {
+            rule.forms = baiti_by_probe("ᠩ").forms.clone();
+        }
+    }
+    let baiti_sh = Shaper::from_bytes(hudum_bytes(), 0, &synth_baiti).unwrap();
+    for (word, expected_units) in [
+        ("ᠰᠠᠥ", "S+A+U"),
+        ("ᠪ\u{180B}ᠥ", "U\u{180B}U"),
+        ("ᠴᠢᠭᠯᠡᠯ", "Ch+I+G+L+A+L"),
+    ] {
+        let u = baiti_sh.shape_units_str(word).unwrap();
+        assert_eq!(u.diagnostics.normalization_error_count, 0, "{word:?}");
+        assert_eq!(u.value, expected_units, "{word:?}");
+    }
+    let lone_ng = baiti_sh.shape_positioned("ᠩ").unwrap();
+    assert_eq!(lone_ng.diagnostics.chain_break_count, 1);
+    assert_eq!(
+        lone_ng.value,
+        vec![
+            utn(WrittenUnit::A, UnitPosition::Medi),
+            utn(WrittenUnit::I, UnitPosition::Fina),
+        ]
+    );
+
+    // 2. Oyun GB2010: `ht_he0`/`ht_he3`/`ht_ge0`/`ht_ge3` use `G:medi` in `medi`/`fina`,
+    //    `ha2.*`/`ga2.*` use `I:isol`, and `uni1829`/`ng0.*` use `A:medi I:fina`.
+    let oyun = FontProfile::builtin_oyun_gb2010();
+    let oyun_by_name = |name: &str| {
+        oyun.rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == name))
+            .unwrap_or_else(|| panic!("missing oyun rule {name}"))
+    };
+    for name in ["ht_he0", "ht_he3", "ht_ge0", "ht_ge3"] {
+        assert_eq!(
+            oyun_by_name(name).forms.as_ref(),
+            Some(&PositionalForms::new(
+                "G:init A:medi Aa:fina",
+                "G:init A:medi Aa:fina",
+                "G:medi A:medi Aa:fina",
+                "G:medi A:medi Aa:fina",
+            )),
+            "oyun {name} must use G:medi in medi/fina"
+        );
+    }
+    for name in [
+        "ha2.isol", "ha2.init", "ha2.medi", "ga2.isol", "ga2.init", "ga2.medi",
+    ] {
+        assert_eq!(
+            oyun_by_name(name).forms.as_ref().map(|f| f.isol.as_str()),
+            Some("I:isol")
+        );
+    }
+    for name in ["uni1829", "ng0.isol", "ng0.init", "ng0.medi"] {
+        assert_eq!(
+            oyun_by_name(name).forms.as_ref(),
+            Some(&PositionalForms::new(
+                "A:medi I:fina",
+                "A:medi G:medi",
+                "A:medi G:medi",
+                "A:medi I:fina",
+            ))
+        );
+    }
+    let mut synth_oyun = FontProfile::builtin_utn57();
+    synth_oyun.id = "oyun-bugfix-synth".to_owned();
+    for rule in &mut synth_oyun.rules {
+        if rule.glyph_names.iter().any(|n| n == "u182D_1821.GE.medi") {
+            rule.forms = oyun_by_name("ht_ge0").forms.clone();
+        }
+    }
+    let oyun_sh = Shaper::from_bytes(hudum_bytes(), 0, &synth_oyun).unwrap();
+    for word in ["ᠦᠭᠡ", "ᠬᠥᠬᠡ", "ᠪᠥᠭᠡ", "ᠡᠬᠡ"] {
+        let u = oyun_sh.shape_units(word).unwrap();
+        assert!(
+            u.diagnostics.is_clean(),
+            "oyun {word:?}: {:?}",
+            u.diagnostics
+        );
+    }
+
+    // 3. Menk GB2010: `U182C_MED1_SS` (`Gx:medi`) and `U1830_FIN2` (`S:fina`).
+    let menk = FontProfile::builtin_menk_gb2010();
+    assert!(menk.description.contains("335 rules"));
+    let menk_by_name = |name: &str| {
+        menk.rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == name))
+            .unwrap_or_else(|| panic!("missing menk rule {name}"))
+    };
+    let mut synth_menk = FontProfile::builtin_utn57();
+    synth_menk.id = "menk-bugfix-synth".to_owned();
+    for rule in &mut synth_menk.rules {
+        if rule.glyph_names.iter().any(|n| n == "u182C.Gx.medi") {
+            rule.forms = menk_by_name("U182C_MED1_SS").forms.clone();
+        } else if rule.glyph_names.iter().any(|n| n == "u1830.S.fina") {
+            rule.forms = menk_by_name("U1830_FIN2").forms.clone();
+        }
+    }
+    let menk_sh = Shaper::from_bytes(hudum_bytes(), 0, &synth_menk).unwrap();
+    assert_eq!(
+        menk_sh.shape_units_str("ᠰᠬ\u{180F}ᠡᠯ").unwrap().value,
+        "S+Gx+A+L"
+    );
+    assert_eq!(menk_sh.shape_units_str("ᠠᠰ").unwrap().value, "A+A+S");
+
+    // 4. Noto 1.x: 0 pre-expansion E1-E9 rules remaining and accurate 517-rule description.
+    let noto = FontProfile::builtin_noto_1x();
+    assert!(noto.description.contains("517 rules"));
+    assert!(!noto.description.contains("521 rules"));
+    for rule in &noto.rules {
+        let Some(forms) = &rule.forms else {
+            continue;
+        };
+        for spec in [&forms.isol, &forms.init, &forms.medi, &forms.fina] {
+            let units = parse_positioned_unit_list(spec).unwrap();
+            for u in &units {
+                assert!(
+                    !matches!(
+                        (u.unit, u.position),
+                        (WrittenUnit::A, UnitPosition::Isol)
+                            | (WrittenUnit::B2, _)
+                            | (WrittenUnit::Cr, _)
+                            | (WrittenUnit::Dd, _)
+                            | (WrittenUnit::H, UnitPosition::Medi)
+                            | (WrittenUnit::Hx, UnitPosition::Medi)
+                            | (WrittenUnit::G, UnitPosition::Fina)
+                    ),
+                    "noto-1x rule {:?} still contains pre-expansion unit {u:?}",
+                    rule.glyph_names
+                );
+            }
+            for pair in units.windows(2) {
+                let is_bow = matches!(
+                    pair[0].unit,
+                    WrittenUnit::B
+                        | WrittenUnit::P
+                        | WrittenUnit::F
+                        | WrittenUnit::G
+                        | WrittenUnit::Gx
+                        | WrittenUnit::K2
+                );
+                assert!(
+                    !(is_bow && pair[1] == utn(WrittenUnit::Aa, UnitPosition::Fina)),
+                    "noto-1x rule {:?} still contains pre-expansion bowed+Aa: {spec}",
+                    rule.glyph_names
+                );
+            }
+        }
+    }
+
+    // 5. Delehi GB2010: `uni180E.mvs` & `uni180F.msc` are `Invalid` while `_00` counterparts stay `Silent`.
+    let delehi = FontProfile::builtin_delehi_gb2010();
+    let delehi_by_name = |name: &str| {
+        delehi
+            .rules
+            .iter()
+            .find(|r| r.glyph_names.iter().any(|n| n == name))
+            .unwrap_or_else(|| panic!("missing delehi rule {name}"))
+    };
+    let mut synth_delehi = FontProfile::builtin_utn57();
+    synth_delehi.id = "delehi-control-synth".to_owned();
+    for rule in &mut synth_delehi.rules {
+        if rule.glyph_names.iter().any(|n| n == "u180F.FVS4") {
+            rule.kind = delehi_by_name("uni180F.msc").kind.clone();
+            rule.forms = None;
+        } else if rule.glyph_names.iter().any(|n| n == "u180E.MVS.valid") {
+            rule.kind = delehi_by_name("uni180E.mvs_00").kind.clone();
+            rule.forms = None;
+        }
+    }
+    let delehi_sh = Shaper::from_bytes(hudum_bytes(), 0, &synth_delehi).unwrap();
+    assert!(delehi_sh
+        .normalize_text("ᠪᠠᠶᠢᠨ\u{180E}ᠠ")
+        .unwrap()
+        .diagnostics
+        .is_clean());
+    assert_eq!(
+        delehi_sh
+            .normalize_text("ᠠ\u{180F}")
+            .unwrap()
+            .diagnostics
+            .invalid_glyph_count,
+        1
+    );
+
+    // 6. UTN #57: description updated to mongol-norm 0.6.0, 644 rules preserved.
+    let utn57 = FontProfile::builtin_utn57();
+    assert_eq!(utn57.rules.len(), 644);
+    assert!(utn57.description.contains("mongol-norm 0.6.0"));
+    assert!(!utn57.description.contains("mongol-norm 0.5.2"));
+}
+
+/// Regression test for `MenkPua` `Hr` vs `Hr_FINA` split and `P`/`F`/`Gx` + `Aa` detachment
+/// under `mongol-norm 0.6.0`.
+#[test]
+fn menk_pua_hr_split_and_bowed_aa_detachment_regressions() {
+    let shaper = Shaper::builtin_menk_pua();
+
+    // Short-hook `Hr` (`U+E347`) in final position emits `Hr:medi` (open short hook),
+    // whereas long-tailed `Hr_FINA` (`U+E346`) emits `Hr:fina` cleanly.
+    let short_hook_fina = shaper.shape_positioned("\u{E267}\u{E347}").unwrap();
+    assert_eq!(
+        short_hook_fina.value,
+        vec![
+            utn(WrittenUnit::A, UnitPosition::Init),
+            utn(WrittenUnit::Hr, UnitPosition::Medi),
+        ]
+    );
+    assert_eq!(short_hook_fina.diagnostics.chain_break_count, 1);
+
+    let long_tail_fina = shaper.shape_positioned("\u{E267}\u{E346}").unwrap();
+    assert_eq!(
+        long_tail_fina.value,
+        vec![
+            utn(WrittenUnit::A, UnitPosition::Init),
+            utn(WrittenUnit::Hr, UnitPosition::Fina),
+        ]
+    );
+    assert!(long_tail_fina.diagnostics.is_clean());
+    assert_eq!(
+        shaper.shape_units_str("\u{E267}\u{E346}").unwrap().value,
+        "A+Hr"
+    );
+
+    // `U+E345` (`[A_INIT, Hr]`) and `U+E34B` (`[L_INIT, Hr]`) use short-hook `Hr:medi`.
+    let a_hr = shaper.shape_positioned("\u{E345}\u{E268}").unwrap();
+    assert!(a_hr.diagnostics.is_clean());
+    assert_eq!(
+        a_hr.value,
+        vec![
+            utn(WrittenUnit::A, UnitPosition::Init),
+            utn(WrittenUnit::Hr, UnitPosition::Medi),
+            utn(WrittenUnit::A, UnitPosition::Fina),
+        ]
+    );
+
+    // Bowed `P`/`F`/`Gx` followed by bare `Aa` (`U+E269`) detach `Aa` as `Aa:isol`
+    // without synthesizing an extra medial `A` tooth under `mongol-norm 0.6.0` E8.
+    for (input, expected_pos, expected_units) in [
+        (
+            "\u{E2C8}\u{E269}",
+            vec![
+                utn(WrittenUnit::P, UnitPosition::Init),
+                utn(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+            "P+Mvs+Aa",
+        ),
+        (
+            "\u{E32D}\u{E269}",
+            vec![
+                utn(WrittenUnit::F, UnitPosition::Init),
+                utn(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+            "F+Mvs+Aa",
+        ),
+        (
+            "\u{E2D1}\u{E269}",
+            vec![
+                utn(WrittenUnit::Gx, UnitPosition::Init),
+                utn(WrittenUnit::Aa, UnitPosition::Isol),
+            ],
+            "Gx+Mvs+Aa",
+        ),
+    ] {
+        let pos = shaper.shape_positioned(input).unwrap();
+        assert_eq!(pos.value, expected_pos, "{input:?}");
+        let u = shaper.shape_units_str(input).unwrap();
+        assert_eq!(u.value, expected_units, "{input:?}");
+    }
+}
+
+/// Regression test for `ZCodeShape::Hr`: bare final `Hr` (`U+18A8`) stays short-hook `Hr:medi`,
+/// while `Hr + Tail` (`U+18A8 U+1866`) fuses cleanly to long-tailed `Hr:fina`.
+#[test]
+fn zcode_hr_bare_fina_vs_tail_fusion_regression() {
+    let shaper = Shaper::builtin_zcode();
+
+    // Bare `Hr` at final position without `Tail` -> `[A:init, Hr:medi]` (short hook, unclosed).
+    let bare = shaper.shape_positioned("\u{1865}\u{18A8}").unwrap();
+    assert_eq!(
+        bare.value,
+        vec![
+            utn(WrittenUnit::A, UnitPosition::Init),
+            utn(WrittenUnit::Hr, UnitPosition::Medi),
+        ]
+    );
+    assert_eq!(bare.diagnostics.chain_break_count, 1);
+
+    // `Hr + Tail` -> fuses cleanly to `[A:init, Hr:fina]` (`0` defects).
+    let tailed = shaper.shape_positioned("\u{1865}\u{18A8}\u{1866}").unwrap();
+    assert!(
+        tailed.diagnostics.is_clean(),
+        "ZCode Hr + Tail must be clean: {:?}",
+        tailed.diagnostics
+    );
+    assert_eq!(
+        tailed.value,
+        vec![
+            utn(WrittenUnit::A, UnitPosition::Init),
+            utn(WrittenUnit::Hr, UnitPosition::Fina),
+        ]
+    );
+    assert_eq!(
+        shaper
+            .shape_units_str("\u{1865}\u{18A8}\u{1866}")
+            .unwrap()
+            .value,
+        "A+Hr"
+    );
+}
+
+/// Verify studio HTML export preserves letter `codepoints` (`U+1824`, `U+1826`, `U+1833`)
+/// without dropping them or falling back to bare `gid` fields.
+#[test]
+fn studio_html_export_preserves_letter_codepoints_without_bare_gid() {
+    let bytes = noto_bytes();
+    let mut profile = FontProfile::new("letter-cp-export-test");
+    for (cp, forms) in [
+        (
+            "U+1824",
+            PositionalForms::new("U:isol", "B:init", "B:medi", "U:fina"),
+        ),
+        (
+            "U+1826",
+            PositionalForms::new("U:isol", "B:init", "B:medi", "U:fina"),
+        ),
+        (
+            "U+1833",
+            PositionalForms::new("D:init", "D:init", "D:medi", "D:medi"),
+        ),
+    ] {
+        profile.rules.push(GlyphRuleSpec {
+            kind: RuleKind::Units,
+            forms: Some(forms),
+            glyph_names: Vec::new(),
+            codepoints: vec![cp.to_owned()],
+            probes: Vec::new(),
+            gid: None,
+            review: false,
+            note: String::new(),
+        });
+    }
+
+    let html = render_calibration_html(&bytes, 0, &profile).unwrap();
+    assert!(html.contains("function isHudumExportableCpStr("));
+    assert!(html.contains("const rcps = Array.isArray(c.rcps) ? [...c.rcps] : [];"));
+    for cp in ["U+1824", "U+1826", "U+1833"] {
+        assert!(html.contains(&format!("\"rcps\":[\"{cp}\"]")));
+    }
+
+    // If Node.js is available in the test environment, execute `buildExportProfileResult()`
+    // directly in a VM sandbox (simulating a nameless font where `rnames` is cleared) and
+    // verify all 3 letter `codepoints` round-trip with 0 bare `gid` fields.
+    if let Ok(output) = std::process::Command::new("node")
+        .arg("-e")
+        .arg(
+            r#"
+const fs = require('fs');
+const vm = require('vm');
+const html = fs.readFileSync(0, 'utf8');
+const m = html.match(/<script[^>]*>([\s\S]*?)<\/script>/g);
+const js = m[m.length - 1].replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '');
+const cut = js.indexOf('function buildExportProfileResult()');
+const end = js.indexOf('function focusBrokenGid', cut);
+const helpersStart = js.indexOf('function isPuaCodepointStr');
+const snippet = js.slice(helpersStart, end);
+const cardsMatch = html.match(/const CARDS = (\[[\s\S]*?\]);\n/);
+const metaMatch = html.match(/const PROFILE_META = (\{[\s\S]*?\});\n/);
+const CARDS = JSON.parse(cardsMatch[1]).map(c => ({ ...c, rnames: [] }));
+const PROFILE_META = JSON.parse(metaMatch[1]);
+const ctx = { CARDS, PROFILE_META };
+vm.runInNewContext(snippet + '\nvar RESULT = buildExportProfileResult();', ctx);
+process.stdout.write(JSON.stringify(ctx.RESULT));
+"#,
+        )
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child.stdin.take().unwrap().write_all(html.as_bytes())?;
+            child.wait_with_output()
+        })
+    {
+        assert!(
+            output.status.success(),
+            "node export simulation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let val: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(val["ok"], serde_json::Value::Bool(true));
+        let exported: FontProfile = serde_json::from_value(val["profile"].clone()).unwrap();
+        assert_eq!(exported.rules.len(), 3);
+        let mut cps: Vec<String> = exported
+            .rules
+            .iter()
+            .flat_map(|r| {
+                assert!(
+                    r.gid.is_none(),
+                    "exported letter codepoint rule must not fall back to bare gid: {r:?}"
+                );
+                r.codepoints.clone()
+            })
+            .collect();
+        cps.sort();
+        assert_eq!(cps, vec!["U+1824", "U+1826", "U+1833"]);
+    }
 }
