@@ -3498,6 +3498,8 @@ fn render_calibration_html_with_options(
         schema: &'a str,
         id: &'a str,
         description: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        required_font_fingerprint: Option<String>,
         overrides: &'a [crate::profile::FontOverrideSpec],
         font_fingerprint: String,
     }
@@ -3563,6 +3565,12 @@ fn render_calibration_html_with_options(
         schema: &profile.schema,
         id: &profile.id,
         description: &profile.description,
+        required_font_fingerprint: profile
+            .required_font_fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
         overrides: &profile.overrides,
         font_fingerprint: font_bytes_fingerprint(font_bytes, face_index),
     };
@@ -3802,6 +3810,57 @@ fn render_calibration_html_with_options(
     border-color: var(--m-danger);
     color: var(--m-danger);
   }}
+  button.m-undo-btn {{
+    border-color: var(--m-warn);
+    color: var(--m-warn);
+    font-weight: 600;
+  }}
+  .m-merge-bar {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    border: 1.5px solid var(--m-accent);
+    background: var(--m-input);
+    font-size: 12.5px;
+  }}
+  .m-merge-bar-info {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }}
+  .m-merge-bar-title {{
+    font-weight: 650;
+    color: var(--m-accent);
+  }}
+  .m-merge-chip {{
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--m-accent);
+    background: var(--m-panel);
+    color: var(--m-accent);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }}
+  .m-merge-chip:hover {{
+    border-color: var(--m-danger);
+    color: var(--m-danger);
+  }}
+  .m-merge-bar-hint {{
+    color: var(--m-muted);
+    font-size: 12px;
+  }}
   .m-confirm-bar {{
     display: flex;
     flex-wrap: wrap;
@@ -3817,12 +3876,31 @@ fn render_calibration_html_with_options(
     font-size: 12.5px;
   }}
   .m-status-msg {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     margin-top: 8px;
     padding: 8px 12px;
     border-radius: 6px;
     font-size: 12.5px;
     border: 1px solid var(--m-border);
     background: var(--m-input);
+  }}
+  .m-status-action-btn {{
+    padding: 3px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    border-radius: 5px;
+    border: 1px solid currentColor;
+    background: var(--m-panel);
+    color: inherit;
+    cursor: pointer;
+    flex-shrink: 0;
+  }}
+  .m-status-action-btn:hover {{
+    filter: brightness(1.12);
   }}
   .m-status-msg.is-error {{ border-color: var(--m-danger); color: var(--m-danger); }}
   .m-status-msg.is-ok {{ border-color: var(--m-ok); color: var(--m-ok); }}
@@ -3915,6 +3993,7 @@ fn render_calibration_html_with_options(
   }}
   .m-card.is-review {{ border-color: var(--m-warn); box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.2); }}
   .m-card.is-unmapped {{ border-color: var(--m-danger); box-shadow: 0 0 0 1px rgba(248, 113, 113, 0.25); }}
+  .m-card.is-merge-source {{ border-color: var(--m-accent); box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35); }}
   .m-card-head {{
     display: flex;
     align-items: center;
@@ -3948,9 +4027,53 @@ fn render_calibration_html_with_options(
     font-weight: 600;
   }}
   .m-rejoin-btn:hover {{ background: var(--m-accent); color: #ffffff; }}
+  .m-merge-actions {{
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }}
+  .m-merge-btn {{
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--m-border);
+    background: var(--m-input);
+    color: var(--m-muted);
+    cursor: pointer;
+    font-weight: 600;
+  }}
+  .m-merge-btn:hover {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-merge-btn.is-selected {{
+    border-color: var(--m-accent);
+    background: var(--m-accent);
+    color: #ffffff;
+  }}
+  .m-merge-target-btn {{
+    font-size: 10.5px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--m-ok);
+    background: var(--m-ok);
+    color: #ffffff;
+    cursor: pointer;
+    font-weight: 650;
+  }}
+  .m-merge-target-btn:hover {{ filter: brightness(1.08); }}
+  .m-merge-add-btn {{
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--m-accent);
+    background: var(--m-input);
+    color: var(--m-accent);
+    cursor: pointer;
+    font-weight: 600;
+  }}
+  .m-merge-add-btn:hover {{ background: var(--m-accent); color: #ffffff; }}
   .m-tile-grid {{
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
     gap: 6px;
     padding: 6px;
     background: var(--m-input);
@@ -3968,6 +4091,10 @@ fn render_calibration_html_with_options(
     min-width: 0;
   }}
   .m-member-tile.is-tile-review {{ border-color: var(--m-warn); }}
+  .m-member-tile.is-tile-selected {{
+    border-color: var(--m-accent);
+    box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.35);
+  }}
   .m-tile-top {{
     display: flex;
     align-items: center;
@@ -4024,6 +4151,11 @@ fn render_calibration_html_with_options(
     text-overflow: ellipsis;
     font-family: "Noto Sans Mongolian", "Menk Qagan Tig", "Mongolian Baiti", sans-serif;
   }}
+  .m-tile-actions {{
+    display: flex;
+    gap: 3px;
+    margin-top: auto;
+  }}
   .m-split-btn {{
     font-size: 10px;
     padding: 2px 5px;
@@ -4034,7 +4166,29 @@ fn render_calibration_html_with_options(
     cursor: pointer;
     margin-top: auto;
   }}
+  .m-tile-actions .m-split-btn,
+  .m-tile-actions .m-tile-merge-btn {{
+    flex: 1;
+    min-width: 0;
+    margin-top: 0;
+  }}
   .m-split-btn:hover {{ border-color: var(--m-warn); color: var(--m-warn); }}
+  .m-tile-merge-btn {{
+    font-size: 10px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    border: 1px solid var(--m-border);
+    background: var(--m-input);
+    color: var(--m-muted);
+    cursor: pointer;
+  }}
+  .m-tile-merge-btn:hover {{ border-color: var(--m-accent); color: var(--m-accent); }}
+  .m-tile-merge-btn.is-selected {{
+    border-color: var(--m-accent);
+    background: var(--m-accent);
+    color: #ffffff;
+    font-weight: 600;
+  }}
   .m-svg-box {{
     height: 116px;
     background: var(--m-svg-bg);
@@ -4150,6 +4304,7 @@ fn render_calibration_html_with_options(
     <div class="m-save-actions">
       <button type="button" class="m-save-cta" id="saveBtn">💾 Save / 保存 (⌘S)</button>
       <button type="button" class="m-primary" id="exportBtn">📄 导出 / 复制 JSON</button>
+      <button type="button" class="m-undo-btn m-hidden" id="undoMergeBtn">↩️ 撤销合并 (Undo)</button>
       <button type="button" class="m-danger-btn" id="resetDraftBtn">🗑️ 重置草稿</button>
     </div>
     <span class="m-save-pill" id="saveStatePill">💾 本地进度：未修改</span>
@@ -4174,6 +4329,10 @@ fn render_calibration_html_with_options(
       <option value="400">400 / page</option>
     </select>
     <input type="search" id="searchBox" placeholder="Search #GID, glyph name, unit, U+XXXX, probe / 搜索编号、字形名、单元..." />
+  </div>
+  <div class="m-merge-bar m-hidden" id="mergeModeBar" role="region" aria-label="Merge mode">
+    <div class="m-merge-bar-info" id="mergeBarInfo"></div>
+    <button type="button" class="m-danger-btn" id="cancelMergeBtn">清除选择 / 取消合并 (Esc)</button>
   </div>
   <div class="m-confirm-bar m-hidden" id="resetConfirmBar">
     <span id="resetConfirmText">确认清空所有本地未导出的草稿修改并恢复初始状态？ / Clear all local draft edits and restore initial state?</span>
@@ -4248,6 +4407,10 @@ const prevPageBtn = document.getElementById('prevPageBtn');
 const nextPageBtn = document.getElementById('nextPageBtn');
 const statusMsg = document.getElementById('statusMsg');
 const saveStatePill = document.getElementById('saveStatePill');
+const undoMergeBtn = document.getElementById('undoMergeBtn');
+const mergeModeBar = document.getElementById('mergeModeBar');
+const mergeBarInfo = document.getElementById('mergeBarInfo');
+const cancelMergeBtn = document.getElementById('cancelMergeBtn');
 const resetConfirmBar = document.getElementById('resetConfirmBar');
 const ioDrawer = document.getElementById('ioDrawer');
 const exportSummaryLine = document.getElementById('exportSummaryLine');
@@ -4263,6 +4426,8 @@ let filteredList = [];
 let displayItems = [];
 let statusTimer = null;
 const detachedGids = new Set();
+const mergeSourceGids = new Set();
+let lastMergeUndo = null;
 
 // Capture immutable initial baseline before applying localStorage so diffs and resets are exact.
 const INITIAL_MAP = new Map();
@@ -4331,20 +4496,32 @@ function effectiveBucket(c) {{
   return c.bucket;
 }}
 
-function showBanner(el, msg, tone, autoHideMs) {{
+function showBanner(el, msg, tone, autoHideMs, actionBtn) {{
   if (!msg) {{
     el.className = 'm-status-msg m-hidden';
-    el.textContent = '';
+    el.replaceChildren();
     return;
   }}
   const cls = tone === 'ok' ? 'is-ok' : (tone === 'info' ? 'is-info' : 'is-error');
   el.className = 'm-status-msg ' + cls;
-  el.textContent = msg;
+  el.replaceChildren();
+  const txt = document.createElement('span');
+  txt.textContent = msg;
+  el.appendChild(txt);
+  if (actionBtn && actionBtn.label && typeof actionBtn.onClick === 'function') {{
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'm-status-action-btn';
+    btn.textContent = actionBtn.label;
+    btn.addEventListener('click', actionBtn.onClick);
+    el.appendChild(btn);
+  }}
   if (el === statusMsg) {{
     if (statusTimer) clearTimeout(statusTimer);
     if (autoHideMs && autoHideMs > 0) {{
       statusTimer = setTimeout(() => {{
         statusMsg.className = 'm-status-msg m-hidden';
+        statusMsg.replaceChildren();
       }}, autoHideMs);
     }}
   }}
@@ -4770,11 +4947,301 @@ function derivePositionalFormsJs(spec) {{
   }};
 }}
 
+function updateUndoMergeBtn() {{
+  if (lastMergeUndo) {{
+    undoMergeBtn.className = 'm-undo-btn';
+    undoMergeBtn.textContent = '↩️ 撤销合并 (' + lastMergeUndo.sourceCount + ' → #' + lastMergeUndo.targetGid + ')';
+  }} else {{
+    undoMergeBtn.className = 'm-undo-btn m-hidden';
+    undoMergeBtn.textContent = '↩️ 撤销合并 (Undo)';
+  }}
+}}
+
+function updateMergeBar() {{
+  if (mergeSourceGids.size === 0) {{
+    mergeModeBar.className = 'm-merge-bar m-hidden';
+    mergeBarInfo.replaceChildren();
+    return;
+  }}
+  mergeModeBar.className = 'm-merge-bar';
+  mergeBarInfo.replaceChildren();
+  const sorted = Array.from(mergeSourceGids).sort((a, b) => a - b);
+  const title = document.createElement('span');
+  title.className = 'm-merge-bar-title';
+  title.textContent = '🔗 合并模式 · 已选 ' + sorted.length + ' 个字形：';
+  mergeBarInfo.appendChild(title);
+
+  const maxChips = 6;
+  const shown = sorted.slice(0, maxChips);
+  for (let i = 0; i < shown.length; i++) {{
+    const g = shown[i];
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'm-merge-chip';
+    chip.textContent = '#' + g + ' ×';
+    chip.title = 'Remove GID #' + g + ' from merge selection / 从待合并集合移除 GID #' + g;
+    chip.addEventListener('click', () => {{
+      mergeSourceGids.delete(g);
+      updateMergeBar();
+      renderPage();
+    }});
+    mergeBarInfo.appendChild(chip);
+  }}
+  if (sorted.length > maxChips) {{
+    const more = document.createElement('span');
+    more.className = 'm-badge b-group';
+    more.textContent = '+' + (sorted.length - maxChips) + ' more';
+    mergeBarInfo.appendChild(more);
+  }}
+
+  const hint = document.createElement('span');
+  hint.className = 'm-merge-bar-hint';
+  hint.textContent = '请点击目标卡片上的「✅ 合并到此」继承目标映射，或点击「+ 加入」多选';
+  mergeBarInfo.appendChild(hint);
+}}
+
+function cancelMergeMode() {{
+  if (mergeSourceGids.size === 0) return;
+  mergeSourceGids.clear();
+  updateMergeBar();
+  renderPage();
+}}
+
+function formatMappingSummary(kind, forms) {{
+  if (kind === 'units') {{
+    const f = forms || {{ isol: '', init: '', medi: '', fina: '' }};
+    const vals = [f.isol || '', f.init || '', f.medi || '', f.fina || ''].map(s => s.trim());
+    if (vals[0] && vals.every(v => v === vals[0])) return vals[0];
+    return vals.map(v => v || '∅').join(' / ');
+  }}
+  return kind || 'ignore';
+}}
+
+function mergeGidsIntoTargetState(sourceGids, targetMemberGids, targetLead) {{
+  if (!targetLead) return null;
+  const targetSet = new Set(targetMemberGids);
+  const validSources = Array.from(sourceGids)
+    .filter(g => GID_TO_CARD.has(g) && !targetSet.has(g))
+    .sort((a, b) => a - b);
+  if (validSources.length === 0) return null;
+
+  const affectedSet = new Set(validSources);
+  for (let i = 0; i < targetMemberGids.length; i++) {{
+    if (GID_TO_CARD.has(targetMemberGids[i])) affectedSet.add(targetMemberGids[i]);
+  }}
+  const affectedGids = Array.from(affectedSet).sort((a, b) => a - b);
+  const snapshot = affectedGids.map(g => {{
+    const card = GID_TO_CARD.get(g);
+    const f = card.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+    return {{
+      gid: g,
+      kind: card.kind || 'ignore',
+      forms: {{
+        isol: f.isol || '',
+        init: f.init || '',
+        medi: f.medi || '',
+        fina: f.fina || ''
+      }},
+      review: !!card.review,
+      detached: detachedGids.has(g)
+    }};
+  }});
+
+  const targetKind = targetLead.kind || 'ignore';
+  const tf = targetLead.forms || {{ isol: '', init: '', medi: '', fina: '' }};
+  const targetForms = targetKind === 'ignore'
+    ? {{ isol: '', init: '', medi: '', fina: '' }}
+    : {{
+        isol: tf.isol || '',
+        init: tf.init || '',
+        medi: tf.medi || '',
+        fina: tf.fina || ''
+      }};
+  const targetReview = !!targetLead.review;
+
+  for (let i = 0; i < validSources.length; i++) {{
+    const g = validSources[i];
+    const sc = GID_TO_CARD.get(g);
+    sc.kind = targetKind;
+    sc.forms = {{
+      isol: targetForms.isol,
+      init: targetForms.init,
+      medi: targetForms.medi,
+      fina: targetForms.fina
+    }};
+    sc.review = targetReview;
+    detachedGids.delete(g);
+  }}
+  for (let i = 0; i < targetMemberGids.length; i++) {{
+    detachedGids.delete(targetMemberGids[i]);
+  }}
+
+  lastMergeUndo = {{
+    sourceCount: validSources.length,
+    targetGid: targetLead.gid,
+    targetKind,
+    snapshot
+  }};
+  mergeSourceGids.clear();
+  return {{
+    mergedCount: validSources.length,
+    targetGid: targetLead.gid,
+    targetKind,
+    targetForms
+  }};
+}}
+
+function undoLastMergeState() {{
+  if (!lastMergeUndo || !Array.isArray(lastMergeUndo.snapshot)) return null;
+  const undoRec = lastMergeUndo;
+  for (let i = 0; i < undoRec.snapshot.length; i++) {{
+    const item = undoRec.snapshot[i];
+    const card = GID_TO_CARD.get(item.gid);
+    if (!card) continue;
+    card.kind = item.kind;
+    card.forms = {{
+      isol: item.forms.isol,
+      init: item.forms.init,
+      medi: item.forms.medi,
+      fina: item.forms.fina
+    }};
+    card.review = !!item.review;
+    if (item.detached) {{
+      detachedGids.add(item.gid);
+    }} else {{
+      detachedGids.delete(item.gid);
+    }}
+  }}
+  lastMergeUndo = null;
+  return undoRec;
+}}
+
+function handleUndoLastMerge() {{
+  const undone = undoLastMergeState();
+  if (!undone) return;
+  persistToLocalStorage();
+  updateUndoMergeBtn();
+  updateLedger();
+  recomputeAndRender();
+  showBanner(
+    statusMsg,
+    '↩️ 已撤销合并，恢复 ' + undone.sourceCount + ' 个字形的原始映射与拆出状态。 / Merge undone.',
+    'info',
+    5000
+  );
+}}
+
+function executeMergeIntoTarget(targetMemberGids, targetLead) {{
+  const res = mergeGidsIntoTargetState(mergeSourceGids, targetMemberGids, targetLead);
+  if (!res) {{
+    cancelMergeMode();
+    return;
+  }}
+  persistToLocalStorage();
+  updateMergeBar();
+  updateUndoMergeBtn();
+  updateLedger();
+  recomputeAndRender();
+  const summary = formatMappingSummary(res.targetKind, res.targetForms);
+  const mappingDesc = res.targetKind === 'ignore'
+    ? '（已设为 ignore 并清空映射；ignore 卡片仅在 SVG 轮廓完全一致时自动聚合）'
+    : ('（继承映射 ' + summary + '）');
+  const viewHint = viewMode !== 'grouped' ? ' · 切换至 Grouped View 可聚合显示' : '';
+  showBanner(
+    statusMsg,
+    '🔗 已将 ' + res.mergedCount + ' 个字形并入目标卡片 #' + res.targetGid + mappingDesc + viewHint,
+    'ok',
+    15000,
+    {{ label: '↩️ 撤销合并 (Undo)', onClick: handleUndoLastMerge }}
+  );
+}}
+
+function appendMergeActionButtons(badgeWrap, memberGids, targetLead) {{
+  const actions = document.createElement('span');
+  actions.className = 'm-merge-actions';
+  const inMergeMode = mergeSourceGids.size > 0;
+  const allSelected = memberGids.length > 0 && memberGids.every(g => mergeSourceGids.has(g));
+  const someSelected = memberGids.some(g => mergeSourceGids.has(g));
+
+  if (!inMergeMode) {{
+    const mergeBtn = document.createElement('button');
+    mergeBtn.type = 'button';
+    mergeBtn.className = 'm-merge-btn';
+    mergeBtn.textContent = '🔗 合并';
+    mergeBtn.title = 'Select this card to merge into another card / 选中此卡片，将其并入另一张卡片并继承目标映射';
+    mergeBtn.addEventListener('click', () => {{
+      for (let i = 0; i < memberGids.length; i++) mergeSourceGids.add(memberGids[i]);
+      updateMergeBar();
+      renderPage();
+    }});
+    actions.appendChild(mergeBtn);
+  }} else if (allSelected) {{
+    const selBtn = document.createElement('button');
+    selBtn.type = 'button';
+    selBtn.className = 'm-merge-btn is-selected';
+    selBtn.textContent = '✓ 已选待合并 (点此取消)';
+    selBtn.title = 'Remove this card from merge sources / 取消选中此待合并卡片';
+    selBtn.addEventListener('click', () => {{
+      for (let i = 0; i < memberGids.length; i++) mergeSourceGids.delete(memberGids[i]);
+      updateMergeBar();
+      renderPage();
+    }});
+    actions.appendChild(selBtn);
+  }} else if (someSelected) {{
+    const addRestBtn = document.createElement('button');
+    addRestBtn.type = 'button';
+    addRestBtn.className = 'm-merge-add-btn';
+    addRestBtn.textContent = '+ 全选本组';
+    addRestBtn.addEventListener('click', () => {{
+      for (let i = 0; i < memberGids.length; i++) mergeSourceGids.add(memberGids[i]);
+      updateMergeBar();
+      renderPage();
+    }});
+    const clearPartBtn = document.createElement('button');
+    clearPartBtn.type = 'button';
+    clearPartBtn.className = 'm-merge-btn is-selected';
+    clearPartBtn.textContent = '✓ 取消已选';
+    clearPartBtn.addEventListener('click', () => {{
+      for (let i = 0; i < memberGids.length; i++) mergeSourceGids.delete(memberGids[i]);
+      updateMergeBar();
+      renderPage();
+    }});
+    actions.appendChild(addRestBtn);
+    actions.appendChild(clearPartBtn);
+  }} else {{
+    const targetBtn = document.createElement('button');
+    targetBtn.type = 'button';
+    targetBtn.className = 'm-merge-target-btn';
+    targetBtn.textContent = '✅ 合并到此';
+    targetBtn.title = (targetLead.kind || 'ignore') === 'ignore'
+      ? 'Set selected GID(s) to ignore (unmapped); ignore cards only group when SVG outlines are identical / 将已选字形设为 ignore（未映射）；ignore 卡片仅在同形时聚合'
+      : 'Merge selected GID(s) into this card and inherit its mapping / 将已选字形并入此卡片并继承目标映射';
+    targetBtn.addEventListener('click', () => {{
+      executeMergeIntoTarget(memberGids, targetLead);
+    }});
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'm-merge-add-btn';
+    addBtn.textContent = '+ 加入';
+    addBtn.title = 'Add this card to merge source selection (many-to-1) / 将此卡片加入待合并源集合（支持多选合并）';
+    addBtn.addEventListener('click', () => {{
+      for (let i = 0; i < memberGids.length; i++) mergeSourceGids.add(memberGids[i]);
+      updateMergeBar();
+      renderPage();
+    }});
+    actions.appendChild(targetBtn);
+    actions.appendChild(addBtn);
+  }}
+  badgeWrap.appendChild(actions);
+}}
+
 function syncCardAppearance(cardEl, badgeWrap, c) {{
   badgeWrap.replaceChildren();
   const b = effectiveBucket(c);
+  const isMergeSrc = mergeSourceGids.has(c.gid);
   cardEl.className = 'm-card'
-    + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''));
+    + (b === 'unmapped_hudum' ? ' is-unmapped' : (c.review ? ' is-review' : ''))
+    + (isMergeSrc ? ' is-merge-source' : '');
 
   const bSpan = document.createElement('span');
   if (b === 'mapped_hudum') {{
@@ -4817,6 +5284,7 @@ function syncCardAppearance(cardEl, badgeWrap, c) {{
     }});
     badgeWrap.appendChild(rejoinBtn);
   }}
+  appendMergeActionButtons(badgeWrap, [c.gid], c);
 }}
 
 function buildCardElement(c) {{
@@ -5033,9 +5501,11 @@ function syncGroupCardAppearance(cardEl, badgeWrap, members) {{
   const revCount = members.filter(m => !!m.review).length;
   const anyUnmapped = members.some(m => effectiveBucket(m) === 'unmapped_hudum');
   const anyGsub = members.some(m => !!m.gsub);
+  const anyMergeSrc = members.some(m => mergeSourceGids.has(m.gid));
   cardEl.className = 'm-card is-group'
     + (members.length >= 4 ? ' is-group-wide' : '')
-    + (anyUnmapped ? ' is-unmapped' : (anyReview ? ' is-review' : ''));
+    + (anyUnmapped ? ' is-unmapped' : (anyReview ? ' is-review' : ''))
+    + (anyMergeSrc ? ' is-merge-source' : '');
 
   const gBadge = document.createElement('span');
   gBadge.className = 'm-badge b-group';
@@ -5067,6 +5537,7 @@ function syncGroupCardAppearance(cardEl, badgeWrap, members) {{
     rBadge.textContent = revCount === members.length ? 'Needs Review' : ('Review ' + revCount + '/' + members.length);
     badgeWrap.appendChild(rBadge);
   }}
+  appendMergeActionButtons(badgeWrap, members.map(m => m.gid), members[0]);
 }}
 
 function buildGroupCardElement(group) {{
@@ -5104,8 +5575,11 @@ function buildGroupCardElement(group) {{
     const isSameSvg = Boolean(svgSig && seenSvgs.has(svgSig));
     if (svgSig) seenSvgs.add(svgSig);
 
+    const isTileSel = mergeSourceGids.has(m.gid);
     const tile = document.createElement('div');
-    tile.className = 'm-member-tile' + (m.review ? ' is-tile-review' : '');
+    tile.className = 'm-member-tile'
+      + (m.review ? ' is-tile-review' : '')
+      + (isTileSel ? ' is-tile-selected' : '');
 
     const tTop = document.createElement('div');
     tTop.className = 'm-tile-top';
@@ -5165,6 +5639,9 @@ function buildGroupCardElement(group) {{
     }}
 
     if (members.length > 1) {{
+      const tActions = document.createElement('div');
+      tActions.className = 'm-tile-actions';
+
       const splitBtn = document.createElement('button');
       splitBtn.type = 'button';
       splitBtn.className = 'm-split-btn';
@@ -5176,7 +5653,27 @@ function buildGroupCardElement(group) {{
         recomputeAndRender();
         showBanner(statusMsg, '✂️ 已将 GID #' + m.gid + ' 拆出为独立卡片（可随时点击「🔗 并入同映射组」恢复）。', 'info', 4000);
       }});
-      tile.appendChild(splitBtn);
+      tActions.appendChild(splitBtn);
+
+      const tileMergeBtn = document.createElement('button');
+      tileMergeBtn.type = 'button';
+      tileMergeBtn.className = 'm-tile-merge-btn' + (isTileSel ? ' is-selected' : '');
+      tileMergeBtn.textContent = isTileSel ? '✓ 已选' : '🔗 选';
+      tileMergeBtn.title = isTileSel
+        ? 'Remove GID #' + m.gid + ' from merge sources / 取消选中 GID #' + m.gid
+        : 'Select only GID #' + m.gid + ' to merge into another card / 仅选中 GID #' + m.gid + ' 并入其他卡片';
+      tileMergeBtn.addEventListener('click', () => {{
+        if (mergeSourceGids.has(m.gid)) {{
+          mergeSourceGids.delete(m.gid);
+        }} else {{
+          mergeSourceGids.add(m.gid);
+        }}
+        updateMergeBar();
+        renderPage();
+      }});
+      tActions.appendChild(tileMergeBtn);
+
+      tile.appendChild(tActions);
     }}
 
     tileGrid.appendChild(tile);
@@ -5368,7 +5865,9 @@ function buildGroupCardElement(group) {{
     const nextRev = chk.checked;
     for (const ref of tileReviewRefs) {{
       ref.member.review = nextRev;
-      ref.tile.className = 'm-member-tile' + (nextRev ? ' is-tile-review' : '');
+      ref.tile.className = 'm-member-tile'
+        + (nextRev ? ' is-tile-review' : '')
+        + (mergeSourceGids.has(ref.member.gid) ? ' is-tile-selected' : '');
       ref.revDot.className = nextRev ? 'm-review-dot' : 'm-review-dot m-hidden';
     }}
     syncGroupCardAppearance(card, badgeWrap, members);
@@ -5512,9 +6011,12 @@ function buildExportProfileResult() {{
   const outProfile = {{
     schema: PROFILE_META.schema || 'mongol-font-shaper-profile-v1',
     id: PROFILE_META.id || 'draft',
-    description: PROFILE_META.description || '',
-    rules: exportedRules
+    description: PROFILE_META.description || ''
   }};
+  if (typeof PROFILE_META.required_font_fingerprint === 'string' && PROFILE_META.required_font_fingerprint.trim()) {{
+    outProfile.required_font_fingerprint = PROFILE_META.required_font_fingerprint.trim();
+  }}
+  outProfile.rules = exportedRules;
   if (Array.isArray(PROFILE_META.overrides) && PROFILE_META.overrides.length > 0) {{
     outProfile.overrides = PROFILE_META.overrides;
   }}
@@ -5777,6 +6279,10 @@ function applyImportedJsonText(rawText) {{
         matched++;
       }}
     }}
+    mergeSourceGids.clear();
+    lastMergeUndo = null;
+    updateMergeBar();
+    updateUndoMergeBtn();
     const snap = persistToLocalStorage();
     recomputeAndRender();
     openIoDrawer();
@@ -5814,6 +6320,10 @@ function applyImportedJsonText(rawText) {{
         if (Number.isInteger(n) && GID_TO_CARD.has(n)) detachedGids.add(n);
       }}
     }}
+    mergeSourceGids.clear();
+    lastMergeUndo = null;
+    updateMergeBar();
+    updateUndoMergeBtn();
     const snap = persistToLocalStorage();
     recomputeAndRender();
     openIoDrawer();
@@ -5858,6 +6368,8 @@ document.getElementById('toggleOrient').addEventListener('click', (e) => {{
 
 document.getElementById('saveBtn').addEventListener('click', () => {{ handleExplicitSave(); }});
 document.getElementById('exportBtn').addEventListener('click', () => {{ openIoDrawer(); }});
+undoMergeBtn.addEventListener('click', () => {{ handleUndoLastMerge(); }});
+cancelMergeBtn.addEventListener('click', () => {{ cancelMergeMode(); }});
 document.getElementById('closeIoBtn').addEventListener('click', () => {{ closeIoDrawer(); }});
 ioDrawer.addEventListener('click', (e) => {{
   if (e.target === ioDrawer) closeIoDrawer();
@@ -5902,8 +6414,12 @@ document.getElementById('confirmResetYesBtn').addEventListener('click', () => {{
     }}
   }}
   detachedGids.clear();
+  mergeSourceGids.clear();
+  lastMergeUndo = null;
   try {{ localStorage.removeItem(STORAGE_KEY); }} catch (_e) {{}}
   resetConfirmBar.className = 'm-confirm-bar m-hidden';
+  updateMergeBar();
+  updateUndoMergeBtn();
   updateSavePill(0, '', '');
   recomputeAndRender();
   showBanner(statusMsg, '🗑️ 已清空本地草稿缓存并恢复初始状态。 / Local draft cleared and restored to initial state.', 'info', 4000);
@@ -5917,9 +6433,14 @@ document.addEventListener('keydown', (e) => {{
     handleExplicitSave();
     return;
   }}
-  if (e.key === 'Escape' && !ioDrawer.classList.contains('m-hidden')) {{
-    e.preventDefault();
-    closeIoDrawer();
+  if (e.key === 'Escape') {{
+    if (!ioDrawer.classList.contains('m-hidden')) {{
+      e.preventDefault();
+      closeIoDrawer();
+    }} else if (mergeSourceGids.size > 0) {{
+      e.preventDefault();
+      cancelMergeMode();
+    }}
   }}
 }});
 
@@ -7162,5 +7683,55 @@ mod tests {
                 "missing expected Baiti probe: {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn calibration_html_embeds_merge_controls_and_preserves_required_fingerprint() {
+        let font_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fonts/NotoSansMongolian-Regular.ttf"
+        );
+        let bytes = std::fs::read(font_path).unwrap();
+        let mut profile = generate_draft_profile(&bytes, 0, Some("merge-test")).unwrap();
+
+        // Unpinned profile must omit `required_font_fingerprint` from PROFILE_META JSON.
+        let html_unpinned = render_calibration_html(&bytes, 0, &profile).unwrap();
+        assert!(!html_unpinned.contains("\"required_font_fingerprint\":"));
+
+        // Pinned profile must embed `required_font_fingerprint` in PROFILE_META and preserve it on export.
+        profile.required_font_fingerprint = Some("d8b162c78952816a".to_owned());
+        let html = render_calibration_html(&bytes, 0, &profile).unwrap();
+        assert!(html.contains("\"required_font_fingerprint\":\"d8b162c78952816a\""));
+        assert!(html.contains(
+            "outProfile.required_font_fingerprint = PROFILE_META.required_font_fingerprint.trim()"
+        ));
+
+        // Card Merge & Undo controls.
+        for marker in [
+            "const mergeSourceGids = new Set();",
+            "let lastMergeUndo = null;",
+            "function mergeGidsIntoTargetState(",
+            "function undoLastMergeState(",
+            "id=\"mergeModeBar\"",
+            "id=\"undoMergeBtn\"",
+            "🔗 合并",
+            "✅ 合并到此",
+            "+ 加入",
+            "✓ 已选待合并 (点此取消)",
+            "清除选择 / 取消合并 (Esc)",
+            "↩️ 撤销合并 (Undo)",
+        ] {
+            assert!(
+                html.contains(marker),
+                "expected calibration HTML to contain merge marker: {marker}"
+            );
+        }
+
+        // Strict XSS / CSP / WebView hygiene invariants.
+        assert!(!html.contains(".innerHTML"));
+        assert!(!html.contains("style=\""));
+        assert!(!html.contains("alert("));
+        assert!(!html.contains("confirm("));
+        assert!(!html.contains("prompt("));
     }
 }
