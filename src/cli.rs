@@ -350,20 +350,24 @@ fn cmd_shape(
             lines.join("\n")
         }
         "json" => {
-            let pos = shaper.shape_positioned(&input).map_err(|e| e.to_string())?;
-            let units = shaper.shape_units(&input).map_err(|e| e.to_string())?;
-            let norm = shaper.normalize_text(&input).map_err(|e| e.to_string())?;
+            let all = shaper.shape_all(&input).map_err(|e| e.to_string())?;
             let resp = JsonShapeResponse {
                 font_name: shaper.font_name().to_owned(),
                 profile_id: shaper.profile_id().to_owned(),
-                text: norm.value,
-                units: units.value.iter().map(|u| u.as_str().to_owned()).collect(),
-                positioned: pos
+                text: all.value.normalized,
+                units: all
                     .value
+                    .units
+                    .iter()
+                    .map(|u| u.as_str().to_owned())
+                    .collect(),
+                positioned: all
+                    .value
+                    .positioned
                     .iter()
                     .map(|u| format_positioned_unit(u.unit, u.position))
                     .collect(),
-                diagnostics: norm.diagnostics,
+                diagnostics: all.diagnostics,
             };
             serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())?
         }

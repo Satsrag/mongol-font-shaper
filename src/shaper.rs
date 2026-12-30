@@ -116,6 +116,18 @@ pub struct ShapedOutput<T> {
     pub diagnostics: Diagnostics,
 }
 
+/// All three canonical shaping outputs produced in a single pass by [`Shaper::shape_all`].
+/// [`Shaper::shape_all`] 单次塑形同时产出的三种标准输出。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShapedAll {
+    /// Positioned written units (same payload as [`Shaper::shape_positioned`]) / 带位置字形单元序列。
+    pub positioned: Vec<PositionedWrittenUnit>,
+    /// Canonical written units (same payload as [`Shaper::shape_units`]) / 标准字形单元序列。
+    pub units: Vec<WrittenUnit>,
+    /// Canonical UTN #57 normalized text (same payload as [`Shaper::normalize_text`]) / 标准 UTN #57 规范化文本。
+    pub normalized: String,
+}
+
 /// Glyph-level debug record emitted by [`Shaper::shape_glyphs`].
 /// [`Shaper::shape_glyphs`] 返回的底层单字形调试记录。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,6 +382,53 @@ impl Shaper {
         Ok(self.normalize_with_coverage(&chars, true)?.0)
     }
 
+    /// Single-pass output producing [`ShapedAll`] (`positioned`, `units`, and `normalized`)
+    /// together with [`Diagnostics`] from one shaping pass.
+    ///
+    /// 单次塑形输出：仅执行一次底层塑形，同时产出带位置单元（`positioned`）、标准字形单元
+    /// （`units`）、标准 UTN #57 文本（`normalized`）及完整 [`Diagnostics`] 诊断报告。
+    pub fn shape_all(&self, text: &str) -> Result<ShapedOutput<ShapedAll>, Error> {
+        let chars: Vec<char> = text.chars().collect();
+        let (runs, mut diagnostics, _) = self.runs(&chars, true)?;
+        let mut positioned = Vec::new();
+        let mut units = Vec::new();
+        let mut normalized = String::with_capacity(chars.len() * 3);
+        for run in &runs {
+            match run {
+                Run::Passthrough(s) => normalized.push_str(s),
+                Run::Mongolian {
+                    start,
+                    end,
+                    units: run_units,
+                } => {
+                    positioned.extend_from_slice(run_units);
+                    let fallbacks_before = diagnostics.normalization_error_count;
+                    units.extend(canonical_mongolian_run(*start, run_units, &mut diagnostics));
+                    let record_norm_diag = (diagnostics.normalization_error_count
+                        == fallbacks_before)
+                        .then_some(&mut diagnostics);
+                    normalize_mongolian_run(
+                        &chars,
+                        *start,
+                        *end,
+                        run_units,
+                        &mut normalized,
+                        record_norm_diag,
+                        true,
+                    );
+                }
+            }
+        }
+        Ok(ShapedOutput {
+            value: ShapedAll {
+                positioned,
+                units,
+                normalized,
+            },
+            diagnostics,
+        })
+    }
+
     /// Pool-evaluation helper returning both normalized text / diagnostics and the per-char
     /// `handled` coverage bitmap (with `keep_detail = false` avoiding detail allocations in
     /// corpus-wide detection).
@@ -382,33 +441,20 @@ impl Shaper {
         keep_detail: bool,
     ) -> Result<(ShapedOutput<String>, Vec<bool>), Error> {
         let (runs, mut diagnostics, handled) = self.runs(chars, keep_detail)?;
-        let shaper = utn57_shaper();
         let mut value = String::with_capacity(chars.len() * 3);
         for run in &runs {
             match run {
                 Run::Passthrough(s) => value.push_str(s),
                 Run::Mongolian { start, end, units } => {
-                    match shaper
-                        .normalize_positioned_written_units(units)
-                        .or_else(|_| shaper.normalize_written_units(&plain_units(units)))
-                    {
-                        Ok(normalized) => value.push_str(&normalized),
-                        Err(err) => {
-                            let detail = if keep_detail {
-                                err.to_string()
-                            } else {
-                                String::new()
-                            };
-                            diagnostics.push(
-                                DiagnosticIssue::NormalizationFallback {
-                                    cluster: *start,
-                                    detail,
-                                },
-                                keep_detail,
-                            );
-                            value.extend(&chars[*start..*end]);
-                        }
-                    }
+                    normalize_mongolian_run(
+                        chars,
+                        *start,
+                        *end,
+                        units,
+                        &mut value,
+                        Some(&mut diagnostics),
+                        keep_detail,
+                    );
                 }
             }
         }
@@ -477,6 +523,41 @@ fn canonical_mongolian_run(
                 true,
             );
             shaper.canonical_units(&plain_units(units))
+        }
+    }
+}
+
+fn normalize_mongolian_run(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    units: &[PositionedWrittenUnit],
+    out: &mut String,
+    diagnostics: Option<&mut Diagnostics>,
+    keep_detail: bool,
+) {
+    let shaper = utn57_shaper();
+    match shaper
+        .normalize_positioned_written_units(units)
+        .or_else(|_| shaper.normalize_written_units(&plain_units(units)))
+    {
+        Ok(normalized) => out.push_str(&normalized),
+        Err(err) => {
+            if let Some(diagnostics) = diagnostics {
+                let detail = if keep_detail {
+                    err.to_string()
+                } else {
+                    String::new()
+                };
+                diagnostics.push(
+                    DiagnosticIssue::NormalizationFallback {
+                        cluster: start,
+                        detail,
+                    },
+                    keep_detail,
+                );
+            }
+            out.extend(&chars[start..end]);
         }
     }
 }

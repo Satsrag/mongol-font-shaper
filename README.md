@@ -24,7 +24,8 @@ The **same Unicode codepoint sequence** often renders completely different visua
 2. **Three Canonical Outputs** (powered by `mongol-norm 0.5.2` with `default-features = false, features = ["font"]`):
    - `Vec<PositionedWrittenUnit>` (`Shaper::shape_positioned`) — exact graphic written units with `isol` / `init` / `medi` / `fina` / `control` (`Mvs` / `Nirugu`) positions; explicit `Zwj`/`Zwnj` tokens are never emitted in positioned records, since joining and breaking are encoded directly in positional slots and subchain boundaries per `mongol-norm 0.5.2`;
    - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
-   - `String` (`Shaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`).
+   - `String` (`Shaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`);
+   - `ShapedAll` (`Shaper::shape_all`) — single-pass helper returning `positioned`, `units`, `normalized`, and `diagnostics` together without re-shaping.
 3. **Multi-Font Defect Detection & Corpus Voting (`ShaperPool`)**: Automatically eliminates wrong fonts via `.notdef` (`NotDef`), known invalid-input/error glyphs such as `U+25CC` dotted circles and unconsumed variation selectors (`InvalidGlyph`), boundary and interior positional joining breaks (`ChainPositionBreak`), and unmapped ink glyphs (`UnmappedGlyph`), and locks the exact font of an entire dictionary or book via `ShaperPool::detect_corpus`.
 4. **Profile Pre-Generator & Visual Calibration Studio (`init-map`)**: Pre-generates per-GID ascending `*.profile.json` files from any font—including nameless `post v3.0` `.otf`/`.ttf` black-box fonts via `Shaper::shape_detailed_raw` alignment and cluster-anchored `ShapingProbe`s—with full-font `0..num_glyphs` GID auditing (`audit_font_gids`), an interactive vertical-Mongolian SVG calibration studio (`localStorage` auto-save + `Cmd+S` / `Ctrl+S`), and a zero-dependency `127.0.0.1` local disk-save server (`--serve` / `--port`).
 
@@ -261,6 +262,11 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     // Output 3: Canonical UTN #57 String (preserves mixed CJK/English/punctuation)
     let normalized = shaper.normalize_text("《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57")?;
     println!("Normalized: {}", normalized.value);
+
+    // Or fetch all three outputs in a single shaping pass:
+    let all = shaper.shape_all("ᠮᠣᠩᠭᠣᠯ ᠤᠨ")?;
+    assert_eq!(all.value.positioned, positioned.value);
+    assert_eq!(all.value.units, units.value);
 
     // Multi-font pool detection (including built-in `utn57`, Menksoft PUA & ZCode/Z52)
     let mut pool = ShaperPool::new();

@@ -8485,3 +8485,251 @@ process.stdout.write(JSON.stringify(ctx.RESULT));
         assert_eq!(cps, vec!["U+1824", "U+1826", "U+1833"]);
     }
 }
+
+#[test]
+fn shape_all_matches_individual_outputs_across_builtin_shapers() {
+    use mongol_font_shaper::{ShapedAll, ShapedOutput};
+
+    let assert_parity = |shaper: &Shaper, input: &str| -> ShapedOutput<ShapedAll> {
+        let all = shaper.shape_all(input).unwrap();
+        let pos = shaper.shape_positioned(input).unwrap();
+        let units = shaper.shape_units(input).unwrap();
+        let norm = shaper.normalize_text(input).unwrap();
+
+        assert_eq!(
+            all.value.positioned, pos.value,
+            "positioned mismatch for {input:?}"
+        );
+        assert_eq!(all.value.units, units.value, "units mismatch for {input:?}");
+        assert_eq!(
+            all.value.normalized, norm.value,
+            "normalized mismatch for {input:?}"
+        );
+        assert_eq!(
+            all.diagnostics, norm.diagnostics,
+            "diagnostics mismatch vs normalize_text for {input:?}"
+        );
+        assert_eq!(
+            all.diagnostics, units.diagnostics,
+            "diagnostics mismatch vs shape_units for {input:?}"
+        );
+        all
+    };
+
+    let ref_shaper = utn57_shaper();
+
+    // 1. Built-in UTN #57 shaper (`hudum.otf`)
+    let utn57 = Shaper::builtin_utn57();
+
+    let empty = assert_parity(&utn57, "");
+    assert!(empty.value.positioned.is_empty());
+    assert!(empty.value.units.is_empty());
+    assert!(empty.value.normalized.is_empty());
+    assert!(empty.diagnostics.is_clean());
+
+    // Trailing ZWJ: `positioned` has no explicit `Zwj`, while `units` retains trailing `Zwj`.
+    let trailing_zwj = assert_parity(&utn57, "ᠦᠢ\u{200D}");
+    assert!(trailing_zwj.diagnostics.is_clean());
+    assert_eq!(
+        trailing_zwj.value.positioned,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::O, UnitPosition::Medi),
+            PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Medi),
+            PositionedWrittenUnit::new(WrittenUnit::I, UnitPosition::Medi),
+        ]
+    );
+    assert_eq!(
+        trailing_zwj.value.units,
+        vec![
+            WrittenUnit::A,
+            WrittenUnit::O,
+            WrittenUnit::I,
+            WrittenUnit::I,
+            WrittenUnit::Zwj,
+        ]
+    );
+    assert_eq!(
+        ref_shaper.shape(&trailing_zwj.value.normalized).unwrap(),
+        trailing_zwj.value.units
+    );
+    assert_parity(&utn57, "ᠨᠡ\u{200D}");
+
+    // Leading ZWJ: `units` retains leading `Zwj` while `positioned` starts at `medi` / `fina`.
+    let leading_zwj = assert_parity(&utn57, "\u{200D}ᠯᠡᠬᠦ");
+    assert!(leading_zwj.diagnostics.is_clean());
+    assert_eq!(leading_zwj.value.units.first(), Some(&WrittenUnit::Zwj));
+    assert_eq!(
+        leading_zwj.value.positioned.first(),
+        Some(&PositionedWrittenUnit::new(
+            WrittenUnit::L,
+            UnitPosition::Medi
+        ))
+    );
+    let leading_b = assert_parity(&utn57, "\u{200D}ᠪ");
+    assert_eq!(
+        leading_b.value.units,
+        vec![WrittenUnit::Zwj, WrittenUnit::B]
+    );
+
+    // Chachlag `Aa:isol`: `positioned` omits `Mvs`, while `units` and `normalized` include it.
+    let chachlag = assert_parity(&utn57, "ᠲᠠᠯ\u{180E}ᠠ");
+    assert!(chachlag.diagnostics.is_clean());
+    assert_eq!(
+        chachlag.value.positioned,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::T, UnitPosition::Init),
+            PositionedWrittenUnit::new(WrittenUnit::A, UnitPosition::Medi),
+            PositionedWrittenUnit::new(WrittenUnit::L, UnitPosition::Fina),
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+        ]
+    );
+    assert_eq!(
+        chachlag.value.units,
+        vec![
+            WrittenUnit::T,
+            WrittenUnit::A,
+            WrittenUnit::L,
+            WrittenUnit::Mvs,
+            WrittenUnit::Aa,
+        ]
+    );
+    assert_eq!(chachlag.value.normalized, "ᠲᠠᠯ\u{180E}ᠠ");
+
+    // Visual-equivalence folds (`Zr->Hr`, `G:medi+Zwj->I`, `B:medi+Zwj->U`, interior `Zwnj`,
+    // and `Zwnj + Aa:fina -> Mvs + Aa`).
+    let zr_fold = assert_parity(&utn57, "ᡁᠢ");
+    assert_eq!(
+        zr_fold.value.positioned.first(),
+        Some(&PositionedWrittenUnit::new(
+            WrittenUnit::Zr,
+            UnitPosition::Init
+        ))
+    );
+    assert_eq!(zr_fold.value.units, vec![WrittenUnit::Hr, WrittenUnit::I]);
+
+    let g_fold = assert_parity(&utn57, "ᠠᠭ\u{180C}\u{200D}");
+    assert_eq!(
+        g_fold.value.positioned.last(),
+        Some(&PositionedWrittenUnit::new(
+            WrittenUnit::G,
+            UnitPosition::Medi
+        ))
+    );
+    assert_eq!(
+        g_fold.value.units,
+        vec![WrittenUnit::A, WrittenUnit::A, WrittenUnit::I]
+    );
+
+    let b_fold = assert_parity(&utn57, "ᠠᠪ\u{200D}");
+    assert_eq!(
+        b_fold.value.positioned.last(),
+        Some(&PositionedWrittenUnit::new(
+            WrittenUnit::B,
+            UnitPosition::Medi
+        ))
+    );
+    assert_eq!(
+        b_fold.value.units,
+        vec![WrittenUnit::A, WrittenUnit::A, WrittenUnit::U]
+    );
+
+    let zwnj_break = assert_parity(&utn57, "ᠪ\u{200C}ᠠ");
+    assert_eq!(
+        zwnj_break.value.units,
+        vec![
+            WrittenUnit::U,
+            WrittenUnit::Zwnj,
+            WrittenUnit::A,
+            WrittenUnit::A,
+        ]
+    );
+    let zwnj_aa = assert_parity(&utn57, "ᠪ\u{200C}ᠠ\u{180C}");
+    assert_eq!(
+        zwnj_aa.value.units,
+        vec![WrittenUnit::U, WrittenUnit::Mvs, WrittenUnit::Aa]
+    );
+
+    // Multi-run text with passthrough punctuation/spaces and trailing `U+202F`.
+    let mixed = assert_parity(&utn57, "《ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57");
+    assert!(mixed.diagnostics.is_clean());
+    assert!(mixed.value.normalized.starts_with('《'));
+    assert!(mixed.value.normalized.ends_with("— UTN #57"));
+
+    let trailing_nnbsp = assert_parity(&utn57, "ᠠᠶᠠᠨ\u{202F}");
+    assert_eq!(trailing_nnbsp.diagnostics.invalid_glyph_count, 1);
+    assert_eq!(trailing_nnbsp.diagnostics.chain_break_count, 0);
+    assert!(trailing_nnbsp.value.normalized.ends_with('\u{202F}'));
+    assert_ne!(trailing_nnbsp.value.units.last(), Some(&WrittenUnit::Mvs));
+
+    // Defective inputs (stray invalid FVS & borrowed-medial chain break).
+    let bad_fvs = assert_parity(&utn57, "ᠪ\u{180B}");
+    assert_eq!(bad_fvs.diagnostics.invalid_glyph_count, 1);
+    let borrowed_ng = assert_parity(&utn57, "ᠩ");
+    assert_eq!(borrowed_ng.diagnostics.chain_break_count, 1);
+
+    // 2. Built-in Menksoft PUA shaper (`Shaper::builtin_menk_pua`)
+    let menk_pua = Shaper::builtin_menk_pua();
+    let pua_o_init = assert_parity(&menk_pua, "\u{E286}");
+    assert_eq!(
+        pua_o_init.value.positioned,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::O,
+            UnitPosition::Init
+        )]
+    );
+    assert_eq!(
+        pua_o_init.value.units,
+        vec![WrittenUnit::O, WrittenUnit::Zwj]
+    );
+    let pua_i_init = assert_parity(&menk_pua, "\u{E319}");
+    assert_eq!(
+        pua_i_init.value.units,
+        vec![WrittenUnit::I, WrittenUnit::Zwj]
+    );
+    let pua_zwnj = assert_parity(
+        &menk_pua,
+        "\u{E30F}\u{E2A9}\u{E327}\u{E27E}\u{E2F3}\u{E2AB}\u{E2B5}",
+    );
+    assert!(pua_zwnj.diagnostics.is_clean());
+    assert!(pua_zwnj.value.units.contains(&WrittenUnit::Zwnj));
+    let pua_def = assert_parity(&menk_pua, "\u{E2B5}");
+    assert_eq!(pua_def.diagnostics.chain_break_count, 1);
+    assert_eq!(pua_def.value.units, vec![WrittenUnit::Zwj, WrittenUnit::A]);
+    assert_parity(&menk_pua, "\u{E267}\u{E268}\u{E263}");
+
+    // 3. Built-in ZCode / Z52 shaper (`Shaper::builtin_zcode`)
+    let zcode = Shaper::builtin_zcode();
+    assert_parity(&zcode, "\u{1865}\u{1867}\u{202F}\u{1871}");
+    assert_parity(&zcode, "\u{1865}\u{1867}\u{202F}");
+    let zcode_stray_tail = assert_parity(&zcode, "\u{1866}");
+    assert_eq!(zcode_stray_tail.diagnostics.chain_break_count, 1);
+
+    // 4. CLI `--format json` exercises `shape_all` and preserves the exact JSON schema.
+    let mut stdin = std::io::empty();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let args: Vec<String> = [
+        "shape",
+        "--profile",
+        "utn57",
+        "--format",
+        "json",
+        "ᠦᠢ\u{200D}",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    mongol_font_shaper::cli::run_with_io(&args, &mut stdin, &mut stdout, &mut stderr).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&stdout).unwrap();
+    assert_eq!(
+        json["units"],
+        serde_json::json!(["A", "O", "I", "I", "Zwj"])
+    );
+    assert_eq!(
+        json["positioned"],
+        serde_json::json!(["A:init", "O:medi", "I:medi", "I:medi"])
+    );
+    assert_eq!(json["text"], "ᠠ\u{180B}ᠣᠢ\u{180D}ᠢ\u{180D}\u{200D}");
+    assert_eq!(json["diagnostics"]["chain_break_count"], 0);
+}

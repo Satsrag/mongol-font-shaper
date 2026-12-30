@@ -24,6 +24,7 @@
 //!   1. [`Shaper::shape_positioned`] -> `Vec<PositionedWrittenUnit>` (from `mongol-norm`)
 //!   2. [`Shaper::shape_units`] -> `Vec<WrittenUnit>` (canonicalized to match `mongol_norm::Shaper::shape`)
 //!   3. [`Shaper::normalize_text`] -> Canonical UTN #57 Unicode `String` (preserving spaces, punctuation, digits, CJK, Latin, Cyrillic)
+//!   - Or call [`Shaper::shape_all`] -> [`ShapedAll`] to obtain all three outputs together in one shaping pass.
 //!
 //! - **Multi-Font Detection & Corpus Voting / 多字体错码排除与整本语料投票 ([`ShaperPool`])**:
 //!   Evaluates single inputs ([`ShaperPool::detect_text`]) or entire dictionaries/corpora ([`ShaperPool::detect_corpus`])
@@ -59,7 +60,7 @@ pub use profile::{
     font_bytes_fingerprint, font_fingerprint, FontOverrideSpec, FontProfile, GlyphRuleSpec,
     PositionalForms, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,
 };
-pub use shaper::{utn57_shaper, ShapedGlyphRecord, ShapedOutput, Shaper};
+pub use shaper::{utn57_shaper, ShapedAll, ShapedGlyphRecord, ShapedOutput, Shaper};
 pub use zcode::{is_zcode_nirugu, is_zcode_punctuation, zcode_punctuation, Z52Shape, ZCodeShape};
 
 impl FontProfile {
