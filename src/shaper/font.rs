@@ -17,7 +17,7 @@ use harfrust::{
 };
 
 use super::run::{push_letter, Letter, RunBuilder, Slots, Token};
-use super::{ShapedGlyphRecord, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ};
+use super::{ShapedGlyphRecord, BIRGA, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ};
 use crate::error::{DiagnosticIssue, Error};
 use crate::profile::CompiledGlyph;
 
@@ -239,24 +239,30 @@ fn shape_group<'a>(
     }
 
     // 2. Check whether this group belongs to the current Mongolian run; otherwise close the run
-    //    and pass the slice through verbatim. Pure-format `ZWJ` and `ZWNJ` enter the Mongolian
-    //    run symmetrically regardless of `was_in_mongolian` or `all_silent`: stray leading `ZWNJ`
-    //    before a Mongolian word is absorbed and normalized away symmetrically with trailing
-    //    `ZWNJ`, adjacent letters keep their `joins_left` / `joins_right` state even when a font
-    //    lacks `U+200D` / `U+200C` in `cmap`, and standalone or non-Mongolian `ZWNJ`/`ZWJ` (a run
-    //    with no Mongolian letters) still passes through verbatim when `RunBuilder::flush` sees
-    //    empty `units`. Clusters containing a missing visible letter still pass through.
+    //    and pass the slice through verbatim. Pure-format clusters (`FVS1–FVS4`, `ZWNJ`, `ZWJ` —
+    //    except standardized Birga variation selectors `U+1800 + FVS1–FVS3`, which belong to the
+    //    preceding Birga punctuation) enter the Mongolian run regardless of `was_in_mongolian` or
+    //    `all_silent`: invalid/unconsumed `FVS1–FVS4` still record `InvalidGlyph` / `NotDef` above
+    //    without splitting the cursive word, resetting `JoinGap`, or leaking raw FVS / preceding
+    //    orphan `ZWJ`/`ZWNJ` into `Run::Passthrough` (matching browser `-PDI` rendering); stray
+    //    leading `ZWNJ`/`ZWJ`/`FVS` before a Mongolian word is absorbed and normalized away
+    //    symmetrically with trailing controls; and standalone or non-Mongolian `ZWNJ`/`ZWJ`/`FVS`
+    //    (a run with no Mongolian letters) still passes through verbatim when `RunBuilder::flush`
+    //    sees empty `units`. Clusters containing a missing visible letter still pass through.
     //
-    // 2. 判断该分组是否属于当前蒙文 run；不属于则结束 run 并原样透传。纯格式控制符 `ZWJ` 与
-    //    `ZWNJ` 无论 `was_in_mongolian` 或 `all_silent` 取何值都对称进入蒙文 run：蒙文词前
-    //    多余的前导 `ZWNJ` 会与词尾 `ZWNJ` 一样被吸收并规整掉，即使字体 `cmap` 缺少 `U+200D` /
-    //    `U+200C` 也能保住相邻字母的 `joins_left` / `joins_right` 连写状态；而独立或非蒙文
-    //    上下文中的 `ZWNJ`/`ZWJ`（run 内没有蒙文字母）会在 `RunBuilder::flush` 看到空 `units`
-    //    时继续原样透传。包含缺失可见字母的 cluster 仍原样透传。
+    // 2. 判断该分组是否属于当前蒙文 run；不属于则结束 run 并原样透传。纯格式控制符分组
+    //    （`FVS1–FVS4`、`ZWNJ`、`ZWJ`，但紧跟蒙古文起首符 `U+1800` 的标准 Birga 变体选择符
+    //    `FVS1–FVS3` 除外）无论 `was_in_mongolian` 或 `all_silent` 取何值都进入蒙文 run：
+    //    非法/未被消费的 `FVS1–FVS4` 仍已在上方记录 `InvalidGlyph` / `NotDef`，但不会截断
+    //    连续词、重置 `JoinGap` 或将原始非法 FVS / 前置孤立 `ZWJ`/`ZWNJ` 泄漏到透传文本中
+    //    （与浏览器 `-PDI` 渲染一致）；蒙文词前多余的 `ZWNJ`/`ZWJ`/`FVS` 会与词尾控制符对称地
+    //    被吸收规整；而独立或非蒙文上下文中的 `ZWNJ`/`ZWJ`/`FVS`（run 内没有蒙文字母）会在
+    //    `RunBuilder::flush` 看到空 `units` 时继续原样透传。包含缺失可见字母的 cluster 仍原样透传。
     let pure_format = text.iter().all(|&c| is_format_char(c));
-    let in_run = !pending.is_empty()
-        || (pure_format && matches!(first, ZWJ | ZWNJ))
-        || (all_silent && was_in_mongolian);
+    let is_birga_fvs =
+        matches!(first, FVS1 | FVS2 | FVS3) && group.start > 0 && chars[group.start - 1] == BIRGA;
+    let in_run =
+        !pending.is_empty() || (pure_format && !is_birga_fvs) || (all_silent && was_in_mongolian);
     if !in_run {
         gap.reset();
         builder.passthrough(range);

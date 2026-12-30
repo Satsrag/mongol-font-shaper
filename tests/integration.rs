@@ -5567,9 +5567,10 @@ fn unified_narrow_space_mvs_across_all_engines() {
         "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}ᠤ\u{180B}ᠠ\u{180C}"
     );
 
-    //    - UTN #57 across silent `ZWJ` + `FVS`: `"\u{180E}\u{200D}\u{182D}\u{180C}"`
-    //      (`hudum.otf` flags non-chachlag `MVS` GID #1 as `InvalidGlyph`, while `Shaper` still
-    //      preserves the run cleanly with 0 chain breaks and no detached `U+202F`).
+    //    - UTN #57 run-leading `MVS` before `ZWJ + Fina/Medi`: `"\u{180E}\u{200D}\u{182D}\u{180C}"`
+    //      (`hudum.otf` flags `MVS` GID #1 before `ZWJ` as `InvalidGlyph`, while `drop_stray_mvs`
+    //      drops the useless run-leading `Mvs` before `Fina`/`Medi` so the normalized output has
+    //      neither `U+202F` nor `U+180E`, 0 chain breaks, and round-trips cleanly on `utn57`).
     let zwj_fvs = utn57
         .normalize_text("\u{180E}\u{200D}\u{182D}\u{180C}")
         .unwrap();
@@ -5589,6 +5590,16 @@ fn unified_narrow_space_mvs_across_all_engines() {
         zwj_fvs.diagnostics
     );
     assert!(!zwj_fvs.value.contains('\u{202F}'));
+    assert!(!zwj_fvs.value.contains('\u{180E}'));
+    assert!(
+        utn57
+            .shape_all(&zwj_fvs.value)
+            .unwrap()
+            .diagnostics
+            .is_clean(),
+        "round-trip must be clean: {:?}",
+        zwj_fvs.value
+    );
 
     // 2. Detached `Aa:isol` deduplication on `Engine::ZCode`.
     let zcode_chachlag = "\u{1865}\u{186A}\u{1870}\u{202F}\u{1868}";
@@ -8082,7 +8093,9 @@ fn builtin_profiles_v06_bugfix_and_alignment_regressions() {
     let baiti_sh = Shaper::from_bytes(hudum_bytes(), 0, &synth_baiti).unwrap();
     for (word, expected_units) in [
         ("ᠰᠠᠥ", "S+A+U"),
-        ("ᠪ\u{180B}ᠥ", "U\u{180B}U"),
+        // Invalid `FVS1` stays inside the Mongolian run (preserving `InvalidGlyph` diagnostics
+        // without splitting the cursive word into two runs with a leaked `\u{180B}`).
+        ("ᠪ\u{180B}ᠥ", "B+U"),
         ("ᠴᠢᠭᠯᠡᠯ", "Ch+I+G+L+A+L"),
     ] {
         let u = baiti_sh.shape_units_str(word).unwrap();
@@ -8732,4 +8745,269 @@ fn shape_all_matches_individual_outputs_across_builtin_shapers() {
     );
     assert_eq!(json["text"], "ᠠ\u{180B}ᠣᠢ\u{180D}ᠢ\u{180D}\u{200D}");
     assert_eq!(json["diagnostics"]["chain_break_count"], 0);
+}
+
+/// Regression tests verifying that:
+/// 1. Invalid/unconsumed `FVS1–FVS4` (leading, interior, or trailing) stay inside the Mongolian
+///    run without splitting cursive words, resetting `JoinGap`, or leaking raw FVS / preceding
+///    orphan `ZWJ`/`ZWNJ` into `normalized`, while still reporting `DiagnosticIssue::InvalidGlyph`;
+/// 2. Standardized Birga variation sequences (`᠀ + FVS1–FVS3`, both standalone and directly
+///    preceding a Mongolian word) pass through verbatim without losing their FVS;
+/// 3. Run-leading `Mvs` is preserved before `Init` / `Isol` / `Nirugu` (standalone case suffixes
+///    and mixed-script `1990 ᠣᠨ` / `《ᠮᠣᠩᠭᠣᠯ》 ᠤᠨ` / `ba ᠳᠤ᠌`), while dropped cleanly before
+///    `Medi` / `Fina` so `normalized` round-trips cleanly through `Shaper::builtin_utn57()`.
+#[test]
+fn invalid_fvs_in_run_birga_guard_and_leading_mvs_before_medi_fina() {
+    let utn57 = Shaper::builtin_utn57();
+    let rule = utn57_shaper();
+
+    // 1. Garbage prefix (`ZWJ + ZWJ + FVS3 + FVS1 + MVS + ZWJ + N + MVS + A`):
+    //    no leaked prefix, no leading `Mvs`, `InvalidGlyph` preserved, clean `utn57` round-trip.
+    let garbage = utn57
+        .shape_all("\u{200D}\u{200D}\u{180D}\u{180B}\u{180E}\u{200D}\u{1828}\u{180E}\u{1820}")
+        .unwrap();
+    assert!(!garbage.diagnostics.is_clean());
+    assert_eq!(garbage.diagnostics.invalid_glyph_count, 3);
+    assert_eq!(garbage.diagnostics.chain_break_count, 0);
+    assert_eq!(
+        garbage.value.positioned,
+        vec![
+            PositionedWrittenUnit::new(WrittenUnit::N, UnitPosition::Fina),
+            PositionedWrittenUnit::new(WrittenUnit::Aa, UnitPosition::Isol),
+        ]
+    );
+    assert_eq!(
+        garbage.value.units,
+        vec![
+            WrittenUnit::Zwj,
+            WrittenUnit::N,
+            WrittenUnit::Mvs,
+            WrittenUnit::Aa,
+        ]
+    );
+    assert_eq!(garbage.value.normalized, "\u{200D}ᠨ\u{180B}\u{180E}ᠠ");
+    assert_eq!(
+        rule.shape(&garbage.value.normalized).unwrap(),
+        garbage.value.units
+    );
+    let garbage_rt = utn57.shape_all(&garbage.value.normalized).unwrap();
+    assert!(
+        garbage_rt.diagnostics.is_clean(),
+        "round-trip of normalized garbage-prefix tail must be clean: {:?}",
+        garbage_rt.diagnostics
+    );
+    assert_eq!(garbage_rt.value, garbage.value);
+
+    // 1b. Leading bare invalid FVSes before a Mongolian run (`\u{180B}\u{180B}\u{180B}\u{202F}ᠡ`)
+    //     and leading `ZWJ + invalid FVS` before a letter (`\u{200D}\u{180D}\u{180B}ᠠ`).
+    let leading_fvs = utn57
+        .shape_all("\u{180B}\u{180B}\u{180B}\u{202F}ᠡ")
+        .unwrap();
+    assert_eq!(leading_fvs.diagnostics.invalid_glyph_count, 3);
+    assert_eq!(leading_fvs.diagnostics.chain_break_count, 0);
+    assert_eq!(
+        leading_fvs.value.units,
+        vec![WrittenUnit::Mvs, WrittenUnit::Aa]
+    );
+    assert_eq!(leading_fvs.value.normalized, "\u{180E}ᠠ");
+    assert!(utn57
+        .shape_all(&leading_fvs.value.normalized)
+        .unwrap()
+        .diagnostics
+        .is_clean());
+
+    let zwj_fvs_a = utn57.shape_all("\u{200D}\u{180D}\u{180B}ᠠ").unwrap();
+    assert_eq!(zwj_fvs_a.diagnostics.invalid_glyph_count, 2);
+    assert_eq!(zwj_fvs_a.diagnostics.chain_break_count, 0);
+    assert_eq!(
+        zwj_fvs_a.value.positioned,
+        vec![PositionedWrittenUnit::new(
+            WrittenUnit::A,
+            UnitPosition::Fina
+        )]
+    );
+    assert_eq!(
+        zwj_fvs_a.value.units,
+        vec![WrittenUnit::Zwj, WrittenUnit::A]
+    );
+    assert_eq!(zwj_fvs_a.value.normalized, "\u{200D}ᠠ\u{180C}");
+    assert_eq!(
+        rule.shape(&zwj_fvs_a.value.normalized).unwrap(),
+        zwj_fvs_a.value.units
+    );
+    assert!(utn57
+        .shape_all(&zwj_fvs_a.value.normalized)
+        .unwrap()
+        .diagnostics
+        .is_clean());
+
+    // 2. Interior & trailing invalid FVS stay in one cursive run, keep `InvalidGlyph`, produce
+    //    0 spurious `ChainPositionBreak`s, match `mongol_norm::Shaper::shape(&normalized)`, and
+    //    round-trip cleanly and idempotently.
+    for (input, expected_units, expected_norm) in [
+        (
+            "ᠠ\u{180D}ᠪ",
+            vec![WrittenUnit::A, WrittenUnit::A, WrittenUnit::B],
+            "ᠠ\u{180B}ᠠᠪ",
+        ),
+        (
+            "ᠪ\u{180B}ᠥ",
+            vec![WrittenUnit::B, WrittenUnit::Ue],
+            "ᠪᠥ\u{180B}",
+        ),
+        ("ᠪ\u{180B}", vec![WrittenUnit::U], "ᠤ\u{180B}"),
+        ("ᠳ\u{180D}", vec![WrittenUnit::D], "ᠳ"),
+    ] {
+        let out = utn57.shape_all(input).unwrap();
+        assert_eq!(
+            out.diagnostics.invalid_glyph_count, 1,
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(
+            out.diagnostics.chain_break_count, 0,
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_eq!(out.value.units, expected_units, "{input:?}");
+        assert_eq!(out.value.normalized, expected_norm, "{input:?}");
+        assert_eq!(
+            rule.shape(&out.value.normalized).unwrap(),
+            out.value.units,
+            "{input:?}"
+        );
+        let rt = utn57.shape_all(&out.value.normalized).unwrap();
+        assert!(
+            rt.diagnostics.is_clean(),
+            "round-trip of {input:?} -> {:?} must be clean: {:?}",
+            out.value.normalized,
+            rt.diagnostics
+        );
+        assert_eq!(rt.value, out.value, "round-trip parity for {input:?}");
+    }
+
+    // 3. Birga + FVS1–FVS3 must pass through verbatim both standalone and directly before a
+    //    Mongolian letter (never swallowed into the following Mongolian run).
+    for (input, expected_norm) in [
+        ("᠀\u{180B}", "᠀\u{180B}"),
+        ("᠀\u{180C}", "᠀\u{180C}"),
+        ("᠀\u{180D}", "᠀\u{180D}"),
+        ("᠀\u{180B}ᠠ", "᠀\u{180B}ᠠ\u{180B}ᠠ\u{180C}"),
+        ("᠀\u{180C}ᠠ", "᠀\u{180C}ᠠ\u{180B}ᠠ\u{180C}"),
+        ("᠀\u{180D} ᠠ", "᠀\u{180D} ᠠ\u{180B}ᠠ\u{180C}"),
+    ] {
+        let out = utn57.normalize_text(input).unwrap();
+        assert_eq!(out.value, expected_norm, "{input:?}");
+        assert_eq!(out.diagnostics.chain_break_count, 0, "{input:?}");
+    }
+
+    // 4. Leading `Mvs` before `Init` / `Isol` / `Nirugu` is preserved and round-trips cleanly,
+    //    while leading `Mvs` (single or consecutive) before `Medi` / `Fina` is dropped cleanly.
+    for (input, expected_prefix, starts_with_mvs) in [
+        ("\u{202F}ᠳᠦ", "\u{180E}", true),
+        ("\u{202F}ᠶᠢᠨ", "\u{180E}", true),
+        ("\u{202F}ᠢ", "\u{180E}", true),
+        ("\u{202F}\u{180A}ᠠ", "\u{180E}\u{180A}", true),
+        ("1990\u{202F}ᠣᠨ", "1990\u{180E}", true),
+        (
+            "《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ",
+            "《ᠮᠣᠠᠭ\u{180C}ᠨ\u{180B}ᠨ\u{180B}ᠣᠯ》\u{180E}",
+            false,
+        ),
+        ("ba\u{202F}ᠳᠤ\u{180C}", "ba\u{180E}", true),
+    ] {
+        let out = utn57.shape_all(input).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert!(
+            out.value.normalized.starts_with(expected_prefix),
+            "{input:?}: expected prefix {expected_prefix:?}, got {:?}",
+            out.value.normalized
+        );
+        if starts_with_mvs {
+            assert_eq!(
+                out.value.positioned.first(),
+                Some(&PositionedWrittenUnit::new(
+                    WrittenUnit::Mvs,
+                    UnitPosition::Control
+                )),
+                "{input:?}"
+            );
+            assert_eq!(
+                out.value.units.first(),
+                Some(&WrittenUnit::Mvs),
+                "{input:?}"
+            );
+        } else {
+            assert!(
+                out.value.positioned.contains(&PositionedWrittenUnit::new(
+                    WrittenUnit::Mvs,
+                    UnitPosition::Control
+                )),
+                "{input:?}"
+            );
+            assert!(out.value.units.contains(&WrittenUnit::Mvs), "{input:?}");
+        }
+        let rt = utn57.shape_all(&out.value.normalized).unwrap();
+        assert!(
+            rt.diagnostics.is_clean(),
+            "round-trip {input:?}: {:?}",
+            rt.diagnostics
+        );
+        assert_eq!(rt.value, out.value, "round-trip parity {input:?}");
+    }
+
+    for input in [
+        "\u{180E}\u{200D}ᠨ\u{180E}ᠠ",
+        "\u{202F}\u{200D}ᠨ",
+        "\u{202F}\u{202F}\u{200D}ᠤᠨ",
+        "\u{180E}\u{200D}ᠨ\u{200D}",
+    ] {
+        let out = utn57.shape_all(input).unwrap();
+        assert_eq!(
+            out.diagnostics.chain_break_count, 0,
+            "{input:?}: {:?}",
+            out.diagnostics
+        );
+        assert_ne!(
+            out.value.positioned.first().map(|u| u.unit),
+            Some(WrittenUnit::Mvs),
+            "leading Mvs before Medi/Fina must be dropped for {input:?}: {:?}",
+            out.value.positioned
+        );
+        assert_ne!(
+            out.value.units.first(),
+            Some(&WrittenUnit::Mvs),
+            "leading Mvs must not appear in units for {input:?}: {:?}",
+            out.value.units
+        );
+        assert!(
+            !out.value.normalized.starts_with('\u{180E}'),
+            "leading U+180E must not appear in normalized for {input:?}: {:?}",
+            out.value.normalized
+        );
+        assert_eq!(
+            rule.shape(&out.value.normalized).unwrap(),
+            out.value.units,
+            "{input:?}"
+        );
+        let rt = utn57.shape_all(&out.value.normalized).unwrap();
+        assert!(
+            rt.diagnostics.is_clean(),
+            "round-trip of {input:?} -> {:?} must have 0 InvalidGlyph: {:?}",
+            out.value.normalized,
+            rt.diagnostics
+        );
+        assert_eq!(
+            rt.value.units, out.value.units,
+            "round-trip units parity {input:?}"
+        );
+        assert_eq!(
+            rt.value.normalized, out.value.normalized,
+            "round-trip normalized parity {input:?}"
+        );
+    }
 }
