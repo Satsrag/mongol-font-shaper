@@ -27,7 +27,8 @@
 2. **三种标准输出形态 (`mongol-norm 0.5.2`)**（以 `default-features = false, features = ["font"]` 依赖 `mongol-norm 0.5.2`，复用其内置 OFL-1.1 `hudum.otf` 参考塑形字体）：
    - **输出 1 (`Shaper::shape_positioned`)**：`Vec<PositionedWrittenUnit>` —— 带 `isol` / `init` / `medi` / `fina` / `control`（`Mvs` / `Nirugu`）位置标记的精确字形单元序列；严格遵循 `mongol-norm 0.5.2` 契约，不在带位置记录中输出显式 `Zwj`/`Zwnj`，由位置槽位与词内子链边界隐式表达连断关系；
    - **输出 2 (`Shaper::shape_units`)**：`Vec<WrittenUnit>` —— 直接经 `mongol_norm::Shaper::canonical_positioned_units` 位置规则折叠的标准书面单元序列（与 `mongol_norm::Shaper::shape` 对齐）；
-   - **输出 3 (`Shaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）。
+   - **输出 3 (`Shaper::normalize_text`)**：标准 **UTN #57** 蒙古文 Unicode `String` —— 经 `normalize_positioned_written_units` 根据位置槽位自动隐式合成必要的 `ZWJ`/`ZWNJ`，同时原样保留空格、数字、标点符号以及中文、英文、西里尔文等混排文本，并支持词典中带显式 `ZWJ`（`U+200D`）的词缀词条（如 `‍ᠤᠨ`、`ᠪ‍`）；
+   - **单次合并输出 (`Shaper::shape_all`)**：`ShapedAll` —— 一次底层塑形同时产出 `positioned`、`units`、`normalized` 与 `diagnostics`，无需重复塑形。
 3. **告别 SHA-256 的家族级四槽位可编辑配置 (`FontProfile`)**  
    针对同一厂商数十款字重/美术体共享同一套字形架构的特点，采用人类可读可改的 `*.profile.json`（每条 `units` 规则均具备 `isol`/`init`/`medi`/`fina` 四个非空位置槽位，彻底移除旧版 `Join` / `joining` 标记），支持 **4 级动态字形绑定**：
    - `glyph_names`（字形名称匹配，自动兼容 `uni1820.` 与 `u1820.` 等家族别名）；
@@ -253,6 +254,11 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     // 3. 标准 UTN #57 文本（保留汉英标点透传）
     let text = shaper.normalize_text("《ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠪᠢᠴᠢᠭ》 — UTN #57")?;
     println!("UTN #57: {}", text.value);
+
+    // 或通过单次塑形一次性获取全部三种输出：
+    let all = shaper.shape_all("ᠮᠣᠩᠭᠣᠯ ᠤᠨ")?;
+    assert_eq!(all.value.positioned, pos.value);
+    assert_eq!(all.value.units, units.value);
 
     // 多字体池判别（含内置 `utn57`、免字体蒙科立私用区 `menk-pua` 与 `zcode`）
     let mut pool = ShaperPool::new();
