@@ -4,21 +4,29 @@
 //! Given any input Mongolian string (a single word, short phrase, full article, or mixed-encoding /
 //! mixed-standard passage), `ShaperPool` segments the text into passthrough spans and atomic
 //! Mongolian word spans, routes `MenkPua` and `ZCode` words directly to their built-in engines,
-//! and converges each Unicode word across all registered Unicode shapers via:
+//! and converges each Unicode word across all registered Unicode shapers using only **visible
+//! shaping defects** and **final rendered canonical `WrittenUnit` shapes**:
 //!
-//! 1. **Per-word defect and unconsumed-FVS pruning** with explicit UTN #57 `fvs*.valid` handling,
-//!    verified GSUB-consumed same-shape exemptions, and canonical `WrittenUnit` deduplication;
-//! 2. **Zero-risk intra-word pruning** (UTN #57 canonical-only variation selector patterns and
-//!    unanimous multi-family single-font outlier bug pruning) plus **calibrated soft orthographic
-//!    tie-breaker priors** (ranking only — never deleting plausible alternatives);
-//! 3. **Sliding-window and passage context propagation** with an automatic **mixed-standard
-//!    conflict guard** that detects mutually conflicting strict profiles and narrows context to a
-//!    tight local window without letting one standard overwrite another.
+//! 1. **Zero-defect filtering and canonical `Shape` deduplication**: runs each registered Unicode
+//!    shaper once, retains zero-defect shapers (or lowest-defect/penalty fallback), and groups
+//!    identical canonical `WrittenUnit` sequences — resolving single-shape words with zero extra
+//!    shaping calls;
+//! 2. **Zero-risk intra-word pruning and calibrated soft tie-breakers**: prunes empirically
+//!    zero-risk divergences (UTN #57 canonical-only variation selector patterns and unanimous
+//!    multi-family single-font outlier bugs), then ranks remaining multi-candidate shapes via
+//!    final-shape FVS responsiveness (comparing against FVS-stripped text only when multiple
+//!    zero-defect shapes remain) and calibrated orthographic priors — never deleting plausible
+//!    alternatives from `alt_units`;
+//! 3. **Sliding-window and passage context propagation with stray-FVS and mixed-standard guards**:
+//!    suppresses context anchor votes on universal no-effect stray-FVS typos (where every font
+//!    yields the same final shape despite defects on strict profiles), and detects mixed-standard
+//!    passages via mutual hard-defect conflicts across strict profiles to tighten context to a
+//!    `±3` local window without letting one standard overwrite another.
 //!
 //! 多字体池（`ShaperPool`）：面向任意蒙古文输入（单词、短句、整篇文章或混排多编码/多标准文本）的
-//! 免词库逐词标准字形（`Shape`）收敛引擎。将输入切分为透传片段与原子蒙古文词段，把蒙科立私用区与
-//! ZCode 词段直通至内置引擎，并对每个 Unicode 词段依次执行逐词错码与未生效 FVS 剪枝去重、零风险
-//! 词内剪枝与软正字法先验排序、以及带混合标准冲突保护的滑动窗口与篇章上下文传播。
+//! 免词库逐词标准字形（`Shape`）收敛引擎。仅依据**可见错码诊断**与**最终产出字形序列**，将
+//! 蒙科立私用区与 ZCode 词段直通内置引擎，并对每个 Unicode 词段依次执行零错码过滤与标准字形去重、
+//! 零风险词内剪枝与软先验排序、以及带孤立错标 FVS 防护与混合标准冲突保护的上下文传播。
 
 use std::ops::Range;
 
@@ -28,8 +36,8 @@ use crate::error::{DiagnosticIssue, Diagnostics, Error};
 use crate::shaper::menk_pua::{is_menk_pua_nnbsp, menk_char_shapes, menk_pua_punctuation};
 use crate::shaper::zcode::{zcode_punctuation, ZCodeShape};
 use crate::shaper::{
-    canonical_mongolian_run, is_fvs, normalize_mongolian_run, FvsObservations, Run, ShapedAll,
-    ShapedOutput, Shaper, ShaperKind, BIRGA, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ,
+    canonical_mongolian_run, is_fvs, normalize_mongolian_run, Run, ShapedAll, ShapedOutput, Shaper,
+    ShaperKind, BIRGA, FVS1, FVS2, FVS3, FVS4, MVS, NIRUGU, NNBSP, ZWJ, ZWNJ,
 };
 
 // Named Mongolian Hudum letter constants used in intra-word orthographic rules.
@@ -41,7 +49,6 @@ const LETTER_UE: char = '\u{1826}'; // ᠦ
 const LETTER_NA: char = '\u{1828}'; // ᠨ
 const LETTER_ANG: char = '\u{1829}'; // ᠩ
 const LETTER_BA: char = '\u{182A}'; // ᠪ
-const LETTER_QA: char = '\u{182C}'; // ᠬ
 const LETTER_GA: char = '\u{182D}'; // ᠭ
 const LETTER_SA: char = '\u{1830}'; // ᠰ
 const LETTER_SHA: char = '\u{1831}'; // ᠱ
@@ -350,8 +357,6 @@ impl ShaperPool {
             zcode_shaper.is_some(),
         );
 
-        // Evaluate every Unicode word span up front so sliding-window and passage context can
-        // propagate across all Unicode words before final assembly.
         let mut unicode_states: Vec<UnicodeWordState> = Vec::new();
         let mut slots: Vec<AssemblySlot> = Vec::with_capacity(segments.len());
 
@@ -378,8 +383,6 @@ impl ShaperPool {
                         .iter()
                         .any(|&c| is_hudum_letter(c) || c == NIRUGU);
                     if !has_visible && !word_chars.iter().any(|&c| c == MVS || is_fvs(c)) {
-                        // Pure standalone ZWJ/ZWNJ/NNBSP with no adjacent Mongolian letters:
-                        // pass through verbatim with zero defects.
                         slots.push(AssemblySlot::Passthrough(word_chars.iter().collect()));
                         continue;
                     }
@@ -413,8 +416,6 @@ impl ShaperPool {
             }
         }
 
-        // Propagate sliding-window and passage context across Unicode words when >= 2 Unicode
-        // shapers are active.
         if unicode_shapers.len() >= 2 && unicode_states.len() >= 2 {
             propagate_context(&mut unicode_states, &unicode_kinds);
         }
@@ -432,7 +433,7 @@ impl ShaperPool {
                 AssemblySlot::Passthrough(s) => push_passthrough(&mut items, s),
                 AssemblySlot::DirectWord { shaper, start, end } => {
                     let word_chars = &chars[start..end];
-                    let (runs, mut diag) = shaper.runs_with_fvs(word_chars, true, None)?;
+                    let (runs, mut diag, _) = shaper.runs(word_chars, true)?;
                     emit_runs(word_chars, start, runs, &mut diag, Vec::new(), &mut items);
                     merge_diagnostics(&mut diagnostics, diag, start);
                 }
@@ -587,8 +588,6 @@ fn segment_text(
         } else if has_zcode && is_zcode_word_core(ch) {
             Some(ActiveWord::ZCode)
         } else if ch == NNBSP && (has_unicode || has_zcode) {
-            // `U+202F` (NNBSP) is shared by Unicode and ZCode: attach to the adjacent word
-            // family, or keep as neutral passthrough when surrounded by non-Mongolian text.
             let next_non_nnbsp = (i + 1..chars.len()).find(|&k| chars[k] != NNBSP);
             let next_is_zcode =
                 has_zcode && next_non_nnbsp.is_some_and(|k| is_zcode_word_core(chars[k]));
@@ -692,16 +691,19 @@ impl ProfileKind {
             Self::Utn57 | Self::Noto1x | Self::Baiti | Self::MenkGb2010
         )
     }
+
+    /// Profiles that silently swallow undefined FVS sequences without emitting error glyphs.
+    fn is_silent_swallower(self) -> bool {
+        matches!(self, Self::DelehiGb2010 | Self::OyunGb2010)
+    }
 }
 
 struct ShaperWordEval {
     runs: Vec<Run>,
+    positioned: Vec<PositionedWrittenUnit>,
     units: Vec<WrittenUnit>,
     diagnostics: Diagnostics,
-    eff_fvs: usize,
-    noop_fvs: usize,
-    swallowed_noop: usize,
-    bad_fvs: usize,
+    visible_glyph_defects: usize,
     other_defects: usize,
     total_defects: usize,
     penalty: usize,
@@ -712,7 +714,7 @@ struct CandidateShape {
     runs: Vec<Run>,
     diagnostics: Diagnostics,
     shaper_indices: Vec<usize>,
-    rep_rank: (bool, usize, usize),
+    rep_rank: (bool, usize),
     soft_prior: f64,
     final_score: f64,
 }
@@ -759,89 +761,26 @@ fn contains_seq(slice: &[char], pat: &[char]) -> bool {
     !pat.is_empty() && slice.windows(pat.len()).any(|w| w == pat)
 }
 
-/// Three empirically verified patterns where native fonts consume an FVS via GSUB without
-/// changing the resulting canonical shape:
-/// 1. `ᠭ` + `FVS3` (`U+182D + U+180D`, Baiti/Menk feminine `G`);
-/// 2. `NNBSP` + `ᠳ` + `FVS1` (`U+202F + U+1833 + U+180B`, Menk/Delehi suffix `D`);
-/// 3. Word-initial `ᠳ` + `FVS1` + `ᠤ`/`ᠦ` (`U+1833 + U+180B + U+1824/U+1826`, Delehi/Oyun `D`).
-fn has_exempt_consumed_noop(w: &[char]) -> bool {
-    contains_seq(w, &[LETTER_GA, FVS3])
-        || contains_seq(w, &[NNBSP, LETTER_DA, FVS1])
-        || w.starts_with(&[LETTER_DA, FVS1, LETTER_U])
-        || w.starts_with(&[LETTER_DA, FVS1, LETTER_UE])
-}
-
-/// Evaluate one Unicode Mongolian word across a single Unicode `Shaper`, classifying any
-/// `FVS1–FVS4` occurrences into effective, no-op (consumed vs unconsumed-silent), and defective.
-fn eval_word_on_shaper(
-    shaper: &Shaper,
-    word_chars: &[char],
-    check_fvs: bool,
-) -> Result<ShaperWordEval, Error> {
-    let mut fvs_obs = check_fvs.then(FvsObservations::default);
-    let (runs, diagnostics) = shaper.runs_with_fvs(word_chars, true, fvs_obs.as_mut())?;
+/// Evaluate one Unicode Mongolian word on a single Unicode `Shaper` in one shaping pass.
+fn eval_word_on_shaper(shaper: &Shaper, word_chars: &[char]) -> Result<ShaperWordEval, Error> {
+    let (runs, diagnostics, _) = shaper.runs(word_chars, true)?;
     let mut norm_diag = Diagnostics::default();
     let (positioned, units) = extract_runs_units(&runs, &mut norm_diag);
 
-    let mut eff_fvs = 0usize;
-    let mut noop_fvs = 0usize;
-    let mut swallowed_noop = 0usize;
-    let mut bad_fvs = 0usize;
-
-    if let Some(obs) = fvs_obs.as_ref() {
-        let mut stripped = Vec::with_capacity(word_chars.len().saturating_sub(1));
-        for (idx, &ch) in word_chars.iter().enumerate() {
-            if !is_fvs(ch) {
-                continue;
-            }
-            if obs.bad_indices.contains(&idx) {
-                bad_fvs += 1;
-            } else if obs.valid_marker_indices.contains(&idx) {
-                eff_fvs += 1;
-            } else {
-                stripped.clear();
-                stripped.extend_from_slice(&word_chars[..idx]);
-                stripped.extend_from_slice(&word_chars[idx + 1..]);
-                let (w_runs, mut w_diag) = shaper.runs_with_fvs(&stripped, false, None)?;
-                let (w_pos, w_units) = extract_runs_units(&w_runs, &mut w_diag);
-                if w_units != units || w_pos != positioned {
-                    eff_fvs += 1;
-                } else {
-                    noop_fvs += 1;
-                    if obs.leftover_silent_indices.contains(&idx) {
-                        swallowed_noop += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    let fvs_issue_count = if let Some(obs) = fvs_obs.as_ref() {
-        diagnostics
-            .issues
-            .iter()
-            .filter(|issue| match issue {
-                DiagnosticIssue::InvalidGlyph { cluster, .. }
-                | DiagnosticIssue::NotDef { cluster, .. } => obs.bad_clusters.contains(cluster),
-                _ => false,
-            })
-            .count()
-    } else {
-        0
-    };
-    let other_defects = diagnostics.total_defects().saturating_sub(fvs_issue_count)
+    let visible_glyph_defects = diagnostics.invalid_glyph_count + diagnostics.notdef_count;
+    let other_defects = diagnostics.chain_break_count
+        + diagnostics.unmapped_glyph_count
+        + diagnostics.normalization_error_count
         + norm_diag.normalization_error_count;
-    let total_defects = bad_fvs + other_defects;
+    let total_defects = visible_glyph_defects + other_defects;
     let penalty = diagnostics.penalty_score() + norm_diag.penalty_score();
 
     Ok(ShaperWordEval {
         runs,
+        positioned,
         units,
         diagnostics,
-        eff_fvs,
-        noop_fvs,
-        swallowed_noop,
-        bad_fvs,
+        visible_glyph_defects,
         other_defects,
         total_defects,
         penalty,
@@ -868,11 +807,13 @@ fn extract_runs_units(
     (positioned, units)
 }
 
-/// Evaluate one Unicode word across all registered Unicode shapers:
-/// 1. Per-word defect & unconsumed-FVS pruning + canonical shape deduplication;
-/// 2. Zero-risk intra-word pruning (UTN #57 canonical-only variation selectors & unanimous
+/// Evaluate one Unicode word across all registered Unicode shapers using visible defects and final
+/// canonical `WrittenUnit` shapes:
+/// 1. Zero-defect filtering + canonical `WrittenUnit` deduplication (single shaping pass per font);
+/// 2. Zero-risk intra-word hard pruning (UTN #57 canonical-only variation selectors & unanimous
 ///    multi-family outlier bug pruning);
-/// 3. Calibrated soft orthographic tie-breaker priors (ranking only — never deleting candidates).
+/// 3. Calibrated soft tie-breakers (final-shape FVS responsiveness + orthographic priors, never
+///    deleting any surviving candidate from `alt_units`).
 fn evaluate_unicode_word(
     word_chars: &[char],
     start: usize,
@@ -882,9 +823,8 @@ fn evaluate_unicode_word(
     let end = start + word_chars.len();
     let num_shapers = shapers.len();
 
-    // Fast path: single Unicode shaper in the pool — zero FVS ablation or consensus overhead.
     if num_shapers == 1 {
-        let eval = eval_word_on_shaper(shapers[0], word_chars, false)?;
+        let eval = eval_word_on_shaper(shapers[0], word_chars)?;
         return Ok(UnicodeWordState {
             start,
             end,
@@ -893,7 +833,7 @@ fn evaluate_unicode_word(
                 runs: eval.runs,
                 diagnostics: eval.diagnostics,
                 shaper_indices: vec![0],
-                rep_rank: (false, 0, 0),
+                rep_rank: (false, 0),
                 soft_prior: 0.0,
                 final_score: 0.0,
             }],
@@ -902,31 +842,16 @@ fn evaluate_unicode_word(
         });
     }
 
-    let has_fvs = word_chars.iter().any(|&c| is_fvs(c));
     let mut evals: Vec<ShaperWordEval> = Vec::with_capacity(num_shapers);
     for shaper in shapers {
-        evals.push(eval_word_on_shaper(shaper, word_chars, has_fvs)?);
+        evals.push(eval_word_on_shaper(shaper, word_chars)?);
     }
 
-    let exempt_noop = has_fvs && has_exempt_consumed_noop(word_chars);
-
-    // 1. Defect and unconsumed-FVS pruning.
+    // 1. Pure visible-defect filtering: keep all zero-defect shapers, or minimize (defects, penalty).
     let mut survivors: Vec<usize> = Vec::with_capacity(num_shapers);
     for (i, e) in evals.iter().enumerate() {
-        let noop_ok = if exempt_noop {
-            e.swallowed_noop == 0
-        } else {
-            e.noop_fvs == 0
-        };
-        if e.total_defects == 0 && noop_ok {
+        if e.total_defects == 0 {
             survivors.push(i);
-        }
-    }
-    if survivors.is_empty() {
-        for (i, e) in evals.iter().enumerate() {
-            if e.total_defects == 0 {
-                survivors.push(i);
-            }
         }
     }
     if survivors.is_empty() {
@@ -944,11 +869,11 @@ fn evaluate_unicode_word(
         }
     }
 
-    // Deduplicate surviving shapers by canonical `WrittenUnit` sequence, preferring `utn57` and
-    // lowest `noop_fvs` as the representative payload carrier for each unique candidate shape.
+    // Deduplicate surviving shapers by canonical `WrittenUnit` sequence, preferring `utn57` as the
+    // representative payload carrier for each unique candidate shape.
     let mut candidates: Vec<CandidateShape> = Vec::new();
     for &fi in &survivors {
-        let rep_rank = (kinds[fi] != ProfileKind::Utn57, evals[fi].noop_fvs, fi);
+        let rep_rank = (kinds[fi] != ProfileKind::Utn57, fi);
         if let Some(cand) = candidates.iter_mut().find(|c| c.units == evals[fi].units) {
             cand.shaper_indices.push(fi);
             if rep_rank < cand.rep_rank {
@@ -969,32 +894,41 @@ fn evaluate_unicode_word(
         }
     }
 
-    // Collect hard compatibility anchor votes from defect and no-op FVS differences.
+    // Pure final-shape guard on hard defect context votes:
+    // If every Unicode shaper produced the exact same canonical `units` (or every strict profile
+    // defected while every non-`noto-1x` shaper still produced the exact same canonical `units`,
+    // as on stray `ᠩ᠍` or `ᠪ᠍ᠠ`), emit zero context votes so silent swallowers cannot gain fake
+    // context points over strict profiles.
     let mut anchor_votes = vec![0.0f64; num_shapers];
     let hard_bad: Vec<bool> = evals.iter().map(|e| e.total_defects > 0).collect();
     let any_defect = hard_bad.iter().any(|&b| b);
-    let any_eff = evals.iter().any(|e| e.eff_fvs > 0 && e.total_defects == 0);
-    let any_noop_diff = evals.iter().any(|e| e.noop_fvs > 0)
+    let any_clean = hard_bad.iter().any(|&b| !b);
+
+    let all_same_shape = evals.windows(2).all(|w| w[0].units == w[1].units);
+    let strict_all_bad = kinds.iter().any(|k| k.is_strict_diagnostic())
+        && kinds
+            .iter()
+            .enumerate()
+            .all(|(i, k)| !k.is_strict_diagnostic() || hard_bad[i]);
+    let only_swallowers_clean = candidates.len() == 1
+        && candidates[0]
+            .shaper_indices
+            .iter()
+            .all(|&fi| kinds[fi].is_silent_swallower());
+    let any_defective_matches_winner = candidates.len() == 1
         && evals
             .iter()
-            .any(|e| e.noop_fvs == 0 && e.total_defects == 0);
+            .enumerate()
+            .any(|(i, e)| hard_bad[i] && e.units == candidates[0].units);
+    let universal_stray_fvs =
+        all_same_shape || (strict_all_bad && only_swallowers_clean && any_defective_matches_winner);
 
-    if any_defect || any_noop_diff {
+    if any_defect && any_clean && !universal_stray_fvs {
         for (i, e) in evals.iter().enumerate() {
-            if e.bad_fvs > 0 {
-                anchor_votes[i] -= 12.0 * e.bad_fvs as f64;
-            }
-            if e.other_defects > 0 {
+            if e.total_defects > 0 {
+                anchor_votes[i] -= 12.0 * e.visible_glyph_defects as f64;
                 anchor_votes[i] -= 8.0 * e.other_defects as f64;
-            }
-            if e.total_defects == 0 && e.swallowed_noop > 0 && any_eff {
-                anchor_votes[i] -= 6.0 * e.swallowed_noop as f64;
-            } else if e.total_defects == 0 && e.noop_fvs > 0 && !exempt_noop && any_eff {
-                anchor_votes[i] -= 4.0 * e.noop_fvs as f64;
-            } else if e.total_defects == 0
-                && (e.noop_fvs == 0 || exempt_noop)
-                && (any_defect || any_noop_diff)
-            {
+            } else {
                 anchor_votes[i] += 2.5;
             }
         }
@@ -1012,12 +946,13 @@ fn evaluate_unicode_word(
         );
     }
 
-    // 3. Calibrated soft orthographic tie-breaker priors (ranking only — never removes candidates).
+    // 3. Soft tie-breakers (final-shape FVS responsiveness + orthographic priors; never deletes).
     if candidates.len() >= 2 {
-        apply_soft_orthographic_priors(
+        let fvs_changed = compute_fvs_responsiveness(word_chars, shapers, &evals, &candidates)?;
+        apply_soft_priors(
             word_chars,
-            &evals,
             kinds,
+            fvs_changed.as_deref(),
             &mut candidates,
             &mut anchor_votes,
         );
@@ -1030,6 +965,40 @@ fn evaluate_unicode_word(
         anchor_votes,
         hard_bad,
     })
+}
+
+/// Only when `candidates.len() >= 2` AND `word_chars` contains `FVS1–FVS4`, strip all `FVS1–FVS4`
+/// once and check for each surviving `CandidateShape` whether at least one supporting shaper
+/// changed its final rendered canonical `units` (or `positioned`) compared to the FVS-free word.
+fn compute_fvs_responsiveness(
+    word_chars: &[char],
+    shapers: &[&Shaper],
+    evals: &[ShaperWordEval],
+    candidates: &[CandidateShape],
+) -> Result<Option<Vec<bool>>, Error> {
+    if !word_chars.iter().any(|&c| is_fvs(c)) {
+        return Ok(None);
+    }
+    let bare_chars: Vec<char> = word_chars.iter().copied().filter(|&c| !is_fvs(c)).collect();
+    if bare_chars.is_empty() {
+        return Ok(None);
+    }
+
+    let mut changed = Vec::with_capacity(candidates.len());
+    for cand in candidates {
+        let mut any_changed = false;
+        for &fi in &cand.shaper_indices {
+            let (b_runs, _, _) = shapers[fi].runs(&bare_chars, false)?;
+            let mut b_diag = Diagnostics::default();
+            let (b_pos, b_units) = extract_runs_units(&b_runs, &mut b_diag);
+            if b_units != evals[fi].units || b_pos != evals[fi].positioned {
+                any_changed = true;
+                break;
+            }
+        }
+        changed.push(any_changed);
+    }
+    Ok(Some(changed))
 }
 
 /// Prune empirically zero-risk intra-word divergences:
@@ -1046,9 +1015,10 @@ fn apply_zero_risk_pruning(
     anchor_votes: &mut [f64],
 ) {
     // UTN #57 canonical-only variation selector forms.
-    let utn_clean = kinds.iter().enumerate().any(|(i, &k)| {
-        k == ProfileKind::Utn57 && evals[i].total_defects == 0 && evals[i].noop_fvs == 0
-    });
+    let utn_clean = kinds
+        .iter()
+        .enumerate()
+        .any(|(i, &k)| k == ProfileKind::Utn57 && evals[i].total_defects == 0);
     let has_utn_cand = candidates
         .iter()
         .any(|c| c.has_kind(kinds, ProfileKind::Utn57));
@@ -1119,23 +1089,19 @@ fn apply_zero_risk_pruning(
             let _ = prune_if_lone_outlier(candidates, ProfileKind::Baiti);
         }
     } else {
-        // Targeted single-font bugs that remain valid even when other shapers were defect-pruned:
-        // `noto-1x` on `ᠬ+FVS1` and `oyun-gb2010` on `MVS+ᠲ` when opposed by >= 2 agreeing
-        // profiles including `utn57`.
-        if contains_seq(word_chars, &[LETTER_QA, FVS1]) {
-            if let Some(out_pos) = candidates
-                .iter()
-                .position(|c| c.only_kind(kinds, ProfileKind::Noto1x))
-            {
-                let other = &candidates[1 - out_pos];
-                if other.has_kind(kinds, ProfileKind::Utn57)
-                    && other.distinct_kind_count(kinds) >= 2
-                {
-                    candidates.remove(out_pos);
-                    return;
-                }
+        // Lone `noto-1x` bug opposed by >= 2 distinct agreeing profiles including `utn57`
+        // (covers `ᠬ+FVS1` and `ᠮᠥᠨ ᠬᠦ᠌`, while preserving `ᠺ᠋ᠠ` where `utn57` defects).
+        if let Some(out_pos) = candidates
+            .iter()
+            .position(|c| c.only_kind(kinds, ProfileKind::Noto1x))
+        {
+            let other = &candidates[1 - out_pos];
+            if other.has_kind(kinds, ProfileKind::Utn57) && other.distinct_kind_count(kinds) >= 2 {
+                candidates.remove(out_pos);
+                return;
             }
         }
+        // Lone `oyun-gb2010` bug on `MVS+ᠲ` opposed by >= 2 distinct agreeing profiles including `utn57`.
         if contains_seq(word_chars, &[MVS, LETTER_TA]) {
             if let Some(out_pos) = candidates
                 .iter()
@@ -1152,12 +1118,12 @@ fn apply_zero_risk_pruning(
     }
 }
 
-/// Apply calibrated soft orthographic tie-breaker priors solely for candidate ranking and
-/// context-anchor voting. Never removes any candidate from `candidates`.
-fn apply_soft_orthographic_priors(
+/// Apply calibrated soft tie-breakers (final-shape FVS responsiveness + orthographic priors) solely
+/// for candidate ranking and context-anchor voting. Never removes any candidate from `candidates`.
+fn apply_soft_priors(
     w: &[char],
-    evals: &[ShaperWordEval],
     kinds: &[ProfileKind],
+    fvs_changed: Option<&[bool]>,
     candidates: &mut [CandidateShape],
     anchor_votes: &mut [f64],
 ) {
@@ -1194,24 +1160,41 @@ fn apply_soft_orthographic_priors(
         w.len() >= 2 && is_bowed_consonant(w[0]) && matches!(w[1], LETTER_OE | LETTER_UE);
     let has_g_fvs3 = contains_seq(w, &[LETTER_GA, FVS3]);
     let has_nnbsp_d_fvs1 = contains_seq(w, &[NNBSP, LETTER_DA, FVS1]);
+    let has_nnbsp_du_fvs2 = contains_seq(w, &[NNBSP, LETTER_DA, LETTER_U, FVS2]);
     let is_short_cou_bare = w.len() == 2 && is_consonant(w[0]) && is_rounded_vowel(w[1]);
     let is_short_cou_fvs1 =
         w.len() == 3 && is_consonant(w[0]) && is_rounded_vowel(w[1]) && w[2] == FVS1;
 
+    let has_fvs_diff = fvs_changed.is_some_and(|flags| {
+        flags.iter().any(|&changed| changed) && flags.iter().any(|&changed| !changed)
+    });
+    let is_default_affirming_fvs = has_g_fvs3 || has_nnbsp_d_fvs1 || has_nnbsp_du_fvs2;
+    let only_swallowers_unchanged = has_fvs_diff
+        && fvs_changed.is_some_and(|flags| {
+            flags.iter().enumerate().all(|(k, &ch)| {
+                ch || candidates[k]
+                    .shaper_indices
+                    .iter()
+                    .all(|&fi| kinds[fi].is_silent_swallower())
+            })
+        });
+
     let mut soft_anchor_pref: Option<(Vec<usize>, f64)> = None;
 
-    for cand in candidates.iter_mut() {
+    for (cand_idx, cand) in candidates.iter_mut().enumerate() {
         let mut sc = 0.0f64;
 
-        // Mild tie-breaker against consumed no-op FVS (except `ᠭ+FVS3` and `NNBSP+ᠳ+FVS1`).
-        let min_noop = cand
-            .shaper_indices
-            .iter()
-            .map(|&fi| evals[fi].noop_fvs)
-            .min()
-            .unwrap_or(0);
-        if !has_g_fvs3 && !has_nnbsp_d_fvs1 {
-            sc -= 0.5 * min_noop as f64;
+        // Soft final-shape FVS responsiveness bonus: when the only candidates whose final shape
+        // stayed unchanged from bare text are silent-swallower profiles (`delehi-gb2010`,
+        // `oyun-gb2010`), prefer candidates whose final rendered shape actually responded to the
+        // explicit FVS (staying weaker than calibrated default-affirming priors like ` ᠳᠤ᠌`).
+        // Strict profiles that accepted an FVS with zero defects without changing the default
+        // shape (e.g. UTN #57 `ᠨ᠋` / `ᠭ᠌`, Baiti/Menk `ᠭ᠍`, Menk `ᠸ᠋`) are never penalized.
+        if only_swallowers_unchanged && fvs_changed.is_some_and(|flags| flags[cand_idx]) {
+            sc += 1.0;
+            if !is_default_affirming_fvs {
+                soft_anchor_pref = Some((cand.shaper_indices.clone(), 1.5));
+            }
         }
 
         if has_v_y_c
@@ -1316,6 +1299,13 @@ fn apply_soft_orthographic_priors(
             sc += 1.5;
         }
 
+        if has_nnbsp_du_fvs2
+            && cand.has_any_kind(kinds, &[ProfileKind::DelehiGb2010, ProfileKind::OyunGb2010])
+            && !cand.has_kind(kinds, ProfileKind::Utn57)
+        {
+            sc += 1.5;
+        }
+
         if has_bowed_oe_ue
             && cand.has_kind(kinds, ProfileKind::MenkGb2010)
             && !cand.has_kind(kinds, ProfileKind::DelehiGb2010)
@@ -1385,12 +1375,6 @@ fn propagate_context(words: &mut [UnicodeWordState], kinds: &[ProfileKind]) {
         return;
     }
 
-    // Mixed-standard conflict guard:
-    // Check mutual hard-defect conflicts across all strict diagnostic profiles present in the
-    // pool (`utn57`, `noto-1x`, `baiti`, `menk-gb2010`), requiring a >= 2% conflict ratio against
-    // anchored words (or >= 2 conflicting witnesses in short texts <= 100 words) so rare typos in
-    // long single-standard passages preserve full passage propagation while mixed-standard
-    // articles tighten to a +-3 local window with zero global passage coupling.
     let strict_indices: Vec<usize> = kinds
         .iter()
         .enumerate()
@@ -1440,7 +1424,6 @@ fn propagate_context(words: &mut [UnicodeWordState], kinds: &[ProfileKind]) {
     let prior_weight = if mixed_standard { 1.0 } else { 0.5 };
     let norm_passage = (n as f64).sqrt().max(1.0);
 
-    // Precompute per-word context scores for multi-candidate words without borrowing conflicts.
     let mut local_votes = vec![0.0f64; num_shapers];
     let mut total_ctx = vec![0.0f64; num_shapers];
     let mut new_scores: Vec<(usize, Vec<f64>)> = Vec::new();

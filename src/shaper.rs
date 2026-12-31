@@ -71,7 +71,7 @@ use builtin::BuiltinTable;
 use font::CompiledFont;
 use run::RunBuilder;
 
-pub(crate) use font::{mongolian_buffer, FvsObservations};
+pub(crate) use font::mongolian_buffer;
 pub(crate) use run::Run;
 
 /// Mongolian Birga (`U+1800`, `᠀`) / 蒙古文起首符 Birga（`U+1800`）。
@@ -276,14 +276,8 @@ impl Shaper {
             Some(mng_language()),
             &[],
         );
-        let valid_fvs_gids = font::find_valid_fvs_gids(&font, profile);
         Ok(Self {
-            engine: Engine::Font(Box::new(CompiledFont {
-                font,
-                plan,
-                table,
-                valid_fvs_gids,
-            })),
+            engine: Engine::Font(Box::new(CompiledFont { font, plan, table })),
             font_name,
             profile_id: profile.id.clone(),
             bound_rule_count,
@@ -478,33 +472,10 @@ impl Shaper {
         })
     }
 
-    /// Pool evaluation helper: run steps 1–2 of the shaping pipeline with optional per-FVS
-    /// observations for [`crate::ShaperPool`].
-    ///
-    /// 供 [`crate::ShaperPool`] 使用的单次塑形入口：执行管线第 1–2 步并按需收集逐 FVS 观测信息。
-    pub(crate) fn runs_with_fvs(
-        &self,
-        chars: &[char],
-        keep_detail: bool,
-        fvs_obs: Option<&mut FvsObservations>,
-    ) -> Result<(Vec<Run>, Diagnostics), Error> {
-        if chars.is_empty() {
-            return Ok((Vec::new(), Diagnostics::default()));
-        }
-        let mut builder = RunBuilder::new(chars, keep_detail);
-        match &self.engine {
-            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder, fvs_obs)?,
-            Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
-            Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
-        }
-        let (runs, diagnostics, _) = builder.finish();
-        Ok((runs, diagnostics))
-    }
-
     /// Steps 1–2 of the pipeline: tokenize with the engine and finish each Mongolian run,
     /// returning `(runs, diagnostics, handled)`.
     /// 管线第 1–2 步：由引擎分词并完成每段蒙文 run 的收尾，返回 `(runs, diagnostics, handled)`。
-    fn runs(
+    pub(crate) fn runs(
         &self,
         chars: &[char],
         keep_detail: bool,
@@ -514,7 +485,7 @@ impl Shaper {
         }
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
-            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder, None)?,
+            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder)?,
             Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
             Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
         }

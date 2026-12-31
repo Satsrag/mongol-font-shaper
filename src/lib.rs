@@ -28,11 +28,11 @@
 //!
 //! - **Word-by-Word Shape Convergence / 多字体逐词字形收敛 ([`ShaperPool`])**:
 //!   Converges arbitrary Mongolian inputs (single words, sentences, full articles, or mixed-encoding /
-//!   mixed-standard passages) directly to canonical UTN #57 shapes using per-word defect and
-//!   unconsumed-FVS pruning, canonical shape deduplication, calibrated orthographic priors, and
-//!   sliding-window/passage context propagation with an automatic mixed-standard conflict guard —
-//!   mirroring [`Shaper`]'s output APIs plus [`ShaperPool::shape_words`] ([`WordShape`]) for
-//!   exposing per-word `alt_units`.
+//!   mixed-standard passages) directly to canonical UTN #57 shapes using visible-defect filtering,
+//!   canonical `WrittenUnit` deduplication, zero-risk intra-word pruning, final-shape FVS
+//!   responsiveness and calibrated orthographic priors, and sliding-window/passage context
+//!   propagation with stray-FVS and mixed-standard conflict guards — mirroring [`Shaper`]'s output
+//!   APIs plus [`ShaperPool::shape_words`] ([`WordShape`]) for exposing per-word `alt_units`.
 //!
 //! - **Profile Pre-Generation & Visual Calibration / 家族映射表预生成与本地可视化标定 ([`init_map`])**:
 //!   [`init_map::generate_draft_profile`] inspects font tables and runs a canonical probe vocabulary so one family profile

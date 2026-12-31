@@ -9067,7 +9067,7 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
         words.value
     };
 
-    // 1. UTN #57 canonical forms (`fvs*.valid`, `ᠲ+FVS2`, `ᠨ+FVS1+ᠨ+FVS1`, non-final `ᠭ+FVS2`)
+    // 1. UTN #57 canonical forms (`ᠲ+FVS2`, `ᠨ+FVS1+ᠨ+FVS1`, non-final `ᠭ+FVS2`)
     //    converge unambiguously to `utn57` and round-trip cleanly.
     for word in [
         "ᠠ\u{180B}ᠣᠢ\u{180D}ᠭ\u{180C}ᠲ\u{180C}ᠠᠯ\u{180E}ᠠ",
@@ -9092,27 +9092,82 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
         );
     }
 
-    // 2. Verified GSUB-consumed same-shape exemptions keep the authentic shape.
-    //    `ᠥᠭ᠍ᠬᠦ` (Baiti/Menk fem G), `ᠮᠣᠩᠭᠣᠯ ᠳ᠋ᠦᠷ` (Menk/Delehi suffix D), `ᠳ᠋ᠤ` (Delehi D+U).
+    // 2. Default-affirming FVS words preserve all valid zero-defect shapes without false pruning:
+    //    `ᠥᠭ᠍ᠬᠦ`, `ᠭᠠᠯ ᠳ᠋ᠦᠷ`, `ᠳ᠋ᠤ`, `ᠮᠣᠩᠭᠣᠯ ᠳᠤ᠌`, `ᠮᠥᠨ ᠬᠦ᠌`, `ᠠᠸ᠋ᠠ`, `ᠮᠣᠩᠭᠣᠯ ᠢ᠋ᠶᠠᠷ`,
+    //    `ᠡᠨ᠋ᠧᠷᠭᠢᠴᠢ`, and `ᠺᠡᠪᠢᠨ᠋ᠧᠲ`.
     {
         let words = assert_consistent("ᠥᠭ\u{180D}ᠬᠦ");
         assert_eq!(
             words[0].units,
             baiti.shape_units("ᠥᠭ\u{180D}ᠬᠦ").unwrap().value
         );
+        assert!(words[0]
+            .alt_units
+            .contains(&utn.shape_units("ᠥᠭ\u{180D}ᠬᠦ").unwrap().value));
 
-        let words = assert_consistent("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳ\u{180B}ᠦᠷ");
+        let words = assert_consistent("ᠭᠠᠯ\u{202F}ᠳ\u{180B}ᠦᠷ");
         assert_eq!(
             words[0].units,
-            menk.shape_units("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳ\u{180B}ᠦᠷ").unwrap().value
+            menk.shape_units("ᠭᠠᠯ\u{202F}ᠳ\u{180B}ᠦᠷ").unwrap().value
         );
+        assert!(words[0]
+            .alt_units
+            .contains(&utn.shape_units("ᠭᠠᠯ\u{202F}ᠳ\u{180B}ᠦᠷ").unwrap().value));
 
         let words = assert_consistent("ᠳ\u{180B}ᠤ");
         let delehi_du = delehi.shape_units("ᠳ\u{180B}ᠤ").unwrap().value;
         assert!(
             words[0].units == delehi_du || words[0].alt_units.contains(&delehi_du),
-            "Delehi consumed-FVS `ᠳ᠋ᠤ` must not be eliminated by FVS pruning"
+            "Delehi `ᠳ᠋ᠤ` must remain available"
         );
+
+        // Delehi ` ᠳᠤ᠌` (NNBSP+DA+U+FVS2): `Mvs+D+U` ranks primary, `utn57` `Mvs+T+U` stays in alt_units.
+        let words = assert_consistent("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳᠤ\u{180C}");
+        assert_eq!(
+            words[0].units,
+            delehi
+                .shape_units("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳᠤ\u{180C}")
+                .unwrap()
+                .value
+        );
+        assert!(words[0]
+            .alt_units
+            .contains(&utn.shape_units("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳᠤ\u{180C}").unwrap().value));
+
+        // Delehi `ᠮᠥᠨ ᠬᠦ᠌`: `utn57 + delehi + oyun` agree on `G+O`, pruning lone `noto-1x` `Gx+O` bug.
+        let words = assert_consistent("ᠮᠥᠨ\u{202F}ᠬᠦ\u{180C}");
+        assert_eq!(
+            words[0].units,
+            delehi.shape_units("ᠮᠥᠨ\u{202F}ᠬᠦ\u{180C}").unwrap().value
+        );
+        assert!(words[0].alt_units.is_empty());
+
+        // Menk pre-vocalic `ᠠᠸ᠋ᠠ`: Menk's default-affirming `A+A+W+A` is preserved in `alt_units`
+        // (and selected under Menk passage context).
+        let words = assert_consistent("ᠠᠸ\u{180B}ᠠ");
+        let menk_awa = menk.shape_units("ᠠᠸ\u{180B}ᠠ").unwrap().value;
+        assert!(
+            words[0].units == menk_awa || words[0].alt_units.contains(&menk_awa),
+            "Menk `ᠠᠸ᠋ᠠ` must never be hard-pruned: {:?}",
+            words[0]
+        );
+
+        // Delehi ` ᠢ᠋ᠶᠠᠷ` and Menk/UTN `ᠨ᠋` loanwords preserve both zero-defect shapes.
+        for (word, sh_a, sh_b) in [
+            ("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢ\u{180B}ᠶᠠᠷ", &utn, &delehi),
+            ("ᠡᠨ\u{180B}ᠧᠷᠭᠢᠴᠢ", &utn, &menk),
+            ("ᠺᠡᠪᠢᠨ\u{180B}ᠧᠲ", &utn, &menk),
+        ] {
+            let ua = sh_a.shape_units(word).unwrap().value;
+            let ub = sh_b.shape_units(word).unwrap().value;
+            let words = assert_consistent(word);
+            assert!(
+                (words[0].units == ua && words[0].alt_units.contains(&ub))
+                    || (words[0].units == ub && words[0].alt_units.contains(&ua)),
+                "both zero-defect shapes must survive on {word:?}: {:?}",
+                words[0]
+            );
+        }
     }
 
     // 3. Consensus single-font outlier bug pruning (`noto-1x`, `oyun-gb2010`, `baiti`).
@@ -9268,4 +9323,68 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
         1,
         "2-shaper pool must not treat 1-vs-1 as multi-family consensus bug pruning"
     );
+
+    // 10. Universal stray no-effect FVS guard: repeated stray `ᠩ᠍` / `ᠪ᠍` typos (clean only on
+    //     silent swallowers `delehi`/`oyun`, yet yielding the exact same final shape) must emit
+    //     0 context anchor votes and NEVER pull neighboring Menk/Baiti words (`ᠰᠠᠶᠢᠨ`, `ᠦᠶᠯᠡ`)
+    //     toward `delehi`/`oyun`!
+    let stray_passage = "ᠠᠩ\u{180D}ᠭᠢ ᠪ\u{180D}ᠠ ᠠᠩ\u{180D}ᠭᠢ ᠪ\u{180D}ᠠ ᠰᠠᠶᠢᠨ ᠦᠶᠯᠡ";
+    let stray_words = assert_consistent(stray_passage);
+    assert_eq!(stray_words.len(), 6);
+    assert_eq!(
+        stray_words[4].units,
+        menk.shape_units("ᠰᠠᠶᠢᠨ").unwrap().value,
+        "stray universal FVS typos must not pull `ᠰᠠᠶᠢᠨ` toward silent swallowers"
+    );
+    assert_eq!(
+        stray_words[5].units,
+        menk.shape_units("ᠦᠶᠯᠡ").unwrap().value,
+        "stray universal FVS typos must not pull `ᠦᠶᠯᠡ` toward silent swallowers"
+    );
+
+    // 11. Active-FVS vs silent-swallower soft tie-breaker: active shapes rank primary while
+    //     zero-defect bare shapes remain in `alt_units` (never hard-deleted by bare comparison).
+    for (word, active_shaper, bare_shaper) in [
+        ("ᠬ\u{180F}", &utn, &oyun),
+        ("ᠺ\u{180B}ᠢ", &noto, &delehi),
+        ("ᠣ\u{180B}ᠨ", &delehi, &oyun),
+    ] {
+        let active_u = active_shaper.shape_units(word).unwrap().value;
+        let bare_u = bare_shaper.shape_units(word).unwrap().value;
+        assert_ne!(active_u, bare_u, "{word:?}");
+        let words = assert_consistent(word);
+        assert_eq!(words[0].units, active_u, "active FVS primary on {word:?}");
+        assert!(
+            words[0].alt_units.contains(&bare_u),
+            "zero-defect bare shape must stay in alt_units on {word:?}: {:?}",
+            words[0]
+        );
+    }
+
+    // In the full 6-font pool, lone `oyun` on `ᠤᠯᠤᠰ᠋` / `ᠠᠪ᠋` is consensus-pruned; in a 2-font
+    // `{utn57, oyun}` pool, active `Sz` / `O+Aa` ranks primary while bare `oyun` stays in `alt_units`.
+    for word in ["ᠤᠯᠤᠰ\u{180B}", "ᠠᠪ\u{180B}"] {
+        let utn_u = utn.shape_units(word).unwrap().value;
+        let oyun_u = oyun.shape_units(word).unwrap().value;
+        assert_ne!(utn_u, oyun_u);
+        let full_w = assert_consistent(word);
+        assert_eq!(full_w[0].units, utn_u);
+
+        let mut utn_oyun_pool = ShaperPool::new();
+        utn_oyun_pool.push_utn57("utn57");
+        utn_oyun_pool.push(
+            "oyun-gb2010",
+            load_shaper("oyun-gb2010", "oyun-gb2010-qagan.ttf", &fonts_dir),
+        );
+        let pair_w = utn_oyun_pool.shape_words(word).unwrap().value;
+        assert_eq!(
+            pair_w[0].units, utn_u,
+            "2-font active FVS primary on {word:?}"
+        );
+        assert_eq!(
+            pair_w[0].alt_units,
+            vec![oyun_u],
+            "2-font bare swallower shape stays in alt_units on {word:?}"
+        );
+    }
 }

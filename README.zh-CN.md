@@ -36,9 +36,9 @@
    - `probes`（字符簇锚定的动态塑形探针 `ShapingProbe`，**原生通吃剥离了全部字形名的 `post v3.0` `.otf` / `.ttf` 黑盒字体**，如 Noto OTF、`DraftNew-Regular.otf`、`monbaiti.ttf`）；
    - `gid` 兜底与 `overrides` 单字体微调覆盖。
 4. **多字体池逐词字形收敛 (`ShaperPool`)**  
-   面对单词、短句、整篇文章或混排多编码/多标准文本，无需词库即可直接逐词收敛至标准 UTN #57 字形：
-   - **混合编码直通与逐词剪枝去重**：自动将蒙科立 PUA 与 ZCode 词段路由至内置引擎（保留标点 1:1 映射），对 Unicode 词段执行逐词错码与未生效 `FVS1–4` 剪枝（原生识别 UTN #57 `fvs*.valid` 标记与经验证的 GSUB 同形消费豁免）并按标准 `WrittenUnit` 去重；
-   - **零风险词内剪枝、软先验排序与混合标准冲突保护**：对 UTN #57 专有变体与多家族一致反对的单字体缺陷字形执行零风险剪枝，其余候选通过校准软正字法先验与滑动窗口/篇章上下文排序（检测到多款严格配置互报硬错码时自动切换至 `±3` 局部窗口），并通过对称 API（`shape_positioned`、`shape_units`、`shape_units_str`、`normalize_text`、`shape_all`）及逐词 `shape_words`（`WordShape::alt_units`）输出结果。
+   面对单词、短句、整篇文章或混排多编码/多标准文本，无需词库即可仅凭**可见错码诊断**与**最终产出字形**直接逐词收敛至标准 UTN #57 字形：
+   - **混合编码直通与零错码字形去重**：自动将蒙科立 PUA 与 ZCode 词段路由至内置引擎（保留标点 1:1 映射），对 Unicode 词段每字体仅塑形一次即完成零错码过滤与标准 `WrittenUnit` 去重；
+   - **零风险词内剪枝、最终字形软先验与双层上下文保护**：对 UTN #57 专有变体与多家族一致反对的单字体缺陷字形执行零风险剪枝，其余多候选词结合最终字形 FVS 响应度、校准正字法先验与滑动窗口/篇章上下文排序（对全字体同形的孤立错标 FVS 零投票，且在多款严格配置互报硬错码时自动切换至 `±3` 局部窗口），并通过对称 API（`shape_positioned`、`shape_units`、`shape_units_str`、`normalize_text`、`shape_all`）及逐词 `shape_words`（`WordShape::alt_units`）输出结果。
 5. **全字形审计预生成与本地交互式竖排标定台 (`init-map`)**  
    基于 `Shaper::shape_detailed_raw` 标准探针词库与全字体 `0..num_glyphs` 四分类对账（`audit_font_gids`），按 GID 严格升序一键生成家族 `*.profile.json` 与离线竖排 SVG 标定网页（2×2 四槽位编辑器、`localStorage` 实时自动保存、`⌘S` / `Ctrl+S` 拦截保存），并内置零外部依赖的 `127.0.0.1` 本地直写服务器（`--serve` / `--port`）。
 
