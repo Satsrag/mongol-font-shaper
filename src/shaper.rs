@@ -73,6 +73,8 @@ use run::{Run, RunBuilder};
 
 pub(crate) use font::mongolian_buffer;
 
+/// Mongolian Birga (`U+1800`, `᠀`) / 蒙古文起首符 Birga（`U+1800`）。
+const BIRGA: char = '\u{1800}';
 /// Mongolian Nirugu / spine extender (`U+180A`, `᠊`) / 蒙古文延音符 Nirugu（`U+180A`）。
 const NIRUGU: char = '\u{180A}';
 /// Mongolian Free Variation Selector One (`U+180B`) / 蒙古文自由变体选择符 FVS1（`U+180B`）。

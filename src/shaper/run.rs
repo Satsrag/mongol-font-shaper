@@ -481,18 +481,30 @@ pub(super) fn is_init_only(unit: WrittenUnit) -> bool {
     matches!(unit, WrittenUnit::Zr | WrittenUnit::Cr)
 }
 
-/// Remove `Mvs` that `mongol-norm` must never see: one before a detached `Aa:isol` or before
-/// another `Mvs` is redundant (dropped silently); any remaining run-end `Mvs` is dangling
-/// (dropped and reported as a defensive fallback — run-trailing `Mvs` tokens without a following
-/// Mongolian letter are already detached as `U+202F` in [`RunBuilder::flush`] before
-/// [`write_mongolian_run`] is called). `Mvs` before any other positioned unit (`Init`, `Isol`,
-/// `Medi`, `Fina`, or `Nirugu:control`) is kept and handled natively by `mongol-norm 0.5.1`.
+/// Remove `Mvs` that `mongol-norm` must never see or that cannot form a valid run-leading
+/// separator:
+/// - `Mvs` before a detached `Aa:isol` or before another `Mvs` is redundant (dropped silently);
+/// - run-leading `Mvs` (no preceding unit in the run) immediately before `Medi` or `Fina` is
+///   dropped silently (a suffix cannot begin with a left-joining form, and `U+180E + U+200D`
+///   renders `hudum.otf`'s dashed `mvs` error glyph);
+/// - any remaining run-end `Mvs` is dangling (dropped and reported as a defensive fallback —
+///   run-trailing `Mvs` tokens without a following Mongolian letter are already detached as
+///   `U+202F` in [`RunBuilder::flush`] before [`write_mongolian_run`] is called).
 ///
-/// 移除不应交给 `mongol-norm` 的 `Mvs`：后接独立 `Aa:isol` 或另一个 `Mvs` 的属于多余分隔符
-/// （静默丢弃）；残余在 run 末尾的 `Mvs` 属于悬空控制符（丢弃并报告，仅作兜底防护——run 末尾
-/// 无后续蒙文字母的 `Mvs` 已在调用 [`write_mongolian_run`] 前由 [`RunBuilder::flush`] 统一拆出为
-/// `U+202F`）。后接其他任意带位置单元（`Init`、`Isol`、`Medi`、`Fina` 或 `Nirugu:control`）的
-/// `Mvs` 均原样保留，由 `mongol-norm 0.5.1` 原生处理。
+/// Run-leading `Mvs` before `Init`, `Isol`, or `Nirugu:control` (such as standalone case suffixes
+/// and `1990 ᠣᠨ` / `《ᠮᠣᠩᠭᠣᠯ》 ᠤᠨ`) and interior `Mvs` before any positioned unit (`Init`, `Isol`,
+/// `Medi`, `Fina`, or `Nirugu:control`) are kept and handled natively by `mongol-norm`.
+///
+/// 移除不应交给 `mongol-norm` 或无法作为合法词首分隔符的 `Mvs`：
+/// - 后接独立 `Aa:isol` 或另一个 `Mvs` 的属于多余分隔符（静默丢弃）；
+/// - 位于 run 开头（前方无任何已写出单元）且紧接 `Medi` 或 `Fina` 的 `Mvs` 静默丢弃（格后缀不可能以
+///   左连写词中/词尾形起首，且 `U+180E + U+200D` 在 `hudum.otf` 中会渲染为虚线报错框）；
+/// - 残余在 run 末尾的 `Mvs` 属于悬空控制符（丢弃并报告，仅作兜底防护——run 末尾无后续蒙文字母的
+///   `Mvs` 已在调用 [`write_mongolian_run`] 前由 [`RunBuilder::flush`] 统一拆出为 `U+202F`）。
+///
+/// 位于 run 开头且后接 `Init`、`Isol` 或 `Nirugu:control` 的 `Mvs`（如独立格后缀及 `1990 ᠣᠨ` /
+/// `《ᠮᠣᠩᠭᠣᠯ》 ᠤᠨ`），以及词内后接任意带位置单元（`Init`、`Isol`、`Medi`、`Fina` 或
+/// `Nirugu:control`）的 `Mvs` 均原样保留，由 `mongol-norm` 原生处理。
 fn drop_stray_mvs(
     written: &[(usize, PositionedWrittenUnit)],
     report: &mut Report,
@@ -512,6 +524,9 @@ fn drop_stray_mvs(
                 unit: WrittenUnit::Mvs,
                 ..
             }) => {}
+            Some(next)
+                if units.is_empty()
+                    && matches!(next.position, UnitPosition::Medi | UnitPosition::Fina) => {}
             Some(_) => units.push(unit),
             None => report.chain_break(
                 cluster,
@@ -793,5 +808,79 @@ mod tests {
             Run::Mongolian { units, .. } if units == &[p(WrittenUnit::A, UnitPosition::Isol)]
         ));
         assert!(matches!(&runs[1], Run::Passthrough(s) if s.chars().eq([NNBSP])));
+
+        // 5. Run-leading `Mvs` (single or consecutive) is dropped silently before `Medi`/`Fina`,
+        //    while kept before `Init`/`Isol`/`Nirugu:control`.
+        for (input, expected) in [
+            (
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::N, UnitPosition::Fina),
+                    p(WrittenUnit::Aa, UnitPosition::Isol),
+                ],
+                vec![
+                    p(WrittenUnit::N, UnitPosition::Fina),
+                    p(WrittenUnit::Aa, UnitPosition::Isol),
+                ],
+            ),
+            (
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::N, UnitPosition::Fina),
+                ],
+                vec![p(WrittenUnit::N, UnitPosition::Fina)],
+            ),
+            (
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::O, UnitPosition::Medi),
+                    p(WrittenUnit::A, UnitPosition::Fina),
+                ],
+                vec![
+                    p(WrittenUnit::O, UnitPosition::Medi),
+                    p(WrittenUnit::A, UnitPosition::Fina),
+                ],
+            ),
+            (
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::D, UnitPosition::Init),
+                    p(WrittenUnit::U, UnitPosition::Fina),
+                ],
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::D, UnitPosition::Init),
+                    p(WrittenUnit::U, UnitPosition::Fina),
+                ],
+            ),
+            (
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::I, UnitPosition::Isol),
+                ],
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::I, UnitPosition::Isol),
+                ],
+            ),
+            (
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::Nirugu, UnitPosition::Control),
+                    p(WrittenUnit::A, UnitPosition::Fina),
+                ],
+                vec![
+                    p(WrittenUnit::Mvs, UnitPosition::Control),
+                    p(WrittenUnit::Nirugu, UnitPosition::Control),
+                    p(WrittenUnit::A, UnitPosition::Fina),
+                ],
+            ),
+        ] {
+            let (kept, diag) = run_drop(&input);
+            assert!(diag.is_clean(), "{input:?}: {diag:?}");
+            assert_eq!(kept, expected, "{input:?}");
+        }
     }
 }
