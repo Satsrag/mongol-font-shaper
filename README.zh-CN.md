@@ -4,7 +4,7 @@
 > **AI 生成且未经人工验证，请谨慎使用**  
 > 本项目（包括源代码、字形映射配置、多字体判别规则及说明文档）由 AI 生成，**尚未经过全面的人工核对与蒙古文语言学专家验证**。复杂词缀变形、特殊字体映射或边缘编码转换中可能存在偏差，在生产系统、辞书校勘或正式语料归档中使用前请务必人工抽检核实、谨慎使用。
 
-**通用外部字体驱动的传统蒙古文（胡都木文）塑形器、UTN #57 规范化器与多字体语料自动判别工具**
+**通用外部字体驱动的传统蒙古文（胡都木文）塑形器、UTN #57 规范化器与多字体逐词字形收敛引擎**
 
 [English](./README.md) | 简体中文
 
@@ -35,10 +35,10 @@
    - `codepoints`（`cmap` Unicode 码位直连，如控制符 `U+180A`、`U+180E`、`U+202F`）；
    - `probes`（字符簇锚定的动态塑形探针 `ShapingProbe`，**原生通吃剥离了全部字形名的 `post v3.0` `.otf` / `.ttf` 黑盒字体**，如 Noto OTF、`DraftNew-Regular.otf`、`monbaiti.ttf`）；
    - `gid` 兜底与 `overrides` 单字体微调覆盖。
-4. **多字体池错码筛查与整本词典语料投票 (`ShaperPool`)**  
-   内置四维错码探针：缺字豆腐块（`NotDef`）、已知非法报错字形如 `U+25CC` 虚线圆圈与未消化变体选择符（`InvalidGlyph`）、词首/词中/词尾非预期连写齿断裂（`ChainPositionBreak`）与未映射笔墨字形（`UnmappedGlyph`）：
-   - 单条文本判别（`ShaperPool::detect_text`）：自动区分 **`Exact`（零分歧共识或唯一无错码胜出）** 与 **`Ambiguous`（多字体均合法但字形分歧提醒）**；
-   - 语料级批量投票（`ShaperPool::detect_corpus` / `--corpus`）：汇总整本词典或整篇文档的错码罚分，一锤定音锁定真实录入字体（例如区分微软 Baiti、蒙科立 GB2010 与蒙科立/奥云 GB2023）。
+4. **多字体池逐词字形收敛 (`ShaperPool`)**  
+   面对单词、短句、整篇文章或混排多编码/多标准文本，无需词库即可直接逐词收敛至标准 UTN #57 字形：
+   - **混合编码直通与逐词剪枝去重**：自动将蒙科立 PUA 与 ZCode 词段路由至内置引擎（保留标点 1:1 映射），对 Unicode 词段执行逐词错码与未生效 `FVS1–4` 剪枝（原生识别 UTN #57 `fvs*.valid` 标记与经验证的 GSUB 同形消费豁免）并按标准 `WrittenUnit` 去重；
+   - **零风险词内剪枝、软先验排序与混合标准冲突保护**：对 UTN #57 专有变体与多家族一致反对的单字体缺陷字形执行零风险剪枝，其余候选通过校准软正字法先验与滑动窗口/篇章上下文排序（检测到多款严格配置互报硬错码时自动切换至 `±3` 局部窗口），并通过对称 API（`shape_positioned`、`shape_units`、`shape_units_str`、`normalize_text`、`shape_all`）及逐词 `shape_words`（`WordShape::alt_units`）输出结果。
 5. **全字形审计预生成与本地交互式竖排标定台 (`init-map`)**  
    基于 `Shaper::shape_detailed_raw` 标准探针词库与全字体 `0..num_glyphs` 四分类对账（`audit_font_gids`），按 GID 严格升序一键生成家族 `*.profile.json` 与离线竖排 SVG 标定网页（2×2 四槽位编辑器、`localStorage` 实时自动保存、`⌘S` / `Ctrl+S` 拦截保存），并内置零外部依赖的 `127.0.0.1` 本地直写服务器（`--serve` / `--port`）。
 
@@ -182,26 +182,27 @@ mongol-font-shaper shape \
   "ᠠᠬ᠎ᠠ ᠶᠢᠨ"
 ```
 
-### 3. 多字体判别与整本词典投票 (`detect`)
+### 3. 多字体逐词字形收敛 (`shape --pool`)
 
 ```bash
-# 单条文本多字体判别（含免字体的内置 menk-pua 与 zcode，及奥云/蒙科立/Baiti 多标准错码淘汰）
-mongol-font-shaper detect \
+# 对未知标准或混排多编码文本直接逐词收敛为标准 UTN #57 文本（含免字体 menk-pua 与 zcode）
+mongol-font-shaper shape \
+  --pool "utn57" \
   --pool "menk-pua" \
   --pool "zcode" \
-  --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
   --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
-  --pool "baiti=/path/to/monbaiti.ttf:auto" \
-  "ᠭᠡᠷ ᠲᠦ᠍"
+  --pool "delehi2010=/path/to/mnglwhiteotf.ttf:delehi-gb2010" \
+  --pool "baiti=/path/to/monbaiti.ttf:baiti" \
+  --format text \
+  "ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠰᠠᠶᠢᠨ"
 
-# 整本词典/多行语料投票模式（--corpus），锁定整批语料所属的唯一正确字体
-mongol-font-shaper detect \
-  --corpus \
+# 查看逐词收敛结果与剩余备选字形 alt_units（支持 --format words 或 --format json）
+mongol-font-shaper shape \
   --pool "utn57" \
-  --pool "oyun2023=/path/to/OyunQaganTig.ttf:auto" \
   --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
-  --pool "baiti=/path/to/monbaiti.ttf:auto" \
-  -i "/path/to/corpus.txt"
+  --pool "baiti=/path/to/monbaiti.ttf:baiti" \
+  --format json \
+  -i "/path/to/article.txt"
 ```
 
 ### 4. 字体结构体检、全字形审计与可视化标定台 (`inspect` & `init-map`)
@@ -235,7 +236,7 @@ mongol-font-shaper init-map "/path/to/FontFile.ttf" \
 ## Rust 库调用示例
 
 ```rust
-use mongol_font_shaper::{DetectionStatus, Shaper, ShaperPool};
+use mongol_font_shaper::{Shaper, ShaperPool};
 
 fn main() -> Result<(), mongol_font_shaper::Error> {
     // 1. 内置 UTN #57 塑形器（严格绑定 `mongol-norm` 内置 `hudum.otf`，无需外部字体路径）
@@ -260,13 +261,15 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     assert_eq!(all.value.positioned, pos.value);
     assert_eq!(all.value.units, units.value);
 
-    // 多字体池判别（含内置 `utn57`、免字体蒙科立私用区 `menk-pua` 与 `zcode`）
+    // 多字体池逐词字形收敛（支持内置 `utn57`、免字体 `menk-pua` 与 `zcode` 及外部字体）
     let mut pool = ShaperPool::new();
     pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
-    let detected = pool.detect_text("ᠮᠣᠩᠭᠣᠯ")?;
-    assert_eq!(detected.status, DetectionStatus::Exact);
+    let converged = pool.shape_all("ᠮᠣᠩᠭᠣᠯ")?;
+    assert!(converged.diagnostics.is_clean());
+    let words = pool.shape_words("ᠮᠣᠩᠭᠣᠯ")?;
+    assert!(words.value[0].alt_units.is_empty());
 
     Ok(())
 }

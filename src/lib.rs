@@ -5,10 +5,10 @@
 //! > 本库（代码、字形映射表、判别规则及文档）由 AI 生成，**尚未经过全面的人工核验**。在生产环境或正式语料处理中使用前请务必人工核实、谨慎使用。
 //!
 //! `mongol-font-shaper` — Universal font-driven Traditional Mongolian shaping,
-//! UTN #57 normalization, and multi-font corpus encoding discrimination.
+//! UTN #57 normalization, and multi-font word-by-word shape convergence.
 //!
 //! `mongol-font-shaper` —— 通用外部字体驱动的传统蒙古文（胡都木文）塑形、
-//! UTN #57 规范化转换与多字体语料自动判别库。
+//! UTN #57 规范化转换与多字体逐词字形收敛库。
 //!
 //! # Overview / 核心能力概览
 //!
@@ -26,10 +26,13 @@
 //!   3. [`Shaper::normalize_text`] -> Canonical UTN #57 Unicode `String` (preserving spaces, punctuation, digits, CJK, Latin, Cyrillic)
 //!   - Or call [`Shaper::shape_all`] -> [`ShapedAll`] to obtain all three outputs together in one shaping pass.
 //!
-//! - **Multi-Font Detection & Corpus Voting / 多字体错码排除与整本语料投票 ([`ShaperPool`])**:
-//!   Evaluates single inputs ([`ShaperPool::detect_text`]) or entire dictionaries/corpora ([`ShaperPool::detect_corpus`])
-//!   across candidate font families (`UTN #57`, `Menk GB2023`, `Menk GB2010`, `Oyun GB2023`, `Delehi`, `Baiti`, `Menk-PUA`, `ZvvnMod`, `Z52`)
-//!   using `.notdef`, invalid error glyphs (`InvalidGlyph`), and positional joining-break (`ChainPositionBreak`) diagnostics.
+//! - **Word-by-Word Shape Convergence / 多字体逐词字形收敛 ([`ShaperPool`])**:
+//!   Converges arbitrary Mongolian inputs (single words, sentences, full articles, or mixed-encoding /
+//!   mixed-standard passages) directly to canonical UTN #57 shapes using per-word defect and
+//!   unconsumed-FVS pruning, canonical shape deduplication, calibrated orthographic priors, and
+//!   sliding-window/passage context propagation with an automatic mixed-standard conflict guard —
+//!   mirroring [`Shaper`]'s output APIs plus [`ShaperPool::shape_words`] ([`WordShape`]) for
+//!   exposing per-word `alt_units`.
 //!
 //! - **Profile Pre-Generation & Visual Calibration / 家族映射表预生成与本地可视化标定 ([`init_map`])**:
 //!   [`init_map::generate_draft_profile`] inspects font tables and runs a canonical probe vocabulary so one family profile
@@ -52,10 +55,7 @@ pub use init_map::{
 };
 pub use menk_pua::{menk_pua_punctuation, MenkShape};
 pub use mongol_norm::{PositionedWrittenUnit, Shaper as Utn57Shaper, UnitPosition, WrittenUnit};
-pub use pool::{
-    CandidateEvaluation, CorpusCandidateRank, CorpusDetectionReport, DetectionStatus, ShaperPool,
-    SingleDetectionResult,
-};
+pub use pool::{ShaperPool, WordShape};
 pub use profile::{
     font_bytes_fingerprint, font_fingerprint, FontOverrideSpec, FontProfile, GlyphRuleSpec,
     PositionalForms, RuleKind, ShapingProbe, PROFILE_SCHEMA_V1,

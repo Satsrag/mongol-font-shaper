@@ -69,30 +69,44 @@ use crate::profile::{
 };
 use builtin::BuiltinTable;
 use font::CompiledFont;
-use run::{Run, RunBuilder};
+use run::RunBuilder;
 
-pub(crate) use font::mongolian_buffer;
+pub(crate) use font::{mongolian_buffer, FvsObservations};
+pub(crate) use run::Run;
 
 /// Mongolian Birga (`U+1800`, `᠀`) / 蒙古文起首符 Birga（`U+1800`）。
-const BIRGA: char = '\u{1800}';
+pub(crate) const BIRGA: char = '\u{1800}';
 /// Mongolian Nirugu / spine extender (`U+180A`, `᠊`) / 蒙古文延音符 Nirugu（`U+180A`）。
-const NIRUGU: char = '\u{180A}';
+pub(crate) const NIRUGU: char = '\u{180A}';
 /// Mongolian Free Variation Selector One (`U+180B`) / 蒙古文自由变体选择符 FVS1（`U+180B`）。
-const FVS1: char = '\u{180B}';
+pub(crate) const FVS1: char = '\u{180B}';
 /// Mongolian Free Variation Selector Two (`U+180C`) / 蒙古文自由变体选择符 FVS2（`U+180C`）。
-const FVS2: char = '\u{180C}';
+pub(crate) const FVS2: char = '\u{180C}';
 /// Mongolian Free Variation Selector Three (`U+180D`) / 蒙古文自由变体选择符 FVS3（`U+180D`）。
-const FVS3: char = '\u{180D}';
+pub(crate) const FVS3: char = '\u{180D}';
 /// Mongolian Vowel Separator (`U+180E`) / 蒙古文元音分隔符 MVS（`U+180E`）。
-const MVS: char = '\u{180E}';
+pub(crate) const MVS: char = '\u{180E}';
 /// Mongolian Free Variation Selector Four (`U+180F`) / 蒙古文自由变体选择符 FVS4（`U+180F`）。
-const FVS4: char = '\u{180F}';
+pub(crate) const FVS4: char = '\u{180F}';
 /// Zero Width Non-Joiner (`U+200C`) / 零宽非连接符 ZWNJ（`U+200C`）。
-const ZWNJ: char = '\u{200C}';
+pub(crate) const ZWNJ: char = '\u{200C}';
 /// Zero Width Joiner (`U+200D`) / 零宽连接符 ZWJ（`U+200D`）。
-const ZWJ: char = '\u{200D}';
+pub(crate) const ZWJ: char = '\u{200D}';
 /// Narrow No-Break Space (`U+202F`) / 窄不断行空格 NNBSP（`U+202F`）。
-const NNBSP: char = '\u{202F}';
+pub(crate) const NNBSP: char = '\u{202F}';
+
+/// Returns `true` for Mongolian free variation selectors `FVS1–FVS4` (`U+180B..=U+180D`, `U+180F`).
+/// 判断字符是否为蒙古文自由变体选择符 `FVS1–FVS4`（`U+180B..=U+180D`、`U+180F`）。
+pub(crate) const fn is_fvs(ch: char) -> bool {
+    matches!(ch, FVS1 | FVS2 | FVS3 | FVS4)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShaperKind {
+    Font,
+    MenkPua,
+    ZCode,
+}
 
 /// Shared zero-dependency `mongol-norm` rule shaper/normalizer instance.
 /// 进程级共享的 `mongol-norm` 纯规则规范化器实例。
@@ -262,8 +276,14 @@ impl Shaper {
             Some(mng_language()),
             &[],
         );
+        let valid_fvs_gids = font::find_valid_fvs_gids(&font, profile);
         Ok(Self {
-            engine: Engine::Font(Box::new(CompiledFont { font, plan, table })),
+            engine: Engine::Font(Box::new(CompiledFont {
+                font,
+                plan,
+                table,
+                valid_fvs_gids,
+            })),
             font_name,
             profile_id: profile.id.clone(),
             bound_rule_count,
@@ -286,6 +306,15 @@ impl Shaper {
     /// 当前塑形器命中绑定的字形或码位数量。
     pub fn bound_rule_count(&self) -> usize {
         self.bound_rule_count
+    }
+
+    /// Underlying engine kind for [`crate::ShaperPool`] routing.
+    pub(crate) fn kind(&self) -> ShaperKind {
+        match &self.engine {
+            Engine::Font(_) => ShaperKind::Font,
+            Engine::MenkPua => ShaperKind::MenkPua,
+            Engine::ZCode => ShaperKind::ZCode,
+        }
     }
 
     /// Underlying `harfrust::Font` reference (`None` for built-in zero-font shapers).
@@ -381,7 +410,25 @@ impl Shaper {
     /// 输出格式 3：将完整文本转换为标准 UTN #57 蒙古文 Unicode 文本，原样保留非蒙文片段。
     pub fn normalize_text(&self, text: &str) -> Result<ShapedOutput<String>, Error> {
         let chars: Vec<char> = text.chars().collect();
-        Ok(self.normalize_with_coverage(&chars, true)?.0)
+        let (runs, mut diagnostics, _) = self.runs(&chars, true)?;
+        let mut value = String::with_capacity(chars.len() * 3);
+        for run in &runs {
+            match run {
+                Run::Passthrough(s) => value.push_str(s),
+                Run::Mongolian { start, end, units } => {
+                    normalize_mongolian_run(
+                        &chars,
+                        *start,
+                        *end,
+                        units,
+                        &mut value,
+                        Some(&mut diagnostics),
+                        true,
+                    );
+                }
+            }
+        }
+        Ok(ShapedOutput { value, diagnostics })
     }
 
     /// Single-pass output producing [`ShapedAll`] (`positioned`, `units`, and `normalized`)
@@ -431,36 +478,27 @@ impl Shaper {
         })
     }
 
-    /// Pool-evaluation helper returning both normalized text / diagnostics and the per-char
-    /// `handled` coverage bitmap (with `keep_detail = false` avoiding detail allocations in
-    /// corpus-wide detection).
+    /// Pool evaluation helper: run steps 1–2 of the shaping pipeline with optional per-FVS
+    /// observations for [`crate::ShaperPool`].
     ///
-    /// 供 [`ShaperPool`](crate::ShaperPool) 使用的评估接口：同时返回规范化文本、诊断信息与逐字符
-    /// `handled` 覆盖位图（在语料级批量判别中传入 `keep_detail = false` 以避免格式化 detail 字符串）。
-    pub(crate) fn normalize_with_coverage(
+    /// 供 [`crate::ShaperPool`] 使用的单次塑形入口：执行管线第 1–2 步并按需收集逐 FVS 观测信息。
+    pub(crate) fn runs_with_fvs(
         &self,
         chars: &[char],
         keep_detail: bool,
-    ) -> Result<(ShapedOutput<String>, Vec<bool>), Error> {
-        let (runs, mut diagnostics, handled) = self.runs(chars, keep_detail)?;
-        let mut value = String::with_capacity(chars.len() * 3);
-        for run in &runs {
-            match run {
-                Run::Passthrough(s) => value.push_str(s),
-                Run::Mongolian { start, end, units } => {
-                    normalize_mongolian_run(
-                        chars,
-                        *start,
-                        *end,
-                        units,
-                        &mut value,
-                        Some(&mut diagnostics),
-                        keep_detail,
-                    );
-                }
-            }
+        fvs_obs: Option<&mut FvsObservations>,
+    ) -> Result<(Vec<Run>, Diagnostics), Error> {
+        if chars.is_empty() {
+            return Ok((Vec::new(), Diagnostics::default()));
         }
-        Ok((ShapedOutput { value, diagnostics }, handled))
+        let mut builder = RunBuilder::new(chars, keep_detail);
+        match &self.engine {
+            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder, fvs_obs)?,
+            Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
+            Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
+        }
+        let (runs, diagnostics, _) = builder.finish();
+        Ok((runs, diagnostics))
     }
 
     /// Steps 1–2 of the pipeline: tokenize with the engine and finish each Mongolian run,
@@ -476,7 +514,7 @@ impl Shaper {
         }
         let mut builder = RunBuilder::new(chars, keep_detail);
         match &self.engine {
-            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder)?,
+            Engine::Font(cf) => font::tokenize(cf, chars, &mut builder, None)?,
             Engine::MenkPua => self.tokenize_builtin::<menk_pua::MenkPua>(chars, &mut builder),
             Engine::ZCode => self.tokenize_builtin::<zcode::ZCode>(chars, &mut builder),
         }
@@ -508,7 +546,7 @@ impl Shaper {
     }
 }
 
-fn canonical_mongolian_run(
+pub(crate) fn canonical_mongolian_run(
     start: usize,
     units: &[PositionedWrittenUnit],
     diagnostics: &mut Diagnostics,
@@ -529,7 +567,7 @@ fn canonical_mongolian_run(
     }
 }
 
-fn normalize_mongolian_run(
+pub(crate) fn normalize_mongolian_run(
     chars: &[char],
     start: usize,
     end: usize,

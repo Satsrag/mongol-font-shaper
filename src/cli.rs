@@ -16,8 +16,8 @@ use crate::profile::FontProfile;
 use crate::shaper::Shaper;
 
 const HELP_MAIN: &str = "\
-mongol-font-shaper — Font-driven Mongolian shaping, UTN #57 normalization & multi-font encoding detection
-mongol-font-shaper — 字体驱动的传统蒙古文塑形、UTN #57 规范化与多字体编码判别工具
+mongol-font-shaper — Font-driven Mongolian shaping, UTN #57 normalization & multi-font shape convergence
+mongol-font-shaper — 字体驱动的传统蒙古文塑形、UTN #57 规范化与多字体逐词字形收敛工具
 
 [CAUTION / 注意] AI-generated & unverified — please verify outputs and use with caution!
 [谨慎使用] 本工具及映射规则由 AI 生成，未经全面人工验证，请务必核实输出结果、谨慎使用！
@@ -26,10 +26,8 @@ USAGE / 用法:
   mongol-font-shaper <SUBCOMMAND> [OPTIONS]
 
 SUBCOMMANDS / 子命令:
-  shape      Shape Mongolian text into UTN #57 Unicode, WrittenUnit, or PositionedWrittenUnit
-             使用指定字体与家族配置对蒙古文塑形并输出标准 UTN #57 文本或字形单元序列
-  detect     Evaluate text or a multi-line corpus across a ShaperPool to identify the right font/encoding
-             使用多字体池对单条文本或整批词典语料进行错码筛查与字体归属投票鉴定
+  shape      Shape Mongolian text into UTN #57 Unicode, WrittenUnit, PositionedWrittenUnit, or per-word WordShape
+             使用指定字体与家族配置，或通过 --pool 多字体逐词收敛输出标准 UTN #57 文本或字形单元序列
   init-map   Pre-generate a human-editable *.profile.json (and optional local HTML/SVG calibration page)
              从字体文件预生成可人工修改的家族级 *.profile.json 映射表（及可选本地 HTML 标定页）
   inspect    Inspect font SFNT tables, glyph names, and Mongolian/PUA codepoint ranges
@@ -41,12 +39,13 @@ GLOBAL OPTIONS / 全局选项:
 ";
 
 const HELP_SHAPE: &str = "\
-mongol-font-shaper shape — Shape & normalize text with a font/FontProfile or built-in utn57 / menk-pua / zcode
-mongol-font-shaper shape — 使用外部字体与家族配置（或内置 utn57 / menk-pua / zcode）执行塑形及 UTN #57 规范化
+mongol-font-shaper shape — Shape & normalize text with a single font/profile or a multi-shaper convergence pool
+mongol-font-shaper shape — 使用单个字体/配置或 --pool 多字体池逐词收敛并输出标准 UTN #57 文本或字形单元
 
 USAGE / 用法:
   mongol-font-shaper shape [--profile <utn57|menk-pua|zcode|z52>] [OPTIONS] [TEXT]
   mongol-font-shaper shape --font <FONT_FILE> [--profile <noto-1x|baiti|menk-gb2010|delehi-gb2010|oyun-gb2010|utn57|auto|PROFILE.json>] [OPTIONS] [TEXT]
+  mongol-font-shaper shape --pool <SPEC> [--pool <SPEC> ...] [OPTIONS] [TEXT]
 
 OPTIONS / 选项:
   -f, --font <FILE>        Path to .ttf / .otf / .ttc font file (optional for built-in utn57 / menk-pua / zcode / z52)
@@ -54,28 +53,14 @@ OPTIONS / 选项:
       --face-index <N>     Font face index for .ttc collections (default: 0) / 字体集合索引（默认 0）
   -p, --profile <SPEC>     Built-in ('utn57' pinned to bundled hudum.otf, 'noto-1x', 'baiti', 'menk-gb2010', 'delehi-gb2010', 'oyun-gb2010', fontless 'menk-pua'/'zcode'/'z52'), 'auto', or *.profile.json (default: utn57)
                            内置（绑定内置 hudum.otf 的 'utn57'、'noto-1x'、'baiti'、'menk-gb2010'、'delehi-gb2010'、'oyun-gb2010'、免字体 'menk-pua'/'zcode'/'z52'）、实时推断 'auto' 或 *.profile.json（默认 utn57）
-      --format <FMT>       Output format: text | units | positioned | glyphs | json (default: text)
-                           输出格式：text（标准文本）| units（字形单元）| positioned（带位置单元）| glyphs | json
+      --pool <SPEC>        Register a shaper in a word-by-word convergence pool (repeatable):
+                           LABEL=FONT_PATH[:PROFILE] or built-in 'utn57' / 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
+                           向多字体逐词收敛池注册塑形器（可重复传入）：标签=字体路径[:配置] 或内置 'utn57' / 'menk-pua' / 'zcode' / 'z52'
+      --format <FMT>       Output format: text | units | positioned | words | glyphs | json (default: text)
+                           输出格式：text（标准文本）| units（字形单元）| positioned（带位置单元）| words（逐词收敛及备选字形，配合 --pool）| glyphs（单塑形器）| json
   -i, --input <FILE>       Read input text from file (otherwise [TEXT] arg or stdin) / 输入文件路径
   -o, --output <FILE>      Write output to file (default: stdout) / 输出文件路径
   -h, --help               Show help for 'shape' / 显示本命令帮助
-";
-
-const HELP_DETECT: &str = "\
-mongol-font-shaper detect — Multi-font encoding discrimination & corpus-level voting
-mongol-font-shaper detect — 多字体池错码排除与语料级字体自动鉴定
-
-USAGE / 用法:
-  mongol-font-shaper detect --pool <LABEL=FONT[:PROFILE]|utn57|menk-pua|zcode|z52> [--pool ...] [OPTIONS] [TEXT]
-
-OPTIONS / 选项:
-      --pool <SPEC>            Register a candidate: LABEL=FONT_PATH[:PROFILE] or built-in 'utn57' / 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
-                               注册候选：标签=字体路径[:配置]，或内置 'utn57' / 'menk-pua' / 'zcode' / 'z52'（可带 '标签=' 前缀）
-      --corpus                 Evaluate line-by-line across an entire file/dictionary (corpus voting mode)
-                               启用整本词典/多行语料批量投票模式（逐行累计错码率锁定唯一胜出字体）
-      --json                   Emit machine-readable JSON report / 输出结构化 JSON 报告
-  -i, --input <FILE>           Read input text/corpus from file / 从文件读取待检测文本或语料
-  -h, --help                   Show help for 'detect' / 显示本命令帮助
 ";
 
 const HELP_INIT_MAP: &str = "\
@@ -145,7 +130,6 @@ pub fn run_with_io(
             Ok(())
         }
         "shape" => cmd_shape(&args[1..], stdin, stdout, stderr),
-        "detect" => cmd_detect(&args[1..], stdin, stdout),
         "init-map" => cmd_init_map(&args[1..], stdout),
         "inspect" => cmd_inspect(&args[1..], stdout),
         other => Err(format!(
@@ -232,7 +216,8 @@ fn cmd_shape(
 ) -> Result<(), String> {
     let mut font_path: Option<String> = None;
     let mut face_index: u32 = 0;
-    let mut profile_spec = "utn57".to_owned();
+    let mut profile_spec: Option<String> = None;
+    let mut pool_specs: Vec<String> = Vec::new();
     let mut format = "text".to_owned();
     let mut input_file: Option<String> = None;
     let mut output_file: Option<String> = None;
@@ -257,7 +242,11 @@ fn cmd_shape(
             }
             "-p" | "--profile" => {
                 i += 1;
-                profile_spec = next_arg(args, i, "--profile")?;
+                profile_spec = Some(next_arg(args, i, "--profile")?);
+            }
+            "--pool" => {
+                i += 1;
+                pool_specs.push(next_arg(args, i, "--pool")?);
             }
             "--format" => {
                 i += 1;
@@ -281,6 +270,20 @@ fn cmd_shape(
         i += 1;
     }
 
+    if !pool_specs.is_empty() {
+        if font_path.is_some() || profile_spec.is_some() {
+            return Err(
+                "--pool cannot be combined with --font or --profile / --pool 不能与 --font 或 --profile 同时使用"
+                    .to_owned(),
+            );
+        }
+        let pool = build_pool_from_specs(&pool_specs)?;
+        let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
+        let rendered = render_pool_shape(&pool, &input, &format, stderr)?;
+        return write_output_dest(output_file.as_deref(), &rendered, stdout);
+    }
+
+    let profile_spec = profile_spec.unwrap_or_else(|| "utn57".to_owned());
     let shaper = if is_builtin_menk_pua_spec(&profile_spec)
         || font_path.as_deref().is_some_and(is_builtin_menk_pua_spec)
     {
@@ -295,7 +298,7 @@ fn cmd_shape(
         Shaper::builtin_utn57()
     } else {
         let font_path = font_path.ok_or_else(|| {
-            "missing required --font <FILE> option (or pass --profile utn57|menk-pua|zcode|z52) / 缺少必选参数 --font <字体文件>（或使用内置免传字体的 --profile utn57|menk-pua|zcode|z52）".to_owned()
+            "missing required --font <FILE> option (or pass --profile utn57|menk-pua|zcode|z52, or --pool) / 缺少必选参数 --font <字体文件>（或使用内置免传字体的 --profile utn57|menk-pua|zcode|z52，或 --pool）".to_owned()
         })?;
         let font_bytes = std::fs::read(&font_path).map_err(|e| {
             format!("cannot read font '{font_path}': {e} / 无法读取字体 '{font_path}': {e}")
@@ -349,6 +352,11 @@ fn cmd_shape(
             }
             lines.join("\n")
         }
+        "words" => {
+            return Err(
+                "--format words requires --pool / --format words 需搭配 --pool 使用".to_owned(),
+            );
+        }
         "json" => {
             let all = shaper.shape_all(&input).map_err(|e| e.to_string())?;
             let resp = JsonShapeResponse {
@@ -373,7 +381,7 @@ fn cmd_shape(
         }
         other => {
             return Err(format!(
-                "unsupported --format '{other}' (expected text|units|positioned|glyphs|json) / 不支持的输出格式 '{other}'"
+                "unsupported --format '{other}' (expected text|units|positioned|words|glyphs|json) / 不支持的输出格式 '{other}'"
             ))
         }
     };
@@ -381,65 +389,9 @@ fn cmd_shape(
     write_output_dest(output_file.as_deref(), &rendered, stdout)
 }
 
-fn emit_diag_warnings(diag: &Diagnostics, stderr: &mut dyn Write) {
-    if !diag.is_clean() {
-        let _ = writeln!(
-            stderr,
-            "warning (塑形告警): {} defect(s) detected (notdef={}, invalid={}, chain_break={}, unmapped={})",
-            diag.total_defects(),
-            diag.notdef_count,
-            diag.invalid_glyph_count,
-            diag.chain_break_count,
-            diag.unmapped_glyph_count
-        );
-        for issue in diag.issues.iter().take(5) {
-            let _ = writeln!(stderr, "  - {}", issue.summary());
-        }
-    }
-}
-
-fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> Result<(), String> {
-    let mut pool_specs: Vec<String> = Vec::new();
-    let mut corpus_mode = false;
-    let mut json_mode = false;
-    let mut input_file: Option<String> = None;
-    let mut positional_text: Option<String> = None;
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                let _ = write!(stdout, "{HELP_DETECT}");
-                return Ok(());
-            }
-            "--pool" => {
-                i += 1;
-                pool_specs.push(next_arg(args, i, "--pool")?);
-            }
-            "--corpus" => corpus_mode = true,
-            "--json" => json_mode = true,
-            "-i" | "--input" => {
-                i += 1;
-                input_file = Some(next_arg(args, i, "--input")?);
-            }
-            arg if arg.starts_with('-') => {
-                return Err(format!("unknown option '{arg}' / 未知选项 '{arg}'"));
-            }
-            pos => positional_text = Some(pos.to_owned()),
-        }
-        i += 1;
-    }
-
-    if pool_specs.is_empty() {
-        return Err(
-            "at least one --pool <LABEL=FONT[:PROFILE]> is required / 至少需要通过 --pool 指定一个候选字体"
-                .to_owned(),
-        );
-    }
-
+fn build_pool_from_specs(pool_specs: &[String]) -> Result<ShaperPool, String> {
     let mut pool = ShaperPool::new();
-
-    for spec in &pool_specs {
+    for spec in pool_specs {
         if is_builtin_utn57_spec(spec) {
             pool.push_utn57("utn57");
             continue;
@@ -489,86 +441,152 @@ fn cmd_detect(args: &[String], stdin: &mut dyn Read, stdout: &mut dyn Write) -> 
         let shaper = Shaper::from_bytes(font_bytes, 0, &profile).map_err(|e| e.to_string())?;
         pool.push(label.to_owned(), shaper);
     }
+    Ok(pool)
+}
 
-    let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
-
-    if corpus_mode {
-        let report = pool
-            .detect_corpus(input.lines())
-            .map_err(|e| e.to_string())?;
-        if json_mode {
-            let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
-            writeln!(stdout, "{s}").map_err(|e| e.to_string())?;
-        } else {
-            writeln!(
-                stdout,
-                "Corpus Font Identification Report / 语料级字体自动鉴定报告 (Lines / 总行数: {})",
-                report.total_lines
-            )
-            .map_err(|e| e.to_string())?;
-            writeln!(
-                stdout,
-                "Winner / 最佳匹配胜出字体: {}",
-                report.winner_label.as_deref().unwrap_or("(none / 无)")
-            )
-            .map_err(|e| e.to_string())?;
-            for (idx, r) in report.rankings.iter().enumerate() {
-                writeln!(
-                    stdout,
-                    "  #{:<2} {:<18} clean={} defective={} penalty={} (notdef={}, invalid={}, break={}, unmapped={})",
-                    idx + 1,
-                    r.label,
-                    r.clean_mongolian_lines,
-                    r.defective_lines,
-                    r.total_penalty,
-                    r.total_diagnostics.notdef_count,
-                    r.total_diagnostics.invalid_glyph_count,
-                    r.total_diagnostics.chain_break_count,
-                    r.total_diagnostics.unmapped_glyph_count,
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
-    } else {
-        let res = pool.detect_text(&input).map_err(|e| e.to_string())?;
-        if json_mode {
-            let s = serde_json::to_string_pretty(&res).map_err(|e| e.to_string())?;
-            writeln!(stdout, "{s}").map_err(|e| e.to_string())?;
-        } else {
-            writeln!(
-                stdout,
-                "Status / 判别状态: {:?}\nBest UTN #57 Output / 推荐标准输出: {}",
-                res.status, res.best_text
-            )
-            .map_err(|e| e.to_string())?;
-            if res.distinct_clean_outputs.len() > 1 {
-                writeln!(
-                    stdout,
-                    "Note / 提示: Multiple clean fonts produced different spellings ({}) — run --corpus on the whole document to lock the font! / 多款零错码字体产出不同拼写，建议对整篇文档加 --corpus 锁定唯一字体！",
-                    res.distinct_clean_outputs.join(" | ")
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            for c in &res.candidates {
-                writeln!(
-                    stdout,
-                    "  - {:<18} [{}] penalty={} units={} -> {}",
-                    c.label,
-                    if c.diagnostics.is_clean() {
-                        "CLEAN/干净"
-                    } else {
-                        "DEFECT/错码"
-                    },
-                    c.diagnostics.penalty_score(),
-                    c.diagnostics.shaped_unit_count,
-                    c.normalized_text
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
+fn render_pool_shape(
+    pool: &ShaperPool,
+    input: &str,
+    format: &str,
+    stderr: &mut dyn Write,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    struct JsonWordShape {
+        span: [usize; 2],
+        normalized: String,
+        units: Vec<String>,
+        positioned: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        alt_units: Vec<Vec<String>>,
     }
 
-    Ok(())
+    #[derive(Serialize)]
+    struct JsonPoolShapeResponse {
+        text: String,
+        units: Vec<String>,
+        positioned: Vec<String>,
+        words: Vec<JsonWordShape>,
+        diagnostics: Diagnostics,
+    }
+
+    match format {
+        "text" => {
+            let out = pool.normalize_text(input).map_err(|e| e.to_string())?;
+            emit_diag_warnings(&out.diagnostics, stderr);
+            Ok(out.value)
+        }
+        "units" => {
+            let out = pool.shape_units_str(input).map_err(|e| e.to_string())?;
+            emit_diag_warnings(&out.diagnostics, stderr);
+            Ok(out.value)
+        }
+        "positioned" => {
+            let out = pool.shape_positioned(input).map_err(|e| e.to_string())?;
+            emit_diag_warnings(&out.diagnostics, stderr);
+            Ok(out
+                .value
+                .iter()
+                .map(|u| format_positioned_unit(u.unit, u.position))
+                .collect::<Vec<_>>()
+                .join(" "))
+        }
+        "words" => {
+            let out = pool.shape_words(input).map_err(|e| e.to_string())?;
+            emit_diag_warnings(&out.diagnostics, stderr);
+            let mut lines = Vec::with_capacity(out.value.len());
+            for w in &out.value {
+                let primary = w
+                    .units
+                    .iter()
+                    .map(|u| u.as_str())
+                    .collect::<Vec<_>>()
+                    .join("+");
+                if w.alt_units.is_empty() {
+                    lines.push(format!(
+                        "[{}..{}] {}  ({})",
+                        w.span.start, w.span.end, w.normalized, primary
+                    ));
+                } else {
+                    let alts = w
+                        .alt_units
+                        .iter()
+                        .map(|seq| {
+                            seq.iter()
+                                .map(|u| u.as_str())
+                                .collect::<Vec<_>>()
+                                .join("+")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    lines.push(format!(
+                        "[{}..{}] {}  ({})  alt=[{}]",
+                        w.span.start, w.span.end, w.normalized, primary, alts
+                    ));
+                }
+            }
+            Ok(lines.join("\n"))
+        }
+        "glyphs" => Err(
+            "--format glyphs is only supported for a single shaper (without --pool) / --format glyphs 仅支持单塑形器模式（不带 --pool）"
+                .to_owned(),
+        ),
+        "json" => {
+            let out = pool
+                .shape_all_with_words(input)
+                .map_err(|e| e.to_string())?;
+            let (all, words) = out.value;
+            let json_words = words
+                .into_iter()
+                .map(|w| JsonWordShape {
+                    span: [w.span.start, w.span.end],
+                    normalized: w.normalized,
+                    units: w.units.iter().map(|u| u.as_str().to_owned()).collect(),
+                    positioned: w
+                        .positioned
+                        .iter()
+                        .map(|u| format_positioned_unit(u.unit, u.position))
+                        .collect(),
+                    alt_units: w
+                        .alt_units
+                        .into_iter()
+                        .map(|seq| seq.iter().map(|u| u.as_str().to_owned()).collect())
+                        .collect(),
+                })
+                .collect();
+            let resp = JsonPoolShapeResponse {
+                text: all.normalized,
+                units: all.units.iter().map(|u| u.as_str().to_owned()).collect(),
+                positioned: all
+                    .positioned
+                    .iter()
+                    .map(|u| format_positioned_unit(u.unit, u.position))
+                    .collect(),
+                words: json_words,
+                diagnostics: out.diagnostics,
+            };
+            serde_json::to_string_pretty(&resp).map_err(|e| e.to_string())
+        }
+        other => Err(format!(
+            "unsupported --format '{other}' (expected text|units|positioned|words|glyphs|json) / 不支持的输出格式 '{other}'"
+        )),
+    }
+}
+
+fn emit_diag_warnings(diag: &Diagnostics, stderr: &mut dyn Write) {
+    if !diag.is_clean() {
+        let _ = writeln!(
+            stderr,
+            "warning (塑形告警): {} defect(s) detected (notdef={}, invalid={}, chain_break={}, unmapped={})",
+            diag.total_defects(),
+            diag.notdef_count,
+            diag.invalid_glyph_count,
+            diag.chain_break_count,
+            diag.unmapped_glyph_count
+        );
+        for issue in diag.issues.iter().take(5) {
+            let _ = writeln!(stderr, "  - {}", issue.summary());
+        }
+    }
 }
 
 fn parse_font_and_profile_pair(rest: &str) -> (&str, &str) {

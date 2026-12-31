@@ -192,7 +192,7 @@ impl Report {
 ///
 /// [`Run::Passthrough`] 存放不经塑形直接输出的文本：空格、标点、数字、非蒙文或当前引擎不支持的文本、
 /// 还原后的标点、从词尾拆出的独立 `U+202F` 以及字体级 `.notdef` 字符。
-pub(super) enum Run {
+pub(crate) enum Run {
     /// Text emitted without shaping (spaces, punctuation, digits, unsupported text, mapped
     /// punctuation, detached trailing `U+202F`, and font-level `.notdef` chars).
     /// 不经塑形直接输出的文本（空格、标点、数字、不支持的字符、还原标点、拆出的末尾 `U+202F` 及字体级 `.notdef`）。

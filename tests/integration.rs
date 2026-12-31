@@ -12,10 +12,10 @@ use std::io::Cursor;
 use mongol_font_shaper::{
     audit_font_gids, cli::run_with_io, font_bytes_fingerprint, format_positioned_unit,
     generate_draft_profile, inspect_font, menk_pua, profile::CompiledGlyph,
-    render_calibration_html, utn57_shaper, zcode_punctuation, CalibrationServer, DetectionStatus,
-    DiagnosticIssue, Error, FontProfile, GidBucket, GlyphRuleSpec, MenkShape, PositionalForms,
-    PositionedWrittenUnit, RuleKind, Shaper, ShaperPool, UnitPosition, WrittenUnit, Z52Shape,
-    ZCodeShape,
+    render_calibration_html, utn57_shaper, zcode_punctuation, CalibrationServer, DiagnosticIssue,
+    Error, FontProfile, GidBucket, GlyphRuleSpec, MenkShape, PositionalForms,
+    PositionedWrittenUnit, RuleKind, Shaper, ShaperPool, UnitPosition, WordShape, WrittenUnit,
+    Z52Shape, ZCodeShape,
 };
 
 const NOTO_TTF_PATH: &str = concat!(
@@ -209,21 +209,21 @@ fn defect_diagnostics_catch_invalid_glyph_and_chain_position_break() {
     );
 }
 
-/// Test `ShaperPool::detect_text` (`Exact`, `Ambiguous`, `NoMongolianContent`) and
-/// `ShaperPool::detect_corpus` batch voting.
-/// 测试多字体池 `ShaperPool` 的单条判别（共识 `Exact`、错码排除 `Exact`、分歧告警 `Ambiguous`、纯外文透传）
-/// 以及整批词典语料投票 `detect_corpus`。
+/// Test `ShaperPool` word-by-word convergence, `alt_units` flagging, defect pruning,
+/// sliding-window context propagation, and symmetry with `Shaper`'s output APIs.
+/// 测试多字体池 `ShaperPool` 的逐词收敛、备选字形 `alt_units` 暴露、错码剪枝、上下文传播，
+/// 以及与 `Shaper` 对称的各类输出接口一致性。
 #[test]
-fn font_pool_single_detection_and_corpus_voting() {
+fn shaper_pool_word_convergence_and_context_propagation() {
     let bytes = hudum_bytes();
 
     // Candidate A ("utn57-std"): standard UTN #57 profile (`\u{202F}ᠶᠢᠨ` -> straight-shin `I:init`).
     // 候选字体 A（"utn57-std"）：标准 UTN #57 映射（`\u{202F}ᠶᠢᠨ` 映射为直胫 `I:init`）。
     let profile_a = FontProfile::builtin_utn57();
 
-    // Candidate B ("alt-yin"): simulates a GB2023-like convention where `u1836.I.init`
-    // maps to hooked `Y:init` while ending on `R` triggers `ChainPositionBreak`.
-    // 候选字体 B（"alt-yin"）：模拟在 `-yin` 上产出 `Y:init` 而在特定词条上触发 `ChainPositionBreak` 的另一流派。
+    // Candidate B ("alt-yin"): simulates a convention where `u1836.I.init` maps to hooked `Y:init`
+    // while ending on `R` triggers `ChainPositionBreak`.
+    // 候选字体 B（"alt-yin"）：模拟在 `-yin` 上产出 `Y:init` 而在以 `R` 结尾的词条上触发 `ChainPositionBreak`。
     let mut profile_b = FontProfile::builtin_utn57();
     profile_b.id = "alt-yin".to_owned();
     for rule in &mut profile_b.rules {
@@ -237,41 +237,64 @@ fn font_pool_single_detection_and_corpus_voting() {
         }
     }
 
+    let shaper_a = Shaper::from_bytes(bytes.clone(), 0, &profile_a).unwrap();
+    let shaper_b = Shaper::from_bytes(bytes, 0, &profile_b).unwrap();
+    let expected_yin_a = shaper_a.shape_units("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value;
+    let expected_yin_b = shaper_b.shape_units("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value;
+    assert_ne!(expected_yin_a, expected_yin_b);
+
     let mut pool = ShaperPool::new();
-    pool.push(
-        "utn57-std",
-        Shaper::from_bytes(bytes.clone(), 0, &profile_a).unwrap(),
+    pool.push("utn57-std", shaper_a);
+    pool.push("alt-yin", shaper_b);
+
+    // Case 1: Pure English + Chinese + '·' -> passthrough verbatim with 0 words and clean diagnostics.
+    let res_en = pool.shape_words("Hello · 你好").unwrap();
+    assert!(res_en.diagnostics.is_clean());
+    assert!(res_en.value.is_empty());
+    assert_eq!(
+        pool.normalize_text("Hello · 你好").unwrap().value,
+        "Hello · 你好"
     );
-    pool.push("alt-yin", Shaper::from_bytes(bytes, 0, &profile_b).unwrap());
 
-    // Case 1: Pure English + Chinese + '·' -> `NoMongolianContent`.
-    let res_en = pool.detect_text("Hello · 你好").unwrap();
-    assert_eq!(res_en.status, DetectionStatus::NoMongolianContent);
-    assert_eq!(res_en.best_text, "Hello · 你好");
+    // Case 2: Standard word `ᠮᠣᠩᠭᠣᠯ` -> Both shapers agree -> 1 word with empty `alt_units`.
+    let res_common = pool.shape_words("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert!(res_common.diagnostics.is_clean());
+    assert_eq!(res_common.value.len(), 1);
+    assert_eq!(res_common.value[0].span, 0..6);
+    assert!(res_common.value[0].alt_units.is_empty());
 
-    // Case 2: Standard word `ᠮᠣᠩᠭᠣᠯ` -> Both `utn57-std` & `alt-yin` produce identical output -> `Exact`!
-    let res_common = pool.detect_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
-    assert_eq!(res_common.status, DetectionStatus::Exact);
-    assert_eq!(res_common.distinct_clean_outputs.len(), 1);
+    // Case 3: Isolated `ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ` -> Both are clean with distinct shapes -> `alt_units` has the other shape.
+    let res_ambig = pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert!(res_ambig.diagnostics.is_clean());
+    assert_eq!(res_ambig.value.len(), 1);
+    assert_eq!(res_ambig.value[0].units, expected_yin_a);
+    assert_eq!(res_ambig.value[0].alt_units, vec![expected_yin_b.clone()]);
 
-    // Case 3: Word `ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ` -> Both are clean (`penalty=0`), but `utn57-std` produces `I` while `alt-yin` produces `Y` -> `Ambiguous`!
-    let res_ambig = pool.detect_text("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
-    assert_eq!(res_ambig.status, DetectionStatus::Ambiguous);
-    assert_eq!(res_ambig.distinct_clean_outputs.len(), 2);
+    // Case 4: Word `ᠭᠡᠷ` -> `alt-yin` triggers `ChainPositionBreak`, so `utn57-std` wins cleanly with empty `alt_units`.
+    let res_defect = pool.shape_words("ᠭᠡᠷ").unwrap();
+    assert!(res_defect.diagnostics.is_clean());
+    assert_eq!(res_defect.value.len(), 1);
+    assert!(res_defect.value[0].alt_units.is_empty());
 
-    // Case 4: Word `ᠭᠡᠷ` -> `alt-yin` triggers `ChainPositionBreak`, so `utn57-std` wins -> `Exact`!
-    let res_defect = pool.detect_text("ᠭᠡᠷ").unwrap();
-    assert_eq!(res_defect.status, DetectionStatus::Exact);
-    assert_eq!(res_defect.candidates[0].label, "utn57-std");
+    // Case 5: Multi-word passage `"ᠭᠡᠷ ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ"` -> `ᠭᠡᠷ` anchors `utn57-std`, keeping
+    // `expected_yin_a` ranked first while retaining `expected_yin_b` in `alt_units`, and all
+    // output APIs agree completely.
+    let sentence = "ᠭᠡᠷ ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ";
+    let all = pool.shape_all(sentence).unwrap();
+    let pos = pool.shape_positioned(sentence).unwrap();
+    let units = pool.shape_units(sentence).unwrap();
+    let units_str = pool.shape_units_str(sentence).unwrap();
+    let norm = pool.normalize_text(sentence).unwrap();
+    let words = pool.shape_words(sentence).unwrap();
 
-    // Case 5: Corpus-level voting across all entries locks `utn57-std` as the unique clean winner!
-    let corpus = ["ᠮᠣᠩᠭᠣᠯ", "ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ", "ᠭᠡᠷ"];
-    let report = pool.detect_corpus(corpus).unwrap();
-    assert_eq!(report.total_lines, 3);
-    assert_eq!(report.winner_label.as_deref(), Some("utn57-std"));
-    assert_eq!(report.rankings[0].clean_mongolian_lines, 3);
-    assert_eq!(report.rankings[0].defective_lines, 0);
-    assert_eq!(report.rankings[1].defective_lines, 1);
+    assert!(all.diagnostics.is_clean());
+    assert_eq!(all.value.positioned, pos.value);
+    assert_eq!(all.value.units, units.value);
+    assert_eq!(all.value.normalized, norm.value);
+    assert_eq!(words.value.len(), 2);
+    assert_eq!(words.value[1].units, expected_yin_a);
+    assert_eq!(words.value[1].alt_units, vec![expected_yin_b]);
+    assert!(units_str.value.contains(' '));
 }
 
 /// Test `inspect_font`, `generate_draft_profile` JSON round-trip, and `render_calibration_html`.
@@ -412,15 +435,16 @@ fn cli_subcommands_and_bilingual_output() {
     assert_eq!(String::from_utf8(stdout).unwrap().trim(), "M+O+A+G+N+N+O+L");
     assert!(stderr.is_empty());
 
-    // 3. `detect --json` with built-in UTN #57 pool entry (fontless `--pool utn57`).
+    // 3. `shape --pool utn57 --format json` with built-in UTN #57 pool entry.
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
         &[
-            "detect".to_owned(),
+            "shape".to_owned(),
             "--pool".to_owned(),
             "utn57".to_owned(),
-            "--json".to_owned(),
+            "--format".to_owned(),
+            "json".to_owned(),
             "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ".to_owned(),
         ],
         &mut Cursor::new(""),
@@ -428,8 +452,10 @@ fn cli_subcommands_and_bilingual_output() {
         &mut stderr,
     )
     .unwrap();
-    let detect_json = String::from_utf8(stdout).unwrap();
-    assert!(detect_json.contains("\"status\": \"exact\""));
+    let pool_json = String::from_utf8(stdout).unwrap();
+    assert!(pool_json.contains("\"words\": ["));
+    assert!(pool_json.contains("\"span\": ["));
+    assert!(stderr.is_empty());
 
     // 4. `inspect --json`.
     let mut stdout = Vec::new();
@@ -3297,37 +3323,31 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         .iter()
         .all(|g| g.entry == CompiledGlyph::NotDef));
 
-    // `ShaperPool` discriminates zero-font `menk-pua` vs built-in `utn57` cleanly via union coverage.
+    // `ShaperPool` seamlessly routes Menk PUA and Unicode words (both isolated and mixed in one string).
     let mut pool = ShaperPool::new();
     pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     assert_eq!(pool.len(), 2);
 
-    let det_pua = pool
-        .detect_text("\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}")
+    let expected_utn57 = ref_shaper.normalize("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    let pua_out = pool
+        .normalize_text("\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}")
         .unwrap();
-    assert_eq!(det_pua.status, DetectionStatus::Exact);
-    assert_eq!(det_pua.candidates[0].label, "menk-pua");
-    assert_eq!(det_pua.candidates[0].diagnostics.notdef_count, 0);
-    assert_eq!(det_pua.candidates[1].label, "utn57");
-    assert_eq!(det_pua.candidates[1].diagnostics.notdef_count, 6);
+    assert!(pua_out.diagnostics.is_clean());
+    assert_eq!(pua_out.value, expected_utn57);
 
-    let det_uni = pool.detect_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
-    assert_eq!(det_uni.status, DetectionStatus::Exact);
-    assert_eq!(det_uni.candidates[0].label, "utn57");
-    assert_eq!(det_uni.candidates[0].diagnostics.notdef_count, 0);
-    assert_eq!(det_uni.candidates[1].label, "menk-pua");
-    assert_eq!(det_uni.candidates[1].diagnostics.notdef_count, 6);
+    let uni_out = pool.normalize_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert!(uni_out.diagnostics.is_clean());
+    assert_eq!(uni_out.value, expected_utn57);
 
-    let det_corpus = pool
-        .detect_corpus([
-            "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}",
-            "\u{E2C1}\u{E276}\u{E31F}\u{E274}",
-        ])
+    let mixed_out = pool
+        .normalize_text("ᠮᠣᠩᠭᠣᠯ \u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}")
         .unwrap();
-    assert_eq!(det_corpus.total_lines, 2);
-    assert_eq!(det_corpus.winner_label.as_deref(), Some("menk-pua"));
-    assert_eq!(det_corpus.rankings[0].label, "menk-pua");
+    assert!(mixed_out.diagnostics.is_clean());
+    assert_eq!(
+        mixed_out.value,
+        format!("{expected_utn57} {expected_utn57}")
+    );
 
     // CLI `shape -p menk-pua` works with NO `--font` argument!
     for spec in ["menk-pua", "builtin:menk-pua"] {
@@ -3351,21 +3371,21 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
         let out_json = String::from_utf8(stdout).unwrap();
         assert!(out_json.contains("\"font_name\": \"builtin:menk-pua\""));
         assert!(out_json.contains("\"profile_id\": \"menk-pua\""));
-        let expected_utn57 = ref_shaper.normalize("ᠮᠣᠩᠭᠣᠯ").unwrap();
         assert!(out_json.contains(&format!("\"text\": \"{expected_utn57}\"")));
     }
 
-    // CLI `detect --pool menk-pua --pool utn57` works with zero external fonts!
+    // CLI `shape --pool menk-pua --pool utn57 --format json` works with zero external fonts!
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
         &[
-            "detect".to_owned(),
+            "shape".to_owned(),
             "--pool".to_owned(),
             "menk-pua".to_owned(),
             "--pool".to_owned(),
             "utn57".to_owned(),
-            "--json".to_owned(),
+            "--format".to_owned(),
+            "json".to_owned(),
             "\u{E2C1}\u{E276}\u{E31F}\u{E274}".to_owned(),
         ],
         &mut Cursor::new(""),
@@ -3374,9 +3394,9 @@ fn builtin_menk_pua_zero_font_shaper_pool_and_cli() {
     )
     .unwrap();
     assert!(stderr.is_empty());
-    let det_json = String::from_utf8(stdout).unwrap();
-    assert!(det_json.contains("\"status\": \"exact\""));
-    assert!(det_json.contains("\"label\": \"menk-pua\""));
+    let pool_json = String::from_utf8(stdout).unwrap();
+    assert!(pool_json.contains("\"words\": ["));
+    assert!(pool_json.contains("\"notdef_count\": 0"));
 }
 
 /// Verify calibration HTML studio `font_fingerprint` `localStorage` scoping across distinct
@@ -4303,47 +4323,31 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
             .all(|g| g.entry == CompiledGlyph::NotDef));
     }
 
-    // `ShaperPool` cleanly discriminates `zcode` vs `menk-pua` vs `utn57`!
+    // `ShaperPool` cleanly converges `zcode`, `menk-pua`, and `utn57` words (alone or mixed)!
     let mut pool = ShaperPool::new();
     pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
     assert_eq!(pool.len(), 3);
 
-    let det_z = pool.detect_text(zcode_monggol).unwrap();
-    assert_eq!(det_z.status, DetectionStatus::Exact);
-    assert_eq!(det_z.candidates[0].label, "zcode");
-    assert_eq!(det_z.candidates[0].diagnostics.notdef_count, 0);
-    assert_eq!(det_z.best_text, z_norm.value);
-    for loser in &det_z.candidates[1..] {
-        assert_eq!(
-            loser.diagnostics.notdef_count,
-            zcode_monggol.chars().count()
+    for sample in [zcode_monggol, menk_monggol, utn57_monggol] {
+        let out = pool.shape_all(sample).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{sample:?}: {:?}",
+            out.diagnostics
         );
+        assert_eq!(out.value.normalized, z_norm.value);
     }
 
-    let det_m = pool.detect_text(menk_monggol).unwrap();
-    assert_eq!(det_m.status, DetectionStatus::Exact);
-    assert_eq!(det_m.candidates[0].label, "menk-pua");
-    for loser in &det_m.candidates[1..] {
-        assert_eq!(loser.diagnostics.notdef_count, 6);
+    let all_three = format!("{zcode_monggol} {menk_monggol} {utn57_monggol}");
+    let mixed = pool.shape_words(&all_three).unwrap();
+    assert!(mixed.diagnostics.is_clean());
+    assert_eq!(mixed.value.len(), 3);
+    for w in &mixed.value {
+        assert_eq!(w.normalized, z_norm.value);
+        assert!(w.alt_units.is_empty());
     }
-
-    let det_u = pool.detect_text(utn57_monggol).unwrap();
-    assert_eq!(det_u.status, DetectionStatus::Exact);
-    assert_eq!(det_u.candidates[0].label, "utn57");
-    for loser in &det_u.candidates[1..] {
-        assert_eq!(loser.diagnostics.notdef_count, 6);
-    }
-
-    let det_corpus = pool
-        .detect_corpus([
-            zcode_monggol,
-            "\u{1873}\u{186A}\u{186C}\u{186C}\u{1870}\u{1868}",
-        ])
-        .unwrap();
-    assert_eq!(det_corpus.total_lines, 2);
-    assert_eq!(det_corpus.winner_label.as_deref(), Some("zcode"));
 
     // CLI `shape -p zcode` and `shape -p z52` work with NO `--font` argument!
     for spec in ["zcode", "z52", "builtin:zcode", "builtin:z52"] {
@@ -4370,18 +4374,18 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
         assert!(out_json.contains(&format!("\"text\": \"{}\"", z_norm.value)));
     }
 
-    // CLI `detect --pool z52 --pool menk-pua --corpus` works completely fontless!
+    // CLI `shape --pool z52 --pool menk-pua --format json` works completely fontless!
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
         &[
-            "detect".to_owned(),
+            "shape".to_owned(),
             "--pool".to_owned(),
             "z52".to_owned(),
             "--pool".to_owned(),
             "menk-pua".to_owned(),
-            "--corpus".to_owned(),
-            "--json".to_owned(),
+            "--format".to_owned(),
+            "json".to_owned(),
         ],
         &mut Cursor::new(format!(
             "{zcode_monggol}\n\u{1894}\u{186A}\u{189D}\u{1868}\n"
@@ -4392,7 +4396,8 @@ fn builtin_zcode_zero_font_shaper_pool_and_cli() {
     .unwrap();
     assert!(stderr.is_empty());
     let report_json = String::from_utf8(stdout).unwrap();
-    assert!(report_json.contains("\"winner_label\": \"z52\""));
+    assert!(report_json.contains(&format!("\"normalized\": \"{}\"", z_norm.value)));
+    assert!(report_json.contains("\"notdef_count\": 0"));
 }
 
 /// Strictly verify `Engine::MenkPua` positive codepoint boundaries across `shape_glyphs`,
@@ -4625,52 +4630,23 @@ fn builtin_menk_pua_strict_codepoint_boundaries() {
         );
         assert!(emb_norm.value.contains(ch));
 
-        // Pool-level attribution for standalone and embedded forms.
-        let det_standalone = pool.detect_text(&standalone).unwrap();
-        let menk_standalone = det_standalone
-            .candidates
-            .iter()
-            .find(|c| c.label == "menk-pua")
-            .unwrap();
-        let det_embedded = pool.detect_text(&embedded).unwrap();
-        let menk_embedded = det_embedded
-            .candidates
-            .iter()
-            .find(|c| c.label == "menk-pua")
-            .unwrap();
-        if expected_pool_notdef {
-            assert_eq!(
-                menk_standalone.diagnostics.notdef_count, 1,
-                "pool U+{cp:04X}"
-            );
-            assert!(menk_standalone
-                .diagnostics
-                .issues
-                .contains(&DiagnosticIssue::NotDef {
-                    cluster: 0,
-                    codepoint: cp,
-                }));
-            assert_eq!(
-                menk_embedded.diagnostics.notdef_count, 1,
-                "pool embedded U+{cp:04X}"
-            );
-            assert!(menk_embedded
-                .diagnostics
-                .issues
-                .contains(&DiagnosticIssue::NotDef {
-                    cluster: 1,
-                    codepoint: cp,
-                }));
-        } else {
-            assert_eq!(
-                menk_standalone.diagnostics.notdef_count, 0,
-                "pool U+{cp:04X}"
-            );
-            assert_eq!(
-                menk_embedded.diagnostics.notdef_count, 0,
-                "pool embedded U+{cp:04X}"
-            );
+        // Pool-level behavior: unclaimed BOM/hole and standalone ZWNJ/ZWJ/NNBSP pass through
+        // cleanly with 0 NotDef; Menk PUA letters around a Unicode control still shape cleanly.
+        let pool_standalone = pool.normalize_text(&standalone).unwrap();
+        assert_eq!(
+            pool_standalone.diagnostics.notdef_count, 0,
+            "pool U+{cp:04X}"
+        );
+        if !expected_pool_notdef {
+            assert_eq!(pool_standalone.value, standalone);
+            assert!(pool_standalone.diagnostics.is_clean(), "pool U+{cp:04X}");
         }
+        let pool_embedded = pool.shape_words(&embedded).unwrap();
+        assert_eq!(
+            pool_embedded.diagnostics.notdef_count, 0,
+            "pool emb U+{cp:04X}"
+        );
+        assert!(pool_embedded.value.len() >= 2, "pool emb U+{cp:04X}");
     }
 }
 
@@ -4889,51 +4865,21 @@ fn builtin_zcode_strict_codepoint_boundaries() {
             "standalone embedded norm U+{cp:04X}"
         );
 
-        let det_standalone = pool.detect_text(&standalone).unwrap();
-        let zcode_standalone = det_standalone
-            .candidates
-            .iter()
-            .find(|c| c.label == "zcode")
-            .unwrap();
-        let det_embedded = pool.detect_text(&embedded).unwrap();
-        let zcode_embedded = det_embedded
-            .candidates
-            .iter()
-            .find(|c| c.label == "zcode")
-            .unwrap();
-        if expected_pool_notdef {
-            assert_eq!(
-                zcode_standalone.diagnostics.notdef_count, 1,
-                "pool U+{cp:04X}"
-            );
-            assert!(zcode_standalone
-                .diagnostics
-                .issues
-                .contains(&DiagnosticIssue::NotDef {
-                    cluster: 0,
-                    codepoint: cp,
-                }));
-            assert_eq!(
-                zcode_embedded.diagnostics.notdef_count, 1,
-                "pool embedded U+{cp:04X}"
-            );
-            assert!(zcode_embedded
-                .diagnostics
-                .issues
-                .contains(&DiagnosticIssue::NotDef {
-                    cluster: 1,
-                    codepoint: cp,
-                }));
-        } else {
-            assert_eq!(
-                zcode_standalone.diagnostics.notdef_count, 0,
-                "pool U+{cp:04X}"
-            );
-            assert_eq!(
-                zcode_embedded.diagnostics.notdef_count, 0,
-                "pool embedded U+{cp:04X}"
-            );
+        let pool_standalone = pool.normalize_text(&standalone).unwrap();
+        assert_eq!(
+            pool_standalone.diagnostics.notdef_count, 0,
+            "pool U+{cp:04X}"
+        );
+        if !expected_pool_notdef {
+            assert_eq!(pool_standalone.value, standalone);
+            assert!(pool_standalone.diagnostics.is_clean(), "pool U+{cp:04X}");
         }
+        let pool_embedded = pool.shape_words(&embedded).unwrap();
+        assert_eq!(
+            pool_embedded.diagnostics.notdef_count, 0,
+            "pool emb U+{cp:04X}"
+        );
+        assert!(pool_embedded.value.len() >= 2, "pool emb U+{cp:04X}");
     }
 
     // 5. Verify `U+202F` followed by `U+200D` / `U+FEFF` + ZCode letter does NOT bind as `Mvs`
@@ -5057,25 +5003,26 @@ fn strict_encoding_scope_rejects_cross_encoding_codepoints() {
     assert_eq!(pua_dotted.value, "\u{25CC}");
     assert!(pua_dotted.diagnostics.is_clean());
 
-    // 3. In `ShaperPool`, Menk PUA (`U+E234`, `U+E2F1`) triggers `NotDef` on the dual-rule Unicode
-    //    shaper, while unclaimed `U+E000` / `U+F8FF` stay at 0 `NotDef` across all candidates.
+    // 3. In `ShaperPool`, Menk PUA (`U+E234` punct -> `᠀`, `U+E2F1` letter -> shaped) is routed
+    //    directly to `menk-pua`, while unclaimed `U+E000` / `U+F8FF` pass through cleanly with 0 `NotDef`.
     let mut pool = ShaperPool::new();
     pool.push("unicode", unicode_shaper);
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
 
-    for (cp, expected_notdef) in [(0xE234u32, 1), (0xE2F1, 1), (0xE000, 0), (0xF8FF, 0)] {
+    let birga = pool.normalize_text("\u{E234}").unwrap();
+    assert!(birga.diagnostics.is_clean());
+    assert_eq!(birga.value, "\u{1800}");
+
+    let pua_m = pool.shape_words("\u{E2F1}").unwrap();
+    assert!(pua_m.diagnostics.is_clean());
+    assert_eq!(pua_m.value.len(), 1);
+
+    for cp in [0xE000u32, 0xF8FF] {
         let input = char::from_u32(cp).unwrap().to_string();
-        let det = pool.detect_text(&input).unwrap();
-        let uni_cand = det
-            .candidates
-            .iter()
-            .find(|c| c.label == "unicode")
-            .unwrap();
-        assert_eq!(
-            uni_cand.diagnostics.notdef_count, expected_notdef,
-            "pool unicode NotDef for U+{cp:04X}"
-        );
+        let out = pool.normalize_text(&input).unwrap();
+        assert!(out.diagnostics.is_clean(), "unclaimed U+{cp:04X}");
+        assert_eq!(out.value, input);
     }
 }
 
@@ -6885,155 +6832,108 @@ fn mvs_before_medi_fina_and_nirugu_preserved_for_mongol_norm_051() {
     assert!(zcode_nirugu_end.value.ends_with("\u{180E}\u{180A}"));
 }
 
-/// Focused tests for positive-only engines + `ShaperPool` union-based cross-encoding `NotDef`:
-/// 1. Pure Unicode `"ᠮᠣᠩᠭᠣᠯ"` -> `utn57` clean, `menk-pua` & `zcode` `notdef_count == 6`;
-/// 2. Pure Menk PUA with Menk punct `U+E236` -> `menk-pua` clean, `utn57` & `zcode` penalized incl. `U+E236`;
-/// 3. Pure Z52 with `U+202F` and Z52 punct `U+1852` -> `zcode` clean, `utn57` & `menk-pua` penalized;
-/// 4. Mixed-encoding line -> `BestEffortWithDefects`, both `utn57` and `menk-pua` get `notdef_count == 6`;
-/// 5. Cross-encoding controls inside Menk PUA and ZCode -> flagged `NotDef` in `ShaperPool`;
-/// 6. Neutral/external text + BOM `U+FEFF` + unassigned hole `U+E262` -> 0 `NotDef` across all candidates;
-/// 7. Broken Unicode font missing a real Hudum letter (`U+183A`) -> `notdef_count == 1` (never double-counted).
+/// Focused tests for `ShaperPool` mixed-encoding word-by-word convergence & `NotDef` reporting:
+/// 1. Pure Unicode, Menk PUA (+ Menk punct `U+E236`), and Z52 (+ `U+202F` + Z52 punct `U+1852`)
+///    converge cleanly in one built-in pool;
+/// 2. Mixed-encoding paragraph mixing Unicode + Menk PUA + Z52 + Birga `᠀+FVS1–3` + `1990 ᠣᠨ` +
+///    `《ᠮᠣᠩᠭᠣᠯ》 ᠤᠨ` + trailing `U+202F` + standalone `ZWJ`/`ZWNJ` converges cleanly in one call;
+/// 3. Neutral/external text + BOM `U+FEFF` + unassigned hole `U+E262` -> passthrough with 0 `NotDef`;
+/// 4. Broken Unicode font missing a real Hudum letter (`U+183A`) reports `NotDef` once at the
+///    exact global character cluster index (never double-counted).
 #[test]
-fn pool_union_notdef_attribution_across_encodings_and_broken_font() {
+fn pool_mixed_encoding_convergence_and_broken_font_notdef() {
     let mut pool = ShaperPool::new();
     pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");
     pool.push_zcode("zcode");
 
-    let find = |res: &mongol_font_shaper::SingleDetectionResult, label: &str| {
-        res.candidates
-            .iter()
-            .find(|c| c.label == label)
-            .unwrap_or_else(|| panic!("missing candidate {label}"))
-            .clone()
-    };
+    let expected_monggol = Shaper::builtin_utn57()
+        .normalize_text("ᠮᠣᠩᠭᠣᠯ")
+        .unwrap()
+        .value;
 
-    // 1. Pure Unicode `"ᠮᠣᠩᠭᠣᠯ"`.
-    let uni = pool.detect_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
-    assert_eq!(uni.status, DetectionStatus::Exact);
-    assert_eq!(uni.candidates[0].label, "utn57");
-    assert_eq!(find(&uni, "utn57").diagnostics.notdef_count, 0);
-    assert_eq!(find(&uni, "menk-pua").diagnostics.notdef_count, 6);
-    assert_eq!(find(&uni, "zcode").diagnostics.notdef_count, 6);
+    // 1. Pure Unicode, Menk PUA + punct `U+E236` (`᠂`), and Z52 + trailing `U+202F` + punct `U+1852` (`!`).
+    let uni = pool.normalize_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert!(uni.diagnostics.is_clean());
+    assert_eq!(uni.value, expected_monggol);
 
-    // 2. Pure Menk PUA with Menk punctuation `U+E236` (comma).
     let menk_input = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}\u{E236}";
-    let menk = pool.detect_text(menk_input).unwrap();
-    assert_eq!(menk.status, DetectionStatus::Exact);
-    assert_eq!(menk.candidates[0].label, "menk-pua");
-    assert!(find(&menk, "menk-pua").diagnostics.is_clean());
-    assert_eq!(find(&menk, "utn57").diagnostics.notdef_count, 7);
-    assert!(find(&menk, "utn57")
-        .diagnostics
-        .issues
-        .contains(&DiagnosticIssue::NotDef {
-            cluster: 6,
-            codepoint: 0xE236,
-        }));
-    assert_eq!(find(&menk, "zcode").diagnostics.notdef_count, 7);
-    assert!(find(&menk, "zcode")
-        .diagnostics
-        .issues
-        .contains(&DiagnosticIssue::NotDef {
-            cluster: 6,
-            codepoint: 0xE236,
-        }));
+    let menk = pool.normalize_text(menk_input).unwrap();
+    assert!(menk.diagnostics.is_clean());
+    assert_eq!(menk.value, format!("{expected_monggol}\u{1802}"));
 
-    // Verify `detect_corpus` applies per-line union coverage before tallying counters.
-    let menk_corpus = pool.detect_corpus([menk_input]).unwrap();
-    assert_eq!(menk_corpus.winner_label.as_deref(), Some("menk-pua"));
-    let utn_rank = menk_corpus
-        .rankings
-        .iter()
-        .find(|r| r.label == "utn57")
-        .unwrap();
-    assert_eq!(utn_rank.defective_lines, 1);
-    assert_eq!(utn_rank.total_diagnostics.notdef_count, 7);
-    assert!(utn_rank.total_diagnostics.issues.is_empty());
-
-    // 3. Pure Z52 with `U+202F` and Z52 punctuation `U+1852` ('!').
-    //    8 Z52 letters + 1 `U+202F` + 1 Z52 punct `U+1852` = 10 chars.
-    //    `utn57` handles `U+202F`, so it gets 9 NotDefs (the 8 Z52 letters + `U+1852`);
-    //    `menk-pua` handles none of them, so it gets 10 NotDefs.
     let z52_input =
         "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}\u{202F}\u{1852}";
-    let z52 = pool.detect_text(z52_input).unwrap();
-    assert_eq!(z52.status, DetectionStatus::Exact);
-    assert_eq!(z52.candidates[0].label, "zcode");
-    assert!(find(&z52, "zcode").diagnostics.is_clean());
-    assert_eq!(find(&z52, "utn57").diagnostics.notdef_count, 9);
-    assert!(find(&z52, "utn57")
-        .diagnostics
-        .issues
-        .contains(&DiagnosticIssue::NotDef {
-            cluster: 9,
-            codepoint: 0x1852,
-        }));
-    assert_eq!(find(&z52, "menk-pua").diagnostics.notdef_count, 10);
+    let z52 = pool.normalize_text(z52_input).unwrap();
+    assert!(z52.diagnostics.is_clean());
+    assert_eq!(z52.value, format!("{expected_monggol}\u{202F}!"));
 
-    // 4. Mixed-encoding line: `"ᠮᠣᠩᠭᠣᠯ \u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}"`.
-    let mixed = pool
-        .detect_text("ᠮᠣᠩᠭᠣᠯ \u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}")
-        .unwrap();
-    assert_eq!(mixed.status, DetectionStatus::BestEffortWithDefects);
-    assert_eq!(find(&mixed, "utn57").diagnostics.notdef_count, 6);
-    assert_eq!(find(&mixed, "menk-pua").diagnostics.notdef_count, 6);
-    assert_eq!(find(&mixed, "zcode").diagnostics.notdef_count, 12);
+    // 2. Mixed-encoding paragraph in a single call (including Birga + FVS1–3, mixed scripts,
+    //    standalone ZWJ/ZWNJ, trailing NNBSP).
+    let mixed_para = format!(
+        "\u{1800}\u{180B} 1990\u{202F}ᠣᠨ 《ᠮᠣᠩᠭᠣᠯ》\u{202F}ᠤᠨ {menk_input} {z52_input} \u{200D} \u{200C} ᠮᠣᠩᠭᠣᠯ\u{202F}"
+    );
+    let all = pool.shape_all(&mixed_para).unwrap();
+    let words = pool.shape_words(&mixed_para).unwrap();
+    assert!(all.diagnostics.is_clean(), "{:?}", all.diagnostics);
+    assert!(all.value.normalized.starts_with("\u{1800}\u{180B} 1990"));
+    assert!(all
+        .value
+        .normalized
+        .contains(&format!("{expected_monggol}\u{1802}")));
+    assert!(all
+        .value
+        .normalized
+        .contains(&format!("{expected_monggol}\u{202F}!")));
+    assert!(all.value.normalized.contains(" \u{200D} \u{200C} "));
+    assert!(all
+        .value
+        .normalized
+        .ends_with(&format!("{expected_monggol}\u{202F}")));
+    assert_eq!(words.value.len(), 6);
+    assert_eq!(
+        all.value.units,
+        words
+            .value
+            .iter()
+            .flat_map(|w| w.units.iter().copied())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        all.value.positioned,
+        words
+            .value
+            .iter()
+            .flat_map(|w| w.positioned.iter().copied())
+            .collect::<Vec<_>>()
+    );
 
-    // 5. Cross-encoding controls inside Menk PUA and ZCode.
-    for ctrl in ['\u{180A}', '\u{180E}', '\u{202F}', '\u{200C}', '\u{200D}'] {
-        let s = format!("\u{E2C1}{ctrl}\u{E268}");
-        let det = pool.detect_text(&s).unwrap();
-        let m = find(&det, "menk-pua");
-        assert_eq!(
-            m.diagnostics.notdef_count, 1,
-            "Menk PUA + U+{:04X}",
-            ctrl as u32
-        );
-        assert!(m.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
-            cluster: 1,
-            codepoint: ctrl as u32,
-        }));
-    }
-    for ctrl in ['\u{180A}', '\u{180E}', '\u{200C}', '\u{200D}'] {
-        let s = format!("\u{1865}{ctrl}\u{1867}");
-        let det = pool.detect_text(&s).unwrap();
-        let z = find(&det, "zcode");
-        assert_eq!(
-            z.diagnostics.notdef_count, 1,
-            "ZCode + U+{:04X}",
-            ctrl as u32
-        );
-        assert!(z.diagnostics.issues.contains(&DiagnosticIssue::NotDef {
-            cluster: 1,
-            codepoint: ctrl as u32,
-        }));
-    }
-
-    // 6. Neutral/external text + BOM + unassigned PUA hole -> 0 `NotDef` across all candidates.
+    // 3. Neutral/external text + BOM + unassigned PUA hole + empty input -> 0 `NotDef`.
     for neutral in [
+        "",
         "Hello 世界 (2026)! ᠀᠂᠐",
         "\u{FEFF}",
         "\u{E262}",
         "\u{FEFF}Hello 世界 (2026)! ᠀᠂᠐\u{E262}",
     ] {
-        let det = pool.detect_text(neutral).unwrap();
-        assert_eq!(
-            det.status,
-            DetectionStatus::NoMongolianContent,
-            "{neutral:?}"
+        let out = pool.shape_all(neutral).unwrap();
+        assert!(
+            out.diagnostics.is_clean(),
+            "{neutral:?}: {:?}",
+            out.diagnostics
         );
-        for cand in &det.candidates {
-            assert_eq!(
-                cand.diagnostics.notdef_count, 0,
-                "{neutral:?} must not trigger NotDef on {}",
-                cand.label
-            );
-        }
+        assert_eq!(out.value.normalized, neutral);
+        assert!(out.value.units.is_empty());
     }
 
-    // 7. Broken Unicode font missing a real Hudum letter (`U+183A`) in `ShaperPool` ->
-    //    `notdef_count == 1` (never double-counted as 2).
+    // Empty pool passes input through verbatim without panicking.
+    let empty_pool = ShaperPool::new();
+    let empty_out = empty_pool.normalize_text("ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert!(empty_out.diagnostics.is_clean());
+    assert_eq!(empty_out.value, "ᠮᠣᠩᠭᠣᠯ");
+
+    // 4. Broken Unicode font missing a real Hudum letter (`U+183A`) in `ShaperPool` ->
+    //    `notdef_count == 1` with exact global character cluster index (never double-counted).
     let broken_ttf = build_synthetic_ttf(
         "SyntheticMissing183A",
         &[SyntheticGlyphSpec {
@@ -7063,31 +6963,19 @@ fn pool_union_notdef_attribution_across_encodings_and_broken_font() {
     broken_pool.push_menk_pua("menk-pua");
     broken_pool.push_zcode("zcode");
 
-    let det_broken = broken_pool.detect_text("ᠠᠺ").unwrap();
-    let b = find(&det_broken, "broken-uni");
+    let det_broken = broken_pool.normalize_text("hi ᠠᠺ").unwrap();
     assert_eq!(
-        b.diagnostics.notdef_count, 1,
+        det_broken.diagnostics.notdef_count, 1,
         "broken Unicode font missing U+183A must report NotDef once, not double-counted: {:?}",
-        b.diagnostics
+        det_broken.diagnostics
     );
     assert_eq!(
-        b.diagnostics.issues,
+        det_broken.diagnostics.issues,
         vec![DiagnosticIssue::NotDef {
-            cluster: 1,
+            cluster: 4, // 'h'(0) 'i'(1) ' '(2) 'ᠠ'(3) 'ᠺ'(4)
             codepoint: 0x183A,
         }]
     );
-    assert_eq!(find(&det_broken, "menk-pua").diagnostics.notdef_count, 2);
-    assert_eq!(find(&det_broken, "zcode").diagnostics.notdef_count, 2);
-
-    let broken_corpus = broken_pool.detect_corpus(["ᠠᠺ"]).unwrap();
-    let b_rank = broken_corpus
-        .rankings
-        .iter()
-        .find(|r| r.label == "broken-uni")
-        .unwrap();
-    assert_eq!(b_rank.total_diagnostics.notdef_count, 1);
-    assert_eq!(b_rank.defective_lines, 1);
 }
 
 /// Focused contract test for the 3-variant `RuleKind` (`Units` / `Silent` / `Invalid`),
@@ -7708,7 +7596,7 @@ fn utn57_strictly_pinned_to_mongol_norm_hudum_otf() {
     let mut stderr = Vec::new();
     let pool_cli_err = run_with_io(
         &[
-            "detect".to_owned(),
+            "shape".to_owned(),
             "--pool".to_owned(),
             format!("noto={NOTO_TTF_PATH}:utn57"),
             "ᠮᠣᠩᠭᠣᠯ".to_owned(),
@@ -7723,19 +7611,20 @@ fn utn57_strictly_pinned_to_mongol_norm_hudum_otf() {
         "pool_cli_err={pool_cli_err}"
     );
 
-    // CLI `detect --pool std=utn57 --pool menk-pua --pool zcode` works with zero font files!
+    // CLI `shape --pool std=utn57 --pool menk-pua --pool zcode --format json` works with zero font files!
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     run_with_io(
         &[
-            "detect".to_owned(),
+            "shape".to_owned(),
             "--pool".to_owned(),
             "std=utn57".to_owned(),
             "--pool".to_owned(),
             "menk-pua".to_owned(),
             "--pool".to_owned(),
             "zcode".to_owned(),
-            "--json".to_owned(),
+            "--format".to_owned(),
+            "json".to_owned(),
             "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠤᠨ".to_owned(),
         ],
         &mut Cursor::new(""),
@@ -7744,8 +7633,8 @@ fn utn57_strictly_pinned_to_mongol_norm_hudum_otf() {
     )
     .unwrap();
     let out_json = String::from_utf8(stdout).unwrap();
-    assert!(out_json.contains("\"status\": \"exact\""));
-    assert!(out_json.contains("\"label\": \"std\""));
+    assert!(out_json.contains("\"words\": ["));
+    assert!(out_json.contains("\"notdef_count\": 0"));
 }
 
 /// Comprehensive parity suite comparing `Shaper::builtin_utn57()` against BOTH
@@ -9010,4 +8899,373 @@ fn invalid_fvs_in_run_birga_guard_and_leading_mvs_before_medi_fina() {
             "round-trip normalized parity {input:?}"
         );
     }
+}
+
+/// Verify CLI `shape --pool` across all formats (`text`, `units`, `positioned`, `words`, `json`),
+/// mixed-encoding inputs, `alt_units` exposure, and invalid flag combinations.
+#[test]
+fn shaper_pool_cli_formats_and_validation_errors() {
+    let menk_monggol = "\u{E2F1}\u{E291}\u{E2BD}\u{E2D9}\u{E291}\u{E2F9}";
+    let zcode_monggol = "\u{188C}\u{186D}\u{186A}\u{188A}\u{1871}\u{1871}\u{186D}\u{1890}";
+    let expected = Shaper::builtin_utn57()
+        .normalize_text("ᠮᠣᠩᠭᠣᠯ")
+        .unwrap()
+        .value;
+
+    // 1. `--format text`, `units`, `positioned`, `words`, `json` on mixed-encoding line.
+    let mixed = format!("ᠮᠣᠩᠭᠣᠯ {menk_monggol} {zcode_monggol}");
+    for (fmt, check) in [
+        ("text", format!("{expected} {expected} {expected}")),
+        (
+            "units",
+            "M+O+A+G+N+N+O+L M+O+A+G+N+N+O+L M+O+A+G+N+N+O+L".to_owned(),
+        ),
+        ("positioned", "M:init".to_owned()),
+        ("words", "[0..6]".to_owned()),
+        ("json", "\"words\": [".to_owned()),
+    ] {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        run_with_io(
+            &[
+                "shape".to_owned(),
+                "--pool".to_owned(),
+                "utn57".to_owned(),
+                "--pool".to_owned(),
+                "menk-pua".to_owned(),
+                "--pool".to_owned(),
+                "zcode".to_owned(),
+                "--format".to_owned(),
+                fmt.to_owned(),
+                mixed.clone(),
+            ],
+            &mut Cursor::new(""),
+            &mut stdout,
+            &mut stderr,
+        )
+        .unwrap();
+        assert!(stderr.is_empty(), "fmt={fmt} stderr={stderr:?}");
+        let out = String::from_utf8(stdout).unwrap();
+        assert!(out.contains(&check), "fmt={fmt} out={out:?}");
+    }
+
+    // 2. Removed legacy `detect` subcommand is cleanly rejected.
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    assert!(run_with_io(
+        &[
+            "detect".to_owned(),
+            "--pool".to_owned(),
+            "utn57".to_owned(),
+            "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut stdout,
+        &mut stderr,
+    )
+    .is_err());
+
+    // 3. Invalid option combinations are cleanly rejected.
+    for bad_args in [
+        vec!["shape", "--pool", "utn57", "--profile", "utn57", "ᠮᠣᠩᠭᠣᠯ"],
+        vec!["shape", "--pool", "utn57", "--format", "glyphs", "ᠮᠣᠩᠭᠣᠯ"],
+        vec!["shape", "--profile", "utn57", "--format", "words", "ᠮᠣᠩᠭᠣᠯ"],
+    ] {
+        let args: Vec<String> = bad_args.into_iter().map(str::to_owned).collect();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        assert!(
+            run_with_io(&args, &mut Cursor::new(""), &mut stdout, &mut stderr).is_err(),
+            "expected error for {args:?}"
+        );
+    }
+}
+
+/// Real-font convergence verification across all 6 primary Unicode profiles (`utn57`, `noto-1x`,
+/// `baiti`, `menk-gb2010`, `delehi-gb2010`, `oyun-gb2010`) plus built-in `menk-pua` and `zcode`.
+///
+/// Runs automatically whenever the local proprietary font directory (`fonts/` or the workspace's
+/// shared local `fonts/` folder) is present, and cleanly skips in clean-room CI environments.
+#[test]
+fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
+    use std::path::{Path, PathBuf};
+
+    let candidates = [
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts")),
+        PathBuf::from("/Volumes/SN570/Users/satsrag/orca/mongol-font-shaper/fonts"),
+    ];
+    let required_files = [
+        ("noto-1x", "noto-v1.04.ttf"),
+        ("baiti", "baiti-v5.53-win11.ttf"),
+        ("menk-gb2010", "menk-gb2010-qagan.ttf"),
+        ("delehi-gb2010", "delehi-gb2010-white.ttf"),
+        ("oyun-gb2010", "oyun-gb2010-qagan.ttf"),
+    ];
+    let Some(fonts_dir) = candidates.into_iter().find(|dir| {
+        required_files
+            .iter()
+            .all(|(_, file)| dir.join(file).is_file())
+    }) else {
+        return;
+    };
+
+    let load_shaper = |id: &str, file: &str, dir: &Path| -> Shaper {
+        let profile = FontProfile::builtin_by_id(id).unwrap();
+        Shaper::from_path(dir.join(file), 0, &profile).unwrap()
+    };
+
+    let utn = Shaper::builtin_utn57();
+    let noto = load_shaper("noto-1x", "noto-v1.04.ttf", &fonts_dir);
+    let baiti = load_shaper("baiti", "baiti-v5.53-win11.ttf", &fonts_dir);
+    let menk = load_shaper("menk-gb2010", "menk-gb2010-qagan.ttf", &fonts_dir);
+    let delehi = load_shaper("delehi-gb2010", "delehi-gb2010-white.ttf", &fonts_dir);
+    let oyun = load_shaper("oyun-gb2010", "oyun-gb2010-qagan.ttf", &fonts_dir);
+
+    let mut pool = ShaperPool::new();
+    pool.push_utn57("utn57");
+    pool.push(
+        "noto-1x",
+        load_shaper("noto-1x", "noto-v1.04.ttf", &fonts_dir),
+    );
+    pool.push(
+        "baiti",
+        load_shaper("baiti", "baiti-v5.53-win11.ttf", &fonts_dir),
+    );
+    pool.push(
+        "menk-gb2010",
+        load_shaper("menk-gb2010", "menk-gb2010-qagan.ttf", &fonts_dir),
+    );
+    pool.push(
+        "delehi-gb2010",
+        load_shaper("delehi-gb2010", "delehi-gb2010-white.ttf", &fonts_dir),
+    );
+    pool.push(
+        "oyun-gb2010",
+        load_shaper("oyun-gb2010", "oyun-gb2010-qagan.ttf", &fonts_dir),
+    );
+    pool.push_menk_pua("menk-pua");
+    pool.push_zcode("zcode");
+
+    let assert_consistent = |text: &str| -> Vec<WordShape> {
+        let all = pool.shape_all(text).unwrap();
+        let pos = pool.shape_positioned(text).unwrap();
+        let units = pool.shape_units(text).unwrap();
+        let norm = pool.normalize_text(text).unwrap();
+        let words = pool.shape_words(text).unwrap();
+        assert_eq!(all.value.positioned, pos.value, "{text:?}");
+        assert_eq!(all.value.units, units.value, "{text:?}");
+        assert_eq!(all.value.normalized, norm.value, "{text:?}");
+        assert_eq!(
+            all.value.units,
+            words
+                .value
+                .iter()
+                .flat_map(|w| w.units.iter().copied())
+                .collect::<Vec<_>>(),
+            "{text:?}"
+        );
+        words.value
+    };
+
+    // 1. UTN #57 canonical forms (`fvs*.valid`, `ᠲ+FVS2`, `ᠨ+FVS1+ᠨ+FVS1`, non-final `ᠭ+FVS2`)
+    //    converge unambiguously to `utn57` and round-trip cleanly.
+    for word in [
+        "ᠠ\u{180B}ᠣᠢ\u{180D}ᠭ\u{180C}ᠲ\u{180C}ᠠᠯ\u{180E}ᠠ",
+        "ᠠ\u{180B}ᠠᠰᠠᠨ\u{180B}ᠨ\u{180B}ᠠᠬ",
+        "ᠨᠠᠭ\u{180C}ᠡᠭ\u{180C}ᠡᠷᠠᠢ",
+    ] {
+        let expected_utn = utn.shape_all(word).unwrap();
+        assert!(expected_utn.diagnostics.is_clean(), "{word:?}");
+        let words = assert_consistent(word);
+        assert_eq!(words.len(), 1, "{word:?}");
+        assert_eq!(words[0].units, expected_utn.value.units, "{word:?}");
+        assert!(
+            words[0].alt_units.is_empty(),
+            "UTN #57 canonical signature {word:?} should converge unambiguously: {:?}",
+            words[0].alt_units
+        );
+        let rt = pool.shape_all(&words[0].normalized).unwrap();
+        assert!(rt.diagnostics.is_clean(), "round-trip {word:?}");
+        assert_eq!(
+            rt.value.units, expected_utn.value.units,
+            "round-trip {word:?}"
+        );
+    }
+
+    // 2. Verified GSUB-consumed same-shape exemptions keep the authentic shape.
+    //    `ᠥᠭ᠍ᠬᠦ` (Baiti/Menk fem G), `ᠮᠣᠩᠭᠣᠯ ᠳ᠋ᠦᠷ` (Menk/Delehi suffix D), `ᠳ᠋ᠤ` (Delehi D+U).
+    {
+        let words = assert_consistent("ᠥᠭ\u{180D}ᠬᠦ");
+        assert_eq!(
+            words[0].units,
+            baiti.shape_units("ᠥᠭ\u{180D}ᠬᠦ").unwrap().value
+        );
+
+        let words = assert_consistent("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳ\u{180B}ᠦᠷ");
+        assert_eq!(
+            words[0].units,
+            menk.shape_units("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠳ\u{180B}ᠦᠷ").unwrap().value
+        );
+
+        let words = assert_consistent("ᠳ\u{180B}ᠤ");
+        let delehi_du = delehi.shape_units("ᠳ\u{180B}ᠤ").unwrap().value;
+        assert!(
+            words[0].units == delehi_du || words[0].alt_units.contains(&delehi_du),
+            "Delehi consumed-FVS `ᠳ᠋ᠤ` must not be eliminated by FVS pruning"
+        );
+    }
+
+    // 3. Consensus single-font outlier bug pruning (`noto-1x`, `oyun-gb2010`, `baiti`).
+    {
+        // Noto v1.04 lone bug on `ᠬ+FVS1` / ` ᠢᠶᠠᠷ`
+        let noto_word = "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢᠶᠠᠷ";
+        let words = assert_consistent(noto_word);
+        let utn_u = utn.shape_units(noto_word).unwrap().value;
+        let noto_u = noto.shape_units(noto_word).unwrap().value;
+        assert_ne!(utn_u, noto_u);
+        assert_eq!(words[0].units, utn_u);
+        assert!(
+            !words[0].alt_units.contains(&noto_u),
+            "Noto 1.04 lone outlier bug must be pruned: {:?}",
+            words[0].alt_units
+        );
+
+        // Baiti lone bug on `ᠴᠢᠩᠭ᠎ᠠ` (dotless H)
+        let baiti_bug_word = "ᠴᠢᠩᠭ\u{180E}ᠠ";
+        let words = assert_consistent(baiti_bug_word);
+        let menk_u = menk.shape_units(baiti_bug_word).unwrap().value;
+        let baiti_u = baiti.shape_units(baiti_bug_word).unwrap().value;
+        assert_ne!(menk_u, baiti_u);
+        assert_eq!(words[0].units, menk_u);
+        assert!(
+            !words[0].alt_units.contains(&baiti_u),
+            "Baiti lone outlier bug on ᠩᠭ᠎ᠠ must be pruned"
+        );
+
+        // Oyun lone bug on `MVS+ᠲ`
+        let oyun_bug_word = "ᠠ\u{180B}ᠣᠢ\u{180D}ᠪᠣᠷ\u{180E}ᠲᠣ\u{180C}";
+        let words = assert_consistent(oyun_bug_word);
+        let utn_u = utn.shape_units(oyun_bug_word).unwrap().value;
+        let oyun_u = oyun.shape_units(oyun_bug_word).unwrap().value;
+        assert_eq!(words[0].units, utn_u);
+        if oyun_u != utn_u {
+            assert!(!words[0].alt_units.contains(&oyun_u));
+        }
+    }
+
+    // 4. Calibrated soft orthographic tie-breakers rank accurately in 1-word mode while NEVER
+    //    deleting genuine alternative shapes from `alt_units`.
+    for (word, expected_shaper, alt_shaper) in [
+        ("ᠰᠠᠶᠢᠨ", &menk, &delehi),
+        ("ᠦᠶᠯᠡ", &menk, &delehi),
+        ("ᠪᠠᠢᠳᠠᠯ", &delehi, &menk),
+        ("ᠵᠢᠱᠢᠶᠡᠯᠡᠬᠦ", &delehi, &menk),
+        ("ᠬᠠᠸᠳᠠᠰᠤ", &menk, &delehi),
+        ("ᠲᠤᠰᠭᠠᠢ", &delehi, &menk),
+    ] {
+        let exp = expected_shaper.shape_units(word).unwrap().value;
+        let alt = alt_shaper.shape_units(word).unwrap().value;
+        assert_ne!(exp, alt, "expected real divergence on {word:?}");
+        let words = assert_consistent(word);
+        assert_eq!(words.len(), 1);
+        assert_eq!(words[0].units, exp, "soft prior primary on {word:?}");
+        assert!(
+            words[0].alt_units.contains(&alt),
+            "soft prior MUST keep alternative shape in alt_units for {word:?}"
+        );
+    }
+
+    // 5. Multi-word context propagation overrides isolated soft priors when surrounded by strong
+    //    witnesses from the opposite standard (`ᠪᠠᠢᠳᠠᠯ` in a Menk-GB2010 sentence).
+    let menk_ctx_sentence = "ᠰᠠᠶ\u{180B}ᠢᠬᠠᠨ ᠮᠠᠶ\u{180B}ᠢᠭ ᠦᠶᠯᠡ ᠰᠠᠶᠢᠨ ᠪᠠᠢᠳᠠᠯ";
+    let words = assert_consistent(menk_ctx_sentence);
+    assert_eq!(words.len(), 5);
+    assert_eq!(
+        words[4].units,
+        menk.shape_units("ᠪᠠᠢᠳᠠᠯ").unwrap().value,
+        "Menk-GB2010 passage context should flip `ᠪᠠᠢᠳᠠᠯ` from Delehi soft prior to Menk shape"
+    );
+
+    // 6. Mixed-standard conflict guard on a mixed Menk-GB2010 + Baiti-v5.53 article:
+    //    Menk headword (`ᠮᠠᠶ᠋ᠢᠭ` / `ᠰᠠᠶ᠋ᠢᠬᠠᠨ` clean on Menk, bad_fvs on Baiti) + `ᠤᠯᠤᠰ᠌`
+    //    (bad_fvs on UTN #57, clean on Menk/Baiti) + Baiti gloss (`ᠰᠢᠭᠤᠷᠭ᠍᠎ᠠ` bad_fvs on Menk/Noto,
+    //    clean on Baiti; `ᠥᠭ᠍ᠬᠦ` + Baiti `ᠪᠠᠢᠳᠠᠯ`) resolves BOTH standards cleanly inside one passage!
+    let mixed_article =
+        "ᠮᠠᠶ\u{180B}ᠢᠭ ᠰᠠᠶ\u{180B}ᠢᠬᠠᠨ ᠬᠠᠸᠳᠠᠰᠤ ᠤᠯᠤᠰ\u{180C} ᠮᠣᠩᠭᠣᠯ ᠮᠣᠩᠭᠣᠯ ᠮᠣᠩᠭᠣᠯ ᠮᠣᠩᠭᠣᠯ ᠰᠢᠭᠤᠷᠭ\u{180D}\u{180E}ᠠ ᠥᠭ\u{180D}ᠬᠦ ᠪᠠᠢᠳᠠᠯ";
+    let words = assert_consistent(mixed_article);
+    assert_eq!(words.len(), 11);
+    // Menk headword (`ᠮᠠᠶ᠋ᠢᠭ`) and Menk bare `ᠸ` (`ᠬᠠᠸᠳᠠᠰᠤ`) stay Menk:
+    assert_eq!(
+        words[0].units,
+        menk.shape_units("ᠮᠠᠶ\u{180B}ᠢᠭ").unwrap().value
+    );
+    assert_eq!(words[2].units, menk.shape_units("ᠬᠠᠸᠳᠠᠰᠤ").unwrap().value);
+    // Baiti tail (`ᠥᠭ᠍ᠬᠦ`, `ᠪᠠᠢᠳᠠᠯ`) stays Baiti (not overwritten by Menk passage votes!):
+    assert_eq!(
+        words[9].units,
+        baiti.shape_units("ᠥᠭ\u{180D}ᠬᠦ").unwrap().value
+    );
+    assert_eq!(words[10].units, baiti.shape_units("ᠪᠠᠢᠳᠠᠯ").unwrap().value);
+
+    // 7. Long single-standard passage (2,000 words) with a single rare typo causing mutual hard
+    //    defects across all 4 strict profiles (`min_conflict == 1`, ratio < 2%) must NOT falsely
+    //    trigger the mixed-standard guard, keeping full passage propagation intact!
+    let mut long_menk_words = Vec::with_capacity(2000);
+    for idx in 0..2000 {
+        if idx % 20 == 0 {
+            long_menk_words.push("ᠰᠠᠶ\u{180B}ᠢᠬᠠᠨ"); // strong Menk witness (bad on Baiti)
+        } else if idx % 20 == 10 {
+            long_menk_words.push("ᠤᠯᠤᠰ\u{180C}"); // GB2010 witness (bad on UTN #57)
+        } else {
+            long_menk_words.push("ᠮᠣᠩᠭᠣᠯ");
+        }
+    }
+    // Inject ONE single stray Baiti word (`bad` on Menk & Noto-1x) so all 4 strict profiles have
+    // >= 1 hard defect, testing the 2% conflict-ratio floor directly:
+    long_menk_words[5] = "ᠰᠢᠭᠤᠷᠭ\u{180D}\u{180E}ᠠ";
+    // Keep the final 25 words neutral (`ᠮᠣᠩᠭᠣᠯ`) except `words[1995] = "ᠪᠠᠢᠳᠠᠯ"` so ZERO
+    // local neighbors within +-12 carry anchor votes — proving passage-level propagation is active!
+    for slot in &mut long_menk_words[1975..2000] {
+        *slot = "ᠮᠣᠩᠭᠣᠯ";
+    }
+    long_menk_words[1995] = "ᠪᠠᠢᠳᠠᠯ";
+    let long_passage = long_menk_words.join(" ");
+    let long_out = pool.shape_words(&long_passage).unwrap();
+    assert_eq!(long_out.value.len(), 2000);
+    assert_eq!(
+        long_out.value[1995].units,
+        menk.shape_units("ᠪᠠᠢᠳᠠᠯ").unwrap().value,
+        "single typo in a 2000-word Menk passage must not disable passage-level context propagation"
+    );
+
+    // 8. UTN #57 prose passage with `U+180E` suffix separator (as in `mongol-norm/tests/test.txt`).
+    let utn_prose = "ᠪᠠᠶ\u{180B}ᠢᠭᠤᠯᠤᠯᠲᠠ\u{180E}ᠶᠢᠨ ᠨᠠᠮ\u{180E}ᠤᠨ ᠠ\u{180B}ᠣᠢ\u{180D}ᠭ\u{180C}ᠲ\u{180C}ᠠᠯ\u{180E}ᠠ ᠮᠣᠩᠭᠣᠯ\u{180E}ᠤᠨ";
+    let utn_words = assert_consistent(utn_prose);
+    assert_eq!(utn_words.len(), 4);
+    assert_eq!(
+        utn_words[0].units,
+        utn.shape_units("ᠪᠠᠶ\u{180B}ᠢᠭᠤᠯᠤᠯᠲᠠ\u{180E}ᠶᠢᠨ")
+            .unwrap()
+            .value
+    );
+    assert_eq!(
+        utn_words[1].units,
+        utn.shape_units("ᠨᠠᠮ\u{180E}ᠤᠨ").unwrap().value
+    );
+
+    // 9. Small 2-shaper pool (`utn57` + `noto-1x`): 1-vs-1 does NOT silently prune `noto-1x`,
+    //    safely preserving both candidates in `alt_units`!
+    let mut small_pool = ShaperPool::new();
+    small_pool.push_utn57("utn57");
+    small_pool.push(
+        "noto-1x",
+        load_shaper("noto-1x", "noto-v1.04.ttf", &fonts_dir),
+    );
+    let two_words = small_pool.shape_words("ᠮᠣᠩᠭᠣᠯ\u{202F}ᠢᠶᠠᠷ").unwrap();
+    assert_eq!(two_words.value.len(), 1);
+    assert_eq!(
+        two_words.value[0].alt_units.len(),
+        1,
+        "2-shaper pool must not treat 1-vs-1 as multi-family consensus bug pruning"
+    );
 }

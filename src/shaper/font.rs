@@ -25,6 +25,61 @@ pub(super) struct CompiledFont {
     pub font: Font,
     pub plan: ShapePlan,
     pub table: Vec<CompiledGlyph>,
+    /// Glyph IDs explicitly marking a valid/effective variation selector (e.g. `hudum.otf`'s
+    /// `fvs1.valid`..`fvs4.valid`), resolved dynamically from non-synthesized glyph names.
+    ///
+    /// 显式标记合法生效变体选择符的字形 ID（如 `hudum.otf` 的 `fvs1.valid`..`fvs4.valid`），
+    /// 在字体加载时按真实字形名动态解析。
+    pub valid_fvs_gids: Vec<u16>,
+}
+
+/// Per-FVS observations collected during a single `font::tokenize` pass for [`crate::ShaperPool`].
+/// 供 [`crate::ShaperPool`] 在单次 `font::tokenize` 中收集的逐 FVS 观测信息。
+#[derive(Default)]
+pub(crate) struct FvsObservations {
+    /// Input char indices of `FVS1–FVS4` whose cluster emitted `InvalidGlyph` or `NotDef`.
+    pub bad_indices: Vec<usize>,
+    /// Cluster start indices (`group.start`) of clusters containing a bad FVS, used to separate
+    /// FVS defects from non-FVS defects without double-counting.
+    pub bad_clusters: Vec<usize>,
+    /// Input char indices of `FVS1–FVS4` explicitly marked effective via `fvs1.valid`..`fvs4.valid`.
+    pub valid_marker_indices: Vec<usize>,
+    /// Input char indices of `FVS1–FVS4` that stayed in their own cluster as an unconsumed
+    /// `Silent` glyph rather than being ligated into the base letter.
+    pub leftover_silent_indices: Vec<usize>,
+}
+
+pub(super) fn find_valid_fvs_gids(font: &Font, profile: &crate::profile::FontProfile) -> Vec<u16> {
+    let is_valid_fvs_name = |name: &str| {
+        matches!(
+            name,
+            "fvs1.valid" | "fvs2.valid" | "fvs3.valid" | "fvs4.valid"
+        )
+    };
+    let mut gids: Vec<u16> = font
+        .glyph_names()
+        .filter_map(|(gid, name)| {
+            if !name.is_synthesized() && is_valid_fvs_name(name.as_str()) {
+                u16::try_from(gid.to_u32()).ok()
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Also honor pinned/nameless profiles (such as outline-stripped `hudum.otf` in `utn57`)
+    // where `fvs1.valid`..`fvs4.valid` are bound by explicit GID in `FontProfile::rules`.
+    for rule in &profile.rules {
+        if rule.kind == crate::profile::RuleKind::Silent
+            && rule.glyph_names.iter().any(|n| is_valid_fvs_name(n))
+        {
+            if let Some(gid) = rule.gid {
+                if !gids.contains(&gid) {
+                    gids.push(gid);
+                }
+            }
+        }
+    }
+    gids
 }
 
 static NOT_DEF: CompiledGlyph = CompiledGlyph::NotDef;
@@ -98,6 +153,7 @@ pub(super) fn tokenize<'a>(
     cf: &'a CompiledFont,
     chars: &[char],
     builder: &mut RunBuilder<'a>,
+    mut fvs_obs: Option<&mut FvsObservations>,
 ) -> Result<(), Error> {
     let glyphs = run_harfrust(cf, chars)?;
     let groups = group_by_cluster(&glyphs, chars.len());
@@ -108,7 +164,15 @@ pub(super) fn tokenize<'a>(
         builder.passthrough(0..first.start);
     }
     for group in &groups {
-        shape_group(builder, cf, chars, group, &mut gap, &mut pending);
+        shape_group(
+            builder,
+            cf,
+            chars,
+            group,
+            &mut gap,
+            &mut pending,
+            fvs_obs.as_deref_mut(),
+        );
     }
 
     Ok(())
@@ -175,6 +239,7 @@ fn shape_group<'a>(
     group: &ClusterGroup<'_>,
     gap: &mut JoinGap,
     pending: &mut Vec<Token<'a>>,
+    fvs_obs: Option<&mut FvsObservations>,
 ) {
     let text = &chars[group.start..group.end];
     let range = group.start..group.end;
@@ -223,6 +288,9 @@ fn shape_group<'a>(
     pending.clear();
     let mut all_silent = true;
     let mut has_notdef = false;
+    let mut has_invalid_or_notdef = false;
+    let mut has_valid_fvs_marker = false;
+    let mut has_leftover_silent = false;
     for &(gid, _) in group.glyphs {
         let entry = cf.table.get(gid as usize).unwrap_or(&NOT_DEF);
         if let Some(issue) = glyph_issue(entry, gid, group.start, first) {
@@ -230,8 +298,42 @@ fn shape_group<'a>(
         }
         all_silent &= matches!(entry, CompiledGlyph::Silent);
         has_notdef |= matches!(entry, CompiledGlyph::NotDef);
+        if fvs_obs.is_some() {
+            has_invalid_or_notdef |=
+                matches!(entry, CompiledGlyph::Invalid | CompiledGlyph::NotDef);
+            if cf.valid_fvs_gids.contains(&gid) {
+                has_valid_fvs_marker = true;
+            } else if matches!(entry, CompiledGlyph::Silent) {
+                has_leftover_silent = true;
+            }
+        }
         if let Some(token) = glyph_token(entry, group.start) {
             pending.push(token);
+        }
+    }
+    if let Some(obs) = fvs_obs {
+        if text.iter().any(|&c| matches!(c, FVS1 | FVS2 | FVS3 | FVS4)) {
+            if has_invalid_or_notdef {
+                obs.bad_clusters.push(group.start);
+                for (off, &ch) in text.iter().enumerate() {
+                    if matches!(ch, FVS1 | FVS2 | FVS3 | FVS4) {
+                        obs.bad_indices.push(group.start + off);
+                    }
+                }
+            } else if has_valid_fvs_marker {
+                for (off, &ch) in text.iter().enumerate() {
+                    if matches!(ch, FVS1 | FVS2 | FVS3 | FVS4) {
+                        obs.valid_marker_indices.push(group.start + off);
+                    }
+                }
+            } else if has_leftover_silent {
+                let all_fvs = text.iter().all(|&c| matches!(c, FVS1 | FVS2 | FVS3 | FVS4));
+                for (off, &ch) in text.iter().enumerate() {
+                    if matches!(ch, FVS1 | FVS2 | FVS3 | FVS4) && (off == 0 || all_fvs) {
+                        obs.leftover_silent_indices.push(group.start + off);
+                    }
+                }
+            }
         }
     }
     if matches!(first, MVS | NNBSP) && (was_in_mongolian || !has_notdef) {
