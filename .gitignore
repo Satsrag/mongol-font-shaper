@@ -1,5 +1,10 @@
 # Build outputs / 编译产物
 /target/
+/web/wasm/target/
+/web/public/pkg/
+/web/node_modules/
+/web/test-results/
+/web/playwright-report/
 
 # Local third-party and proprietary fonts (copyright isolation)
 # 本地收集的第三方与商业版权字体目录（严格版权隔离，禁止入库）

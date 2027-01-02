@@ -288,8 +288,21 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
 
 ---
 
+## 纯前端 WebAssembly 交互工作台 (`web/`)
+
+仓库内置纯前端 WebAssembly（`wasm32-unknown-unknown`）多字体逐词收敛与词库消歧交互工作台（详见 [`web/README.md`](./web/README.md)）。开箱内置 4 款引擎（`utn57`、`noto-1x`、`menk-pua`、`zcode`），支持直接拖入本地 `.ttf` / `.otf` / `.ttc` 字体文件或整个 `fonts/` 字体文件夹（自动匹配家族配置、优选主字重并缓存于本地 `IndexedDB`），提供竖排点击逐词检视器、主备选字形对比与多引擎塑形矩阵：
+
+```bash
+sh web/build.sh
+python3 -m http.server 4174 --bind 127.0.0.1 --directory web/public
+```
+
+随后在浏览器打开 `http://127.0.0.1:4174` 即可本地离线体验（所有字体解析与塑形计算均 100% 在浏览器本地完成）。
+
+---
+
 ## 版权合规与数据隔离规范
 
 1. **开源代码与功能性 JSON 配置（`MIT`）**：仓库内的所有 Rust 源代码及 `profiles/*.json` 家族映射配置仅记录字形名称/探针到 `WrittenUnit` 的功能性映射规则，**不含任何字体曲线轮廓、字形点阵或商业二进制数据**，采用 [MIT License](./LICENSE) 发布。
-2. **开源测试字体（`SIL OFL-1.1`）**：`tests/fonts/NotoSansMongolian-Regular.ttf` 遵循 [SIL Open Font License 1.1](./tests/fonts/OFL.txt) 随自动化测试提供。
+2. **开源测试与前端展示字体（`SIL OFL-1.1`）**：`tests/fonts/NotoSansMongolian-Regular.ttf` 与 `web/public/fonts/{hudum.otf,NotoSansMongolian-v1.04.ttf}` 均遵循 [SIL Open Font License 1.1](./web/public/fonts/OFL.txt) 提供（详见 [`web/public/fonts/NOTICE.txt`](./web/public/fonts/NOTICE.txt)）。
 3. **商业字体与轮廓标定页严格本地隔离**：本地收集的第三方商业字体（`fonts/`）以及包含 SVG 矢量轮廓预览的离线标定网页（`var/`）均已在 `.gitignore` 中严格屏蔽，**严禁提交或分发任何受版权保护的第三方字体文件及轮廓网页**。
