@@ -6936,15 +6936,12 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 fn generate_ephemeral_hex_token() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let mut bytes = [0u8; 16];
-    let mut filled = false;
     #[cfg(unix)]
-    {
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            if f.read_exact(&mut bytes).is_ok() {
-                filled = true;
-            }
-        }
-    }
+    let filled = std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok();
+    #[cfg(not(unix))]
+    let filled = false;
     if !filled {
         use std::collections::hash_map::RandomState;
         use std::hash::{BuildHasher, Hasher};

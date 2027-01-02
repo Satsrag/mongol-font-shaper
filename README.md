@@ -298,8 +298,21 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
 
 ---
 
+## Pure-Frontend WebAssembly Workbench (`web/`)
+
+An interactive pure-frontend WebAssembly (`wasm32-unknown-unknown`) workbench for `ShaperPool` multi-font word-by-word convergence and `ShapeLexicon` disambiguation lives in [`web/`](./web/README.md). It starts out of the box with 4 built-in engines (`utn57`, `noto-1x`, `menk-pua`, `zcode`), supports dragging local `.ttf` / `.otf` / `.ttc` font files or entire `fonts/` directories with automatic family profile matching and `IndexedDB` persistence, and provides a clickable vertical Word Inspector with per-engine comparison tables:
+
+```bash
+sh web/build.sh
+python3 -m http.server 4174 --bind 127.0.0.1 --directory web/public
+```
+
+Then open `http://127.0.0.1:4174` in your browser (all font parsing and shaping run 100% locally in WebAssembly).
+
+---
+
 ## Font Copyright & Clean-Room Policy
 
 - **Source Code & Functional JSON Profiles (`MIT` License)**: All Rust source code and pure functional glyph-to-`WrittenUnit` mapping files (`profiles/*.json`) contain **zero** font outlines, bitmaps, or proprietary binary data, and are licensed under the [MIT License](./LICENSE).
-- **Bundled Test Font (`SIL OFL-1.1`)**: `tests/fonts/NotoSansMongolian-Regular.ttf` is included solely for automated offline testing under the [SIL Open Font License 1.1](./tests/fonts/OFL.txt).
+- **Bundled Test & Web Display Fonts (`SIL OFL-1.1`)**: `tests/fonts/NotoSansMongolian-Regular.ttf` and `web/public/fonts/{hudum.otf,NotoSansMongolian-v1.04.ttf}` are royalty-free open-source fonts distributed under the [SIL Open Font License 1.1](./web/public/fonts/OFL.txt) (see [`web/public/fonts/NOTICE.txt`](./web/public/fonts/NOTICE.txt)).
 - **Local Proprietary Fonts & Calibration HTMLs (`gitignored`)**: Keep third-party/commercial fonts in local `fonts/` and generated SVG calibration pages in `var/` (both strictly ignored by `.gitignore`). Never commit proprietary font files or outline-containing HTMLs to public repositories.

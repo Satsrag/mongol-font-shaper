@@ -11,6 +11,9 @@ repository = "https://github.com/Satsrag/mongol-font-shaper"
 readme = "README.md"
 keywords = ["mongolian", "unicode", "shaping", "opentype", "utn57"]
 categories = ["text-processing", "internationalization"]
+# Root-anchored package allowlist: keeps `web/**` and `tests/**` out of the crates.io `.crate`
+# archive (~700 KiB) without triggering Cargo's `include`+`exclude` coexistence warning.
+# 根目录锚定的打包白名单：自动将 `web/**` 与 `tests/**` 排除在 crates.io 发布包之外以保持精简体积。
 include = [
     "/src/**",
     "/profiles/**",

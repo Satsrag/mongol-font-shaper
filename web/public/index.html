@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self' data: blob:; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';"
+    />
+    <meta name="theme-color" content="#f6f5f0" />
+    <meta
+      name="description"
+      content="Pure-frontend WebAssembly multi-font Mongolian ShaperPool & ShapeLexicon convergence workbench. 纯前端 WASM 传统蒙古文多字体逐词收敛与词库消歧工作台。"
+    />
+    <title>mongol-font-shaper · ShaperPool Workbench / 多字体收敛工作台</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%232e5147'/%3E%3Cpath d='M13 8v24m7-24v24m7-24v24M9 15h22M9 25h22' stroke='%23f6f5f0' stroke-width='2'/%3E%3C/svg%3E"
+    />
+    <link rel="preload" href="./fonts/hudum.otf" as="font" type="font/otf" crossorigin />
+    <link
+      rel="preload"
+      href="./fonts/NotoSansMongolian-v1.04.ttf"
+      as="font"
+      type="font/ttf"
+      crossorigin
+    />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <div class="shell">
+      <header class="site-header">
+        <a class="brand" href="./" aria-label="mongol-font-shaper home / 首页">
+          <span class="brand-mark" aria-hidden="true">ᠮ</span>
+          <span>mongol<span class="brand-light">-font-shaper</span></span>
+          <span class="brand-tag">SHAPER POOL · 多字体收敛工作台</span>
+        </a>
+        <div class="header-links">
+          <a class="source-link" href="./fonts/NOTICE.txt" target="_blank" rel="noreferrer">
+            SIL OFL-1.1 Fonts / 字体声明
+          </a>
+          <a
+            class="source-link"
+            href="https://github.com/Satsrag/mongol-font-shaper"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GitHub <span aria-hidden="true">↗</span>
+          </a>
+        </div>
+      </header>
+
+      <main>
+        <section class="intro" aria-labelledby="page-title">
+          <div class="intro-main">
+            <p class="eyebrow">
+              <span></span> PURE-FRONTEND WASM · SHAPERPOOL &amp; SHAPELEXICON LAB
+            </p>
+            <h1 id="page-title">
+              Converge every font. <span>Inspect every shape.</span>
+              <span class="headline-zh">多字体逐词收敛，逐字形透明检视。</span>
+            </h1>
+            <p class="intro-copy">
+              Drop local Unicode Mongolian fonts (Menk, Delehi, Oyun, Baiti, 2023) to expand the
+              active <code>ShaperPool</code>. All shaping and <code>IndexedDB</code> caching run
+              100% locally in your browser—zero files leave your device.
+              <span class="translation">
+                拖入本地蒙文字体文件或整个字体文件夹（自动匹配蒙科立/德力海/奥云/白体配置并持久化至本地
+                IndexedDB），纯浏览器本地 WASM 实时逐词收敛至标准 UTN #57 字形，字体绝不上传网络。
+              </span>
+            </p>
+          </div>
+
+          <div class="global-controls" aria-label="Workbench settings / 全局收敛选项">
+            <div class="control-card lexicon-card">
+              <label class="switch-row" for="lexicon-toggle">
+                <span class="switch-text">
+                  <span class="switch-title">内置词库消歧 ShapeLexicon</span>
+                  <span id="lexicon-counts" class="switch-sub">62,880 词头 + 35 助词</span>
+                </span>
+                <input id="lexicon-toggle" type="checkbox" checked disabled />
+              </label>
+              <div class="lexicon-foot">
+                <span id="lexicon-impact-badge" class="impact-badge">加载引擎中…</span>
+              </div>
+            </div>
+
+            <div class="control-card font-select-card">
+              <label class="select-label" for="input-font-select">
+                输入区与原文预览字体 / Input Font
+              </label>
+              <select id="input-font-select" class="select-control" disabled>
+                <option value="Hudum">Hudum (UTN #57 标准参考字体)</option>
+                <option value="NotoSansMongolian1x">Noto Sans Mongolian 1.04 (旧版 1.x)</option>
+              </select>
+              <span class="select-hint">同步绑定输入框与原文竖排预览</span>
+            </div>
+          </div>
+        </section>
+
+        <div class="workbench-grid">
+          <!-- Panel 01: ShaperPool Engine & Font Manager -->
+          <section class="panel pool-panel" aria-labelledby="pool-heading">
+            <div class="panel-heading">
+              <h2 id="pool-heading">
+                <span class="step">01</span>ShaperPool 引擎池
+                <span class="section-en">Font Pool</span>
+              </h2>
+              <span id="active-engine-badge" class="pill-badge">4 / 4 启用</span>
+            </div>
+
+            <div class="pool-body">
+              <div
+                id="font-dropzone"
+                class="dropzone"
+                role="region"
+                aria-label="拖放字体文件或文件夹 / Drop font files or folder"
+              >
+                <p class="dropzone-title">
+                  拖放 <code>.ttf</code> / <code>.otf</code> / <code>.ttc</code> 字体文件或整个
+                  <code>fonts/</code> 文件夹
+                </p>
+                <p class="dropzone-sub">
+                  自动识别家族配置、优选白体/常规主字重、过滤私用区与非胡都木字体，并持久缓存于浏览器
+                  IndexedDB
+                </p>
+                <div class="dropzone-actions">
+                  <button id="btn-pick-files" class="btn-secondary" type="button" disabled>
+                    选择字体文件
+                  </button>
+                  <button id="btn-pick-folder" class="btn-secondary" type="button" disabled>
+                    选择字体文件夹
+                  </button>
+                  <input
+                    id="file-picker"
+                    type="file"
+                    multiple
+                    accept=".ttf,.otf,.ttc"
+                    hidden
+                  />
+                  <input
+                    id="folder-picker"
+                    type="file"
+                    webkitdirectory
+                    directory
+                    multiple
+                    hidden
+                  />
+                </div>
+              </div>
+
+              <div id="import-feedback" class="import-feedback" hidden>
+                <div class="import-feedback-head">
+                  <span id="import-feedback-summary"></span>
+                  <button id="btn-dismiss-feedback" class="text-button" type="button">
+                    收起
+                  </button>
+                </div>
+                <details id="import-feedback-details" class="import-details" hidden>
+                  <summary id="import-feedback-details-summary">查看跳过/重复明细</summary>
+                  <ul id="import-feedback-list" class="import-list"></ul>
+                </details>
+              </div>
+
+              <div class="engine-group">
+                <div class="engine-group-head">
+                  <span>内置引擎 · BUILT-IN (4)</span>
+                  <span class="group-note">SIL OFL-1.1 / 免字体码表</span>
+                </div>
+                <div id="builtin-engines-list" class="engine-list"></div>
+              </div>
+
+              <div class="engine-group">
+                <div class="engine-group-head">
+                  <span>
+                    本地导入字体 · IMPORTED
+                    <span id="imported-count-label">(0)</span>
+                  </span>
+                  <div class="clear-cache-actions">
+                    <button
+                      id="btn-clear-fonts"
+                      class="danger-link-btn"
+                      type="button"
+                      hidden
+                    >
+                      清空缓存字体
+                    </button>
+                    <button
+                      id="btn-cancel-clear"
+                      class="text-button"
+                      type="button"
+                      hidden
+                    >
+                      取消
+                    </button>
+                  </div>
+                </div>
+                <div id="imported-engines-list" class="engine-list"></div>
+                <p id="imported-empty-hint" class="empty-hint">
+                  尚未导入外部字体。可直接拖入蒙科立、德力海、奥云、微软白体等本地字体文件或文件夹，刷新页面后自动恢复。
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <!-- Right Column: Input + Live Vertical Convergence + Canonical Outputs -->
+          <div class="editor-column">
+            <section class="panel input-panel" aria-labelledby="input-heading">
+              <div class="panel-heading">
+                <h2 id="input-heading">
+                  <span class="step">02</span>蒙古文输入
+                  <span class="section-en">Input Passage</span>
+                </h2>
+                <div class="heading-actions">
+                  <span id="active-input-font-tag" class="mono-tag">FONT: Hudum</span>
+                  <button id="btn-clear-input" class="text-button" type="button" disabled>
+                    清空 / Clear
+                  </button>
+                </div>
+              </div>
+
+              <label class="sr-only" for="input">Mongolian input text / 蒙古文输入</label>
+              <textarea
+                id="input"
+                class="mongolian-input"
+                lang="mn"
+                spellcheck="false"
+                autocapitalize="off"
+                autocomplete="off"
+                maxlength="8192"
+                placeholder="ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠰᠠᠶᠢᠨ"
+                disabled
+              >ᠮᠣᠩᠭᠣᠯ ᠤᠨ ᠰᠠᠶᠢᠨ ᠵᠦᠶᠯ ᠦᠶᠯᠡ ᠬᠠᠸᠳᠠᠰᠤ</textarea>
+
+              <div class="input-meta">
+                <span id="input-char-stats">—</span>
+                <span>MAX 8,192 CHARS · 实时逐词收敛</span>
+              </div>
+
+              <div class="preset-bar" role="group" aria-label="Sample presets / 示例预设">
+                <span class="toolbar-label">示例预设 Presets</span>
+                <button type="button" data-preset="menk2010" disabled>
+                  蒙科立 GB2010
+                </button>
+                <button type="button" data-preset="delehi2010" disabled>
+                  德力海 GB2010
+                </button>
+                <button type="button" data-preset="baiti" disabled>
+                  微软白体 Baiti
+                </button>
+                <button type="button" data-preset="utn57" disabled>
+                  UTN #57 标准
+                </button>
+                <button type="button" data-preset="mixed" disabled>
+                  多标准/多编码混排
+                </button>
+              </div>
+
+              <div
+                class="toolbar"
+                role="group"
+                aria-label="Insert control characters / 插入控制字符"
+              >
+                <span class="toolbar-label">插入控制符 Insert</span>
+                <button type="button" data-insert="180B" title="U+180B · FVS1 第一自由变体选择符" disabled>
+                  FVS1
+                </button>
+                <button type="button" data-insert="180C" title="U+180C · FVS2 第二自由变体选择符" disabled>
+                  FVS2
+                </button>
+                <button type="button" data-insert="180D" title="U+180D · FVS3 第三自由变体选择符" disabled>
+                  FVS3
+                </button>
+                <button type="button" data-insert="180F" title="U+180F · FVS4 第四自由变体选择符" disabled>
+                  FVS4
+                </button>
+                <button type="button" data-insert="180E" title="U+180E · MVS 蒙古文元音分隔符" disabled>
+                  MVS
+                </button>
+                <button type="button" data-insert="202F" title="U+202F · NNBSP 窄不换行空格" disabled>
+                  NNBSP
+                </button>
+                <button type="button" data-insert="180A" title="U+180A · NIRUGU 延音符" disabled>
+                  NIRUGU
+                </button>
+                <button type="button" data-insert="200D" title="U+200D · ZWJ 零宽连接符" disabled>
+                  ZWJ
+                </button>
+                <button type="button" data-insert="200C" title="U+200C · ZWNJ 零宽非连接符" disabled>
+                  ZWNJ
+                </button>
+              </div>
+            </section>
+
+            <!-- Panel 03: Synchronized Vertical Previews & Interactive Word Stream + Copyable Outputs -->
+            <section class="panel convergence-panel" aria-labelledby="convergence-heading">
+              <div class="panel-heading">
+                <h2 id="convergence-heading">
+                  <span class="step">03</span>竖排对照与收敛输出
+                  <span class="section-en">Converged UTN #57</span>
+                </h2>
+                <div class="convergence-head-tools">
+                  <button
+                    id="btn-reset-overrides"
+                    class="reset-overrides-btn"
+                    type="button"
+                    hidden
+                  >
+                    重置手动选择 (0)
+                  </button>
+                  <div
+                    class="vsize-switcher"
+                    role="group"
+                    aria-label="Vertical font size / 竖排字号"
+                  >
+                    <span class="vsize-label">字号</span>
+                    <button type="button" data-vsize="18">18</button>
+                    <button type="button" data-vsize="22" class="active-vsize">22</button>
+                    <button type="button" data-vsize="26">26</button>
+                    <button type="button" data-vsize="30">30</button>
+                  </div>
+                  <div class="legend-strip" aria-label="Word token legend / 词块图例">
+                    <span class="legend-chip unambiguous">唯一收敛</span>
+                    <span class="legend-chip ambiguous">+N 备选·点击选形</span>
+                    <span class="legend-chip lexicon-hit">词库消歧</span>
+                    <span class="legend-chip manual-hit">手动选定</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="vertical-compare-grid">
+                <div class="vertical-pane">
+                  <div class="vertical-pane-head">
+                    <span class="pane-title">原文竖排 Raw Input · 同步滚动</span>
+                    <span id="raw-preview-font-name" class="pane-font">Hudum</span>
+                  </div>
+                  <div id="raw-vertical-scroll" class="vertical-scroll">
+                    <div
+                      id="raw-vertical-preview"
+                      class="vertical-mongolian vertical-compare-pane v-size-22"
+                      lang="mn"
+                      aria-label="Raw vertical Mongolian preview / 原文竖排预览"
+                    ></div>
+                  </div>
+                </div>
+
+                <div class="vertical-pane converged-pane">
+                  <div class="vertical-pane-head">
+                    <span class="pane-title">收敛 UTN #57 · 点击备选词可切换字形</span>
+                    <span class="pane-font">Hudum (UTN #57)</span>
+                  </div>
+                  <div id="converged-vertical-scroll" class="vertical-scroll">
+                    <div
+                      id="converged-word-stream"
+                      class="vertical-mongolian vertical-compare-pane word-stream v-size-22"
+                      lang="mn"
+                      aria-label="Interactive converged UTN #57 words / 可点击逐词收敛结果"
+                    ></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="canonical-outputs">
+                <div class="output-block">
+                  <div class="output-block-head">
+                    <span class="output-label">规范化 UTN #57 文本 · Normalized Text</span>
+                    <button id="btn-copy-norm" class="copy-button" type="button" disabled>
+                      复制 UTN #57
+                    </button>
+                  </div>
+                  <p id="norm-text-output" class="norm-text-line" lang="mn"></p>
+                </div>
+
+                <div class="output-block">
+                  <div class="output-block-head">
+                    <span class="output-label">标准书写单元序列 · WrittenUnit Sequence</span>
+                    <button id="btn-copy-units" class="copy-button" type="button" disabled>
+                      复制 Units
+                    </button>
+                  </div>
+                  <div id="units-text-output" class="units-text-line"></div>
+                </div>
+              </div>
+
+              <p id="pool-error" class="error-banner" hidden></p>
+
+              <div class="result-foot">
+                <span id="convergence-summary">正在加载 WASM 引擎…</span>
+                <span id="pool-diag-badge">DIAGNOSTICS: —</span>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <!-- Panel 04: Word-by-Word Interactive Inspector & Per-Engine Matrix -->
+        <section class="panel inspector-panel" aria-labelledby="inspector-heading">
+          <div class="panel-heading">
+            <h2 id="inspector-heading">
+              <span class="step">04</span>逐词深度检视与多引擎矩阵
+              <span class="section-en">Word Inspector &amp; Per-Engine Matrix</span>
+            </h2>
+            <div class="inspector-nav">
+              <span id="inspector-position" class="mono-tag">词 — / —</span>
+              <button id="btn-prev-word" class="copy-button" type="button" disabled>
+                ← 上一词
+              </button>
+              <button id="btn-next-word" class="copy-button" type="button" disabled>
+                下一词 →
+              </button>
+            </div>
+          </div>
+
+          <div
+            id="word-chip-strip"
+            class="word-chip-strip"
+            role="tablist"
+            aria-label="Words in passage / 词段列表"
+          ></div>
+
+          <div id="inspector-empty" class="inspector-empty">
+            输入蒙古文后，点击上方收敛区中的任意词块即可查看原始码位拆解、切换备选字形，以及检视池内每款引擎的逐词塑形矩阵。
+          </div>
+
+          <div id="inspector-content" class="inspector-content" hidden>
+            <div class="inspector-top-grid">
+              <!-- 4A: Raw Word & Codepoint Breakdown -->
+              <div class="inspector-subcard">
+                <div class="subcard-head">
+                  <h3>1. 原始词段与码位拆解 · Raw Input &amp; Codepoints</h3>
+                  <span id="insp-span-badge" class="mono-tag"></span>
+                </div>
+                <div class="raw-word-showcase">
+                  <div class="glyph-box">
+                    <span class="glyph-box-caption" id="insp-raw-font-caption">Input Font</span>
+                    <div
+                      id="insp-raw-vertical"
+                      class="vertical-mongolian glyph-large"
+                      lang="mn"
+                    ></div>
+                  </div>
+                  <div class="codepoints-wrap">
+                    <div id="insp-encoding-badge" class="encoding-pill"></div>
+                    <div id="insp-codepoints" class="codepoints"></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 4B: Converged Canonical Result & Clickable Alternatives -->
+              <div class="inspector-subcard">
+                <div class="subcard-head">
+                  <h3>2. 收敛主字形与备选切换 · Converged Shape &amp; Alternatives</h3>
+                  <div class="subcard-actions">
+                    <button
+                      id="btn-insp-restore-default"
+                      class="text-button"
+                      type="button"
+                      hidden
+                    >
+                      恢复本词默认
+                    </button>
+                    <button id="btn-copy-word-norm" class="copy-button" type="button">
+                      复制本词 UTN #57
+                    </button>
+                  </div>
+                </div>
+                <div id="insp-lexicon-diff-banner" class="lexicon-diff-banner" hidden></div>
+                <div id="insp-candidates-grid" class="candidates-grid"></div>
+              </div>
+            </div>
+
+            <!-- 4C: Per-Engine Pool Comparison Matrix -->
+            <div class="inspector-matrix-card">
+              <div class="subcard-head">
+                <h3>3. 多引擎逐词塑形对照矩阵 · Per-Engine ShaperPool Comparison</h3>
+                <span id="insp-matrix-count" class="mono-tag"></span>
+              </div>
+              <div class="matrix-table-scroll">
+                <table class="matrix-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">引擎与配置 / Engine &amp; Profile</th>
+                      <th scope="col">本引擎竖排渲染 / Visual</th>
+                      <th scope="col">书写单元序列 / WrittenUnits &amp; Positioned</th>
+                      <th scope="col">收敛比对 / Match</th>
+                      <th scope="col">错码诊断 / Diagnostics</th>
+                    </tr>
+                  </thead>
+                  <tbody id="insp-matrix-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <p id="announcement" class="sr-only" role="status"></p>
+        <noscript>
+          <p class="error-banner">
+            请启用 JavaScript 与 WebAssembly 以运行多字体蒙古文塑形收敛工作台。 / Enable JavaScript
+            and WebAssembly to run the ShaperPool workbench.
+          </p>
+        </noscript>
+      </main>
+
+      <footer>
+        <span id="engine-status" role="status">正在加载 WASM 引擎与开源参考字体…</span>
+        <span>
+          ⚠️ AI 生成、未经人工全面核验，请核实结果谨慎使用
+          <span class="footer-dot">·</span>
+          <a href="./fonts/OFL.txt" target="_blank" rel="noreferrer">SIL OFL-1.1</a>
+          <span class="footer-dot">·</span>
+          <a href="./fonts/NOTICE.txt" target="_blank" rel="noreferrer">Font Provenance</a>
+        </span>
+      </footer>
+    </div>
+
+    <!-- Floating Candidate Picker Popover -->
+    <div
+      id="candidate-popover"
+      class="candidate-popover"
+      role="dialog"
+      aria-modal="false"
+      aria-label="选择候选字形 / Choose candidate shape"
+      hidden
+    ></div>
+  </body>
+</html>
