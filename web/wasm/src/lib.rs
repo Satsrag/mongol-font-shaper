@@ -174,8 +174,11 @@ pub struct CodepointBadge {
 pub struct AlternativeShapeInfo {
     pub units: Vec<String>,
     pub units_str: String,
+    pub positioned_str: String,
     pub normalized: String,
     pub lexicon_match: String,
+    pub supporting_engines: Vec<String>,
+    pub pruned_by_lexicon: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -238,7 +241,9 @@ pub struct WordAnalysis {
     pub positioned: Vec<String>,
     pub positioned_str: String,
     pub lexicon_match: String,
+    pub supporting_engines: Vec<String>,
     pub alternatives: Vec<AlternativeShapeInfo>,
+    pub lexicon_pruned_alternatives: Vec<AlternativeShapeInfo>,
     pub lexicon_effect: LexiconEffectInfo,
     pub engine_rows: Vec<EngineWordRow>,
 }
@@ -749,25 +754,6 @@ impl WasmWorkbench {
             let positioned_str = positioned.join(" ");
             let lexicon_match = format_lexicon_match(lexicon.matches(&w.units));
 
-            let alternatives: Vec<AlternativeShapeInfo> = w
-                .alt_units
-                .iter()
-                .map(|alt| {
-                    let alt_vec: Vec<String> = alt.iter().map(|u| u.as_str().to_owned()).collect();
-                    let alt_str = alt_vec.join("+");
-                    let alt_norm = utn_ref
-                        .normalize_written_units(alt)
-                        .unwrap_or_else(|_| alt_str.clone());
-                    let alt_lex = format_lexicon_match(lexicon.matches(alt));
-                    AlternativeShapeInfo {
-                        units: alt_vec,
-                        units_str: alt_str,
-                        normalized: alt_norm,
-                        lexicon_match: alt_lex,
-                    }
-                })
-                .collect();
-
             let span_key = (w.span.start, w.span.end);
             let w_with = with_lex_by_span.get(&span_key).copied().unwrap_or(w);
             let w_without = no_lex_by_span.get(&span_key).copied().unwrap_or(w);
@@ -891,6 +877,50 @@ impl WasmWorkbench {
                 }
             }
 
+            let build_alt_info =
+                |alt: &[WrittenUnit], pruned_by_lexicon: bool| -> AlternativeShapeInfo {
+                    let alt_vec: Vec<String> = alt.iter().map(|u| u.as_str().to_owned()).collect();
+                    let alt_str = alt_vec.join("+");
+                    let supporting_engines = collect_supporting_engines(&engine_rows, &alt_str);
+                    let best_row = pick_best_supporting_row(&engine_rows, &alt_str);
+                    let alt_norm = best_row
+                        .map(|r| r.normalized.clone())
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| utn_ref.normalize_written_units(alt).ok())
+                        .unwrap_or_else(|| alt_str.clone());
+                    let alt_pos = best_row
+                        .map(|r| r.positioned_str.clone())
+                        .unwrap_or_default();
+                    let alt_lex = format_lexicon_match(lexicon.matches(alt));
+                    AlternativeShapeInfo {
+                        units: alt_vec,
+                        units_str: alt_str,
+                        positioned_str: alt_pos,
+                        normalized: alt_norm,
+                        lexicon_match: alt_lex,
+                        supporting_engines,
+                        pruned_by_lexicon,
+                    }
+                };
+
+            let supporting_engines = collect_supporting_engines(&engine_rows, &units_str);
+            let alternatives: Vec<AlternativeShapeInfo> = w
+                .alt_units
+                .iter()
+                .map(|alt| build_alt_info(alt, false))
+                .collect();
+
+            let mut lexicon_pruned_alternatives: Vec<AlternativeShapeInfo> = Vec::new();
+            if self.use_lexicon {
+                for cand_units in
+                    std::iter::once(&w_without.units).chain(w_without.alt_units.iter())
+                {
+                    if cand_units != &w.units && !w.alt_units.iter().any(|a| a == cand_units) {
+                        lexicon_pruned_alternatives.push(build_alt_info(cand_units, true));
+                    }
+                }
+            }
+
             word_analyses.push(WordAnalysis {
                 word_index: word_idx,
                 char_start: w.span.start,
@@ -904,7 +934,9 @@ impl WasmWorkbench {
                 positioned,
                 positioned_str,
                 lexicon_match,
+                supporting_engines,
                 alternatives,
+                lexicon_pruned_alternatives,
                 lexicon_effect,
                 engine_rows,
             });
@@ -1590,6 +1622,38 @@ fn join_units(units: &[WrittenUnit]) -> String {
         .map(WrittenUnit::as_str)
         .collect::<Vec<_>>()
         .join("+")
+}
+
+fn collect_supporting_engines(rows: &[EngineWordRow], target_units_str: &str) -> Vec<String> {
+    let clean: Vec<String> = rows
+        .iter()
+        .filter(|r| r.applicable && r.diagnostics.is_clean && r.units_str == target_units_str)
+        .map(|r| r.label.clone())
+        .collect();
+    if !clean.is_empty() {
+        return clean;
+    }
+    rows.iter()
+        .filter(|r| r.applicable && r.units_str == target_units_str)
+        .map(|r| r.label.clone())
+        .collect()
+}
+
+fn pick_best_supporting_row<'a>(
+    rows: &'a [EngineWordRow],
+    target_units_str: &str,
+) -> Option<&'a EngineWordRow> {
+    rows.iter()
+        .find(|r| {
+            r.applicable
+                && r.diagnostics.is_clean
+                && r.profile_id == "utn57"
+                && r.units_str == target_units_str
+        })
+        .or_else(|| {
+            rows.iter()
+                .find(|r| r.applicable && r.diagnostics.is_clean && r.units_str == target_units_str)
+        })
 }
 
 fn format_lexicon_match(kind: Option<LexiconMatchKind>) -> String {

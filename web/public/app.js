@@ -38,17 +38,36 @@ const SAMPLE_PRESETS = {
 const DB_NAME = "mongol-font-shaper-workbench-v1";
 const DB_VERSION = 1;
 const STORE_FONTS = "imported_fonts";
+const VSIZE_OPTIONS = ["18", "22", "26", "30"];
 
 let workbench = null;
 let engines = [];
 let analysis = null;
+let lastAnalyzedText = null;
 let selectedWordIndex = 0;
 let selectedInputFontFamily = "Hudum";
+let verticalFontSize = "22";
 let composing = false;
 let calcTimer = null;
 let clearConfirmArmed = false;
 let clearConfirmTimer = null;
 let nextOrderCounter = 1;
+
+// Manual candidate overrides: Map<wordIndex, { spanKey: string, unitsStr: string }>
+const manualOverrides = new Map();
+
+// Fast O(1) cross-pane token lookup arrays for synchronized hover & selection
+let rawWordTokenEls = [];
+let convWordTokenEls = [];
+
+// Floating Candidate Picker Popover state
+let activePopoverWordIndex = null;
+let activePopoverAnchorEl = null;
+
+// Bidirectional scroll sync re-entrancy guard
+let scrollSyncLeader = null;
+let scrollSyncTimer = null;
+
 const registeredFontFaces = new Set(["Hudum", "NotoSansMongolian1x"]);
 const inMemoryFontBytes = new Map();
 
@@ -133,7 +152,7 @@ async function idbPutFontRecord(record) {
       tx.onerror = () => reject(tx.error);
     });
   } catch {
-    // Non-fatal in private browsing contexts where IndexedDB writes may be quota-blocked.
+    // Non-fatal in quota-restricted contexts
   }
 }
 
@@ -189,7 +208,7 @@ async function idbClearAllFonts() {
 }
 
 // ============================================================================
-// Dynamic @font-face Registration & Input Font Binding
+// Dynamic @font-face Registration, Input Font Binding & Vertical Font Size
 // ============================================================================
 
 async function registerFontFaceInDocument(cssFamily, uint8Bytes) {
@@ -240,6 +259,29 @@ function applyInputFontBinding() {
   }
 }
 
+function applyVerticalFontSize(sizeStr) {
+  if (!VSIZE_OPTIONS.includes(sizeStr)) return;
+  verticalFontSize = sizeStr;
+  for (const paneId of ["raw-vertical-preview", "converged-word-stream"]) {
+    const el = $(paneId);
+    for (const s of VSIZE_OPTIONS) {
+      el.classList.toggle(`v-size-${s}`, s === sizeStr);
+    }
+  }
+  document.querySelectorAll("[data-vsize]").forEach((btn) => {
+    btn.classList.toggle("active-vsize", btn.dataset.vsize === sizeStr);
+  });
+  try {
+    window.localStorage.setItem("mfs:vsize", sizeStr);
+  } catch {
+    // Ignore storage error
+  }
+  syncPaneScrollPosition($("raw-vertical-scroll"), $("converged-vertical-scroll"));
+  if (activePopoverWordIndex !== null && activePopoverAnchorEl) {
+    positionCandidatePopover(activePopoverAnchorEl);
+  }
+}
+
 function rebuildInputFontSelect() {
   const select = $("input-font-select");
   const options = [
@@ -265,6 +307,73 @@ function rebuildInputFontSelect() {
 
   select.replaceChildren(...options);
   applyInputFontBinding();
+}
+
+// ============================================================================
+// Bidirectional Synchronized Vertical Pane Scrolling
+// ============================================================================
+
+function syncPaneScrollPosition(source, target) {
+  if (!source || !target) return;
+  const srcMax = source.scrollWidth - source.clientWidth;
+  const dstMax = target.scrollWidth - target.clientWidth;
+  if (srcMax <= 0 || dstMax <= 0) {
+    target.scrollLeft = 0;
+    return;
+  }
+  if (Math.abs(srcMax - dstMax) <= 8) {
+    target.scrollLeft = Math.max(0, Math.min(dstMax, source.scrollLeft));
+  } else {
+    const ratio = source.scrollLeft / srcMax;
+    target.scrollLeft = ratio * dstMax;
+  }
+}
+
+function wireBidirectionalScrollSync() {
+  const rawScroll = $("raw-vertical-scroll");
+  const convScroll = $("converged-vertical-scroll");
+
+  const handleScroll = (source, target) => {
+    if (scrollSyncLeader && scrollSyncLeader !== source) {
+      return;
+    }
+    scrollSyncLeader = source;
+    if (scrollSyncTimer) clearTimeout(scrollSyncTimer);
+    syncPaneScrollPosition(source, target);
+    if (activePopoverWordIndex !== null && activePopoverAnchorEl) {
+      updatePopoverOnScroll();
+    }
+    scrollSyncTimer = setTimeout(() => {
+      scrollSyncLeader = null;
+    }, 100);
+  };
+
+  rawScroll.addEventListener("scroll", () => handleScroll(rawScroll, convScroll), {
+    passive: true,
+  });
+  convScroll.addEventListener("scroll", () => handleScroll(convScroll, rawScroll), {
+    passive: true,
+  });
+
+  // Translate pure vertical mouse-wheel movement into horizontal column scroll when the pane
+  // is horizontally scrollable and not at its edge (never traps page scroll at left/right edge).
+  for (const paneScroll of [rawScroll, convScroll]) {
+    paneScroll.addEventListener(
+      "wheel",
+      (ev) => {
+        if (Math.abs(ev.deltaY) <= Math.abs(ev.deltaX)) return;
+        const max = paneScroll.scrollWidth - paneScroll.clientWidth;
+        if (max <= 1) return;
+        const canScrollLeft = ev.deltaY < 0 && paneScroll.scrollLeft > 0;
+        const canScrollRight = ev.deltaY > 0 && paneScroll.scrollLeft < max - 1;
+        if (canScrollLeft || canScrollRight) {
+          ev.preventDefault();
+          paneScroll.scrollLeft += ev.deltaY;
+        }
+      },
+      { passive: false }
+    );
+  }
 }
 
 // ============================================================================
@@ -359,7 +468,8 @@ function showImportFeedback(summaryText, detailLines) {
   const listEl = $("import-feedback-list");
 
   if (detailLines && detailLines.length > 0) {
-    $("import-feedback-details-summary").textContent = `查看导入与跳过明细（共 ${detailLines.length} 项）`;
+    $("import-feedback-details-summary").textContent =
+      `查看导入与跳过明细（共 ${detailLines.length} 项）`;
     const items = detailLines.map((line) => createEl("li", { text: line }));
     listEl.replaceChildren(...items);
     detailsEl.hidden = false;
@@ -531,7 +641,9 @@ function renderEnginesList() {
     );
 
     const ruleUnit =
-      eng.encoding === "unicode" ? `${eng.bound_rule_count} 规则` : `${eng.bound_rule_count} 码位`;
+      eng.encoding === "unicode"
+        ? `${eng.bound_rule_count} 规则`
+        : `${eng.bound_rule_count} 码位`;
 
     return createEl(
       "div",
@@ -619,7 +731,10 @@ function renderEnginesList() {
     const useAsInputBtn = createEl("button", {
       type: "button",
       className: "text-button",
-      text: selectedInputFontFamily === eng.css_font_family ? "当前输入字体" : "设为输入预览",
+      text:
+        selectedInputFontFamily === eng.css_font_family
+          ? "当前输入字体"
+          : "设为输入预览",
     });
     useAsInputBtn.addEventListener("click", () => {
       selectedInputFontFamily = eng.css_font_family;
@@ -655,7 +770,331 @@ function renderEnginesList() {
 }
 
 // ============================================================================
-// Live ShaperPool Analysis, Vertical Stream & Word Inspector Rendering
+// Candidate Resolution & Manual Override Helpers
+// ============================================================================
+
+function getAllWordCandidates(word) {
+  const primary = {
+    isDefaultPrimary: true,
+    altIndex: null,
+    pruned_by_lexicon: false,
+    roleLabel: "默认收敛",
+    units: word.units,
+    units_str: word.units_str,
+    positioned_str: word.positioned_str,
+    normalized: word.normalized,
+    lexicon_match: word.lexicon_match,
+    supporting_engines: word.supporting_engines || [],
+  };
+  const alts = (word.alternatives || []).map((alt, idx) => ({
+    isDefaultPrimary: false,
+    altIndex: idx,
+    pruned_by_lexicon: false,
+    roleLabel: `备选 #${idx + 1}`,
+    units: alt.units,
+    units_str: alt.units_str,
+    positioned_str: alt.positioned_str || "",
+    normalized: alt.normalized,
+    lexicon_match: alt.lexicon_match,
+    supporting_engines: alt.supporting_engines || [],
+  }));
+  const lexPruned = (word.lexicon_pruned_alternatives || []).map((alt, idx) => ({
+    isDefaultPrimary: false,
+    altIndex: null,
+    prunedIndex: idx,
+    pruned_by_lexicon: true,
+    roleLabel: "词库过滤备选",
+    units: alt.units,
+    units_str: alt.units_str,
+    positioned_str: alt.positioned_str || "",
+    normalized: alt.normalized,
+    lexicon_match: alt.lexicon_match,
+    supporting_engines: alt.supporting_engines || [],
+  }));
+  return [primary, ...alts, ...lexPruned];
+}
+
+function getEffectiveWordCandidate(word) {
+  const all = getAllWordCandidates(word);
+  const override = manualOverrides.get(word.word_index);
+  if (!override) return all[0];
+  return all.find((c) => c.units_str === override.unitsStr) || all[0];
+}
+
+function isWordManuallyOverridden(word) {
+  const override = manualOverrides.get(word.word_index);
+  return Boolean(override && override.unitsStr !== word.units_str);
+}
+
+function reconcileManualOverrides() {
+  if (!analysis || manualOverrides.size === 0) return;
+  for (const [wordIdx, entry] of Array.from(manualOverrides.entries())) {
+    const word = analysis.words[wordIdx];
+    if (!word || `${word.char_start}:${word.char_end}` !== entry.spanKey) {
+      manualOverrides.delete(wordIdx);
+      continue;
+    }
+    const all = getAllWordCandidates(word);
+    if (
+      entry.unitsStr === word.units_str ||
+      !all.some((c) => c.units_str === entry.unitsStr)
+    ) {
+      manualOverrides.delete(wordIdx);
+    }
+  }
+}
+
+function computeEffectivePassageOutputs() {
+  if (!analysis) {
+    return { normalized: "", unitsStr: "", totalUnits: 0 };
+  }
+  if (manualOverrides.size === 0) {
+    return {
+      normalized: analysis.normalized,
+      unitsStr: analysis.units_str,
+      totalUnits: analysis.total_units,
+    };
+  }
+  let normOut = "";
+  let unitsOut = "";
+  let totalUnits = 0;
+  for (const seg of analysis.segments) {
+    if (seg.kind === "passthrough") {
+      const pass = seg.normalized ?? seg.text ?? "";
+      normOut += pass;
+      unitsOut += pass;
+    } else {
+      const word = analysis.words[seg.word_index];
+      if (!word) continue;
+      const chosen = getEffectiveWordCandidate(word);
+      normOut += chosen.normalized;
+      unitsOut += chosen.units_str;
+      totalUnits += chosen.units.length;
+    }
+  }
+  return { normalized: normOut, unitsStr: unitsOut, totalUnits };
+}
+
+function applyWordCandidateChoice(wordIndex, unitsStr) {
+  if (!analysis) return;
+  const word = analysis.words[wordIndex];
+  if (!word) return;
+  if (!unitsStr || unitsStr === word.units_str) {
+    manualOverrides.delete(wordIndex);
+  } else {
+    manualOverrides.set(wordIndex, {
+      spanKey: `${word.char_start}:${word.char_end}`,
+      unitsStr,
+    });
+  }
+  refreshRenderedOutputs();
+  if (activePopoverWordIndex === wordIndex && activePopoverAnchorEl) {
+    renderCandidatePopover(wordIndex, activePopoverAnchorEl);
+  }
+}
+
+function resetAllManualOverrides() {
+  if (manualOverrides.size === 0) return;
+  manualOverrides.clear();
+  closeCandidatePopover();
+  refreshRenderedOutputs();
+}
+
+// ============================================================================
+// Floating Candidate Picker Popover
+// ============================================================================
+
+function closeCandidatePopover() {
+  const pop = $("candidate-popover");
+  pop.hidden = true;
+  pop.replaceChildren();
+  activePopoverWordIndex = null;
+  activePopoverAnchorEl = null;
+}
+
+function positionCandidatePopover(anchorEl) {
+  const pop = $("candidate-popover");
+  if (pop.hidden || !anchorEl) return;
+
+  const anchorRect = anchorEl.getBoundingClientRect();
+  const popRect = pop.getBoundingClientRect();
+  const pad = 12;
+
+  let left = anchorRect.right + 10;
+  if (left + popRect.width > window.innerWidth - pad) {
+    left = anchorRect.left - popRect.width - 10;
+  }
+  if (left < pad) {
+    left = Math.max(pad, Math.min(left, window.innerWidth - popRect.width - pad));
+  }
+
+  let top = anchorRect.top - 6;
+  if (top + popRect.height > window.innerHeight - pad) {
+    top = window.innerHeight - popRect.height - pad;
+  }
+  if (top < pad) top = pad;
+
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+function updatePopoverOnScroll() {
+  if (activePopoverWordIndex === null || !activePopoverAnchorEl) return;
+  const paneRect = $("converged-vertical-scroll").getBoundingClientRect();
+  const anchorRect = activePopoverAnchorEl.getBoundingClientRect();
+  if (
+    anchorRect.right < paneRect.left + 8 ||
+    anchorRect.left > paneRect.right - 8
+  ) {
+    closeCandidatePopover();
+    return;
+  }
+  positionCandidatePopover(activePopoverAnchorEl);
+}
+
+function renderCandidatePopover(wordIndex, anchorEl) {
+  if (!analysis) return;
+  const word = analysis.words[wordIndex];
+  if (!word) return;
+  const candidates = getAllWordCandidates(word);
+  if (candidates.length < 2) {
+    closeCandidatePopover();
+    return;
+  }
+
+  const chosen = getEffectiveWordCandidate(word);
+  const overridden = isWordManuallyOverridden(word);
+  const pop = $("candidate-popover");
+
+  const restoreBtn = overridden
+    ? createEl("button", {
+        type: "button",
+        className: "popover-restore-btn",
+        text: "恢复默认",
+      })
+    : null;
+  if (restoreBtn) {
+    restoreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      applyWordCandidateChoice(wordIndex, word.units_str);
+    });
+  }
+
+  const closeBtn = createEl("button", {
+    type: "button",
+    className: "popover-close-btn",
+    text: "×",
+    title: "关闭候选框 (Esc)",
+    attrs: { "aria-label": "关闭候选框" },
+  });
+  closeBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    closeCandidatePopover();
+  });
+
+  const head = createEl(
+    "div",
+    { className: "popover-head" },
+    createEl(
+      "div",
+      { className: "popover-title-group" },
+      createEl("span", {
+        className: "popover-title",
+        text: `词 #${wordIndex + 1} 候选字形选择`,
+      }),
+      createEl("span", {
+        className: "mono-tag",
+        text: `共 ${candidates.length} 种候选`,
+      })
+    ),
+    createEl("div", { className: "popover-head-actions" }, restoreBtn, closeBtn)
+  );
+
+  const optionButtons = candidates.map((cand) => {
+    const isActive = cand.units_str === chosen.units_str;
+    const lexInfo = formatLexiconMatchLabel(cand.lexicon_match);
+
+    const roleTagClass = cand.isDefaultPrimary
+      ? "default-tag"
+      : cand.pruned_by_lexicon
+      ? "pruned-tag"
+      : "alt-tag";
+
+    const badges = createEl(
+      "div",
+      { className: "popover-badges" },
+      isActive
+        ? createEl("span", {
+            className: "cand-state-tag selected-tag",
+            text: "✓ 当前已选",
+          })
+        : null,
+      createEl("span", {
+        className: `cand-state-tag ${roleTagClass}`,
+        text: cand.roleLabel,
+      }),
+      createEl("span", {
+        className: `lex-status-pill ${lexInfo.cls}`,
+        text: lexInfo.text,
+      })
+    );
+
+    const enginesText =
+      cand.supporting_engines && cand.supporting_engines.length > 0
+        ? `支持引擎: ${cand.supporting_engines.join(" · ")}`
+        : "支持引擎: 候选池推导";
+
+    const btn = createEl(
+      "button",
+      {
+        type: "button",
+        className: `popover-cand-btn${isActive ? " is-active" : ""}`,
+        attrs: {
+          "aria-pressed": isActive ? "true" : "false",
+          "data-cand-units": cand.units_str,
+        },
+      },
+      createEl(
+        "div",
+        { className: "popover-glyph-col" },
+        createEl("div", {
+          className: "vertical-mongolian popover-cand-glyph",
+          lang: "mn",
+          text: cand.normalized,
+        })
+      ),
+      createEl(
+        "div",
+        { className: "popover-meta-col" },
+        badges,
+        createEl("div", { className: "popover-units", text: cand.units_str }),
+        createEl("div", { className: "popover-engines", text: enginesText })
+      )
+    );
+
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      applyWordCandidateChoice(wordIndex, cand.units_str);
+    });
+
+    return btn;
+  });
+
+  const optionsRow = createEl(
+    "div",
+    { className: "popover-options-row" },
+    ...optionButtons
+  );
+
+  pop.replaceChildren(head, optionsRow);
+  pop.hidden = false;
+  activePopoverWordIndex = wordIndex;
+  activePopoverAnchorEl = anchorEl;
+  positionCandidatePopover(anchorEl);
+}
+
+// ============================================================================
+// Live ShaperPool Analysis, Dual-Pane Streams & Word Inspector Rendering
 // ============================================================================
 
 function showPoolError(msg) {
@@ -703,23 +1142,54 @@ function updateLexiconImpactBadge() {
   }
 }
 
+function setCrossPaneWordHover(wordIndex, hovered) {
+  const rawEl = rawWordTokenEls[wordIndex];
+  const convEl = convWordTokenEls[wordIndex];
+  if (rawEl) rawEl.classList.toggle("is-hovered", hovered);
+  if (convEl) convEl.classList.toggle("is-hovered", hovered);
+}
+
+function updateCrossPaneWordSelection(prevIndex, nextIndex) {
+  if (rawWordTokenEls[prevIndex]) {
+    rawWordTokenEls[prevIndex].classList.remove("selected");
+  }
+  if (convWordTokenEls[prevIndex]) {
+    convWordTokenEls[prevIndex].classList.remove("selected");
+  }
+  if (rawWordTokenEls[nextIndex]) {
+    rawWordTokenEls[nextIndex].classList.add("selected");
+  }
+  if (convWordTokenEls[nextIndex]) {
+    convWordTokenEls[nextIndex].classList.add("selected");
+  }
+}
+
 function runAnalysis() {
   clearTimeout(calcTimer);
   const text = $("input").value;
-  $("raw-vertical-preview").textContent = text;
-  const cpCount = Array.from(text).length;
+  if (lastAnalyzedText !== null && text !== lastAnalyzedText) {
+    manualOverrides.clear();
+    closeCandidatePopover();
+  }
+  lastAnalyzedText = text;
 
   if (!workbench) return;
   showPoolError("");
 
   if (!text) {
     analysis = null;
+    manualOverrides.clear();
+    closeCandidatePopover();
+    rawWordTokenEls = [];
+    convWordTokenEls = [];
     $("input-char-stats").textContent = "0 码点 · 0 词";
+    $("raw-vertical-preview").replaceChildren();
     $("converged-word-stream").replaceChildren();
     $("norm-text-output").textContent = "";
     $("units-text-output").textContent = "";
     $("btn-copy-norm").disabled = true;
     $("btn-copy-units").disabled = true;
+    $("btn-reset-overrides").hidden = true;
     $("convergence-summary").textContent = "请输入或选择蒙古文示例文本";
     $("pool-diag-badge").textContent = "DIAGNOSTICS: —";
     updateLexiconImpactBadge();
@@ -735,23 +1205,8 @@ function runAnalysis() {
     return;
   }
 
-  $("input-char-stats").textContent = `${cpCount} 码点 · ${analysis.word_count} 蒙古文词`;
-  $("norm-text-output").textContent = analysis.normalized;
-  $("units-text-output").textContent = analysis.units_str;
-  $("btn-copy-norm").disabled = !analysis.normalized;
-  $("btn-copy-units").disabled = !analysis.units_str;
-
-  $("convergence-summary").textContent =
-    `${analysis.word_count} 词 · ${analysis.total_units} 书写单元 · ` +
-    `${analysis.active_engine_count} 活跃引擎 · ` +
-    `多备选词 ${analysis.ambiguous_word_count} · ` +
-    `词库消歧影响 ${analysis.lexicon_affected_word_count}`;
-
-  $("pool-diag-badge").textContent = analysis.diagnostics.is_clean
-    ? "DIAGNOSTICS: CLEAN (0 DEFECTS)"
-    : `DIAGNOSTICS: ${analysis.diagnostics.tags.join(", ")}`;
-
-  updateLexiconImpactBadge();
+  reconcileManualOverrides();
+  closeCandidatePopover();
 
   if (analysis.word_count === 0) {
     selectedWordIndex = 0;
@@ -759,91 +1214,195 @@ function runAnalysis() {
     selectedWordIndex = analysis.word_count - 1;
   }
 
-  renderConvergedWordStream();
+  updateLexiconImpactBadge();
+  refreshRenderedOutputs();
+}
+
+function refreshRenderedOutputs() {
+  if (!analysis) return;
+
+  const text = $("input").value;
+  const cpCount = Array.from(text).length;
+  const effective = computeEffectivePassageOutputs();
+  const overrideCount = manualOverrides.size;
+
+  $("input-char-stats").textContent = `${cpCount} 码点 · ${analysis.word_count} 蒙古文词`;
+  $("norm-text-output").textContent = effective.normalized;
+  $("units-text-output").textContent = effective.unitsStr;
+  $("btn-copy-norm").disabled = !effective.normalized;
+  $("btn-copy-units").disabled = !effective.unitsStr;
+
+  const resetBtn = $("btn-reset-overrides");
+  if (overrideCount > 0) {
+    resetBtn.textContent = `重置手动选择 (${overrideCount})`;
+    resetBtn.hidden = false;
+  } else {
+    resetBtn.hidden = true;
+  }
+
+  $("convergence-summary").textContent =
+    `${analysis.word_count} 词 · ${effective.totalUnits} 书写单元 · ` +
+    `${analysis.active_engine_count} 活跃引擎 · ` +
+    `多备选词 ${analysis.ambiguous_word_count} · ` +
+    `词库消歧影响 ${analysis.lexicon_affected_word_count}` +
+    (overrideCount > 0 ? ` · 手动选定 ${overrideCount} 词` : "");
+
+  $("pool-diag-badge").textContent = analysis.diagnostics.is_clean
+    ? "DIAGNOSTICS: CLEAN (0 DEFECTS)"
+    : `DIAGNOSTICS: ${analysis.diagnostics.tags.join(", ")}`;
+
+  renderDualVerticalStreams();
   renderWordInspector();
 }
 
-function selectWord(index) {
+function selectWord(index, opts = {}) {
   if (!analysis || index < 0 || index >= analysis.word_count) return;
+  const prev = selectedWordIndex;
   selectedWordIndex = index;
-  renderConvergedWordStream();
+  updateCrossPaneWordSelection(prev, index);
   renderWordInspector();
+
+  const word = analysis.words[index];
+  const candidates = word ? getAllWordCandidates(word) : [];
+  if (opts.openPopover && candidates.length >= 2 && opts.anchorEl) {
+    renderCandidatePopover(index, opts.anchorEl);
+  } else if (!opts.keepPopover) {
+    closeCandidatePopover();
+  }
 }
 
-function renderConvergedWordStream() {
-  const container = $("converged-word-stream");
+function renderDualVerticalStreams() {
+  const rawContainer = $("raw-vertical-preview");
+  const convContainer = $("converged-word-stream");
+  rawWordTokenEls = [];
+  convWordTokenEls = [];
+
   if (!analysis) {
-    container.replaceChildren();
+    rawContainer.replaceChildren();
+    convContainer.replaceChildren();
     return;
   }
 
-  const frag = document.createDocumentFragment();
+  const rawFrag = document.createDocumentFragment();
+  const convFrag = document.createDocumentFragment();
+
   for (const seg of analysis.segments) {
     if (seg.kind === "passthrough") {
-      frag.append(document.createTextNode(seg.normalized ?? seg.text ?? ""));
+      rawFrag.append(document.createTextNode(seg.text ?? ""));
+      convFrag.append(document.createTextNode(seg.normalized ?? seg.text ?? ""));
       continue;
     }
     const word = analysis.words[seg.word_index];
     if (!word) continue;
+    const wIdx = word.word_index;
 
+    // 1. Raw vertical pane word span (preserves exact raw text & natural column metrics)
+    const rawSpan = createEl("span", {
+      className: `raw-word-token${wIdx === selectedWordIndex ? " selected" : ""}`,
+      text: word.raw_text,
+      title: `原文词 #${wIdx + 1}: ${word.raw_text}`,
+      attrs: { "data-word-index": wIdx },
+    });
+    rawSpan.addEventListener("mouseenter", () => setCrossPaneWordHover(wIdx, true));
+    rawSpan.addEventListener("mouseleave", () => setCrossPaneWordHover(wIdx, false));
+    rawSpan.addEventListener("click", () => {
+      const targetConvEl = convWordTokenEls[wIdx];
+      selectWord(wIdx, {
+        openPopover: getAllWordCandidates(word).length >= 2,
+        anchorEl: targetConvEl,
+      });
+    });
+    rawWordTokenEls[wIdx] = rawSpan;
+    rawFrag.append(rawSpan);
+
+    // 2. Converged UTN #57 pane word span (no inline child badge boxes -> zero column overlap!)
     const altCount = word.alternatives.length;
+    const allCands = getAllWordCandidates(word);
+    const chosen = getEffectiveWordCandidate(word);
+    const overridden = isWordManuallyOverridden(word);
+
     const classes = ["word-token"];
-    classes.push(altCount === 0 ? "unambiguous" : "ambiguous");
-    if (word.lexicon_effect.affected) {
+    if (overridden) {
+      classes.push("manual-override");
+    } else if (altCount > 0) {
+      classes.push("ambiguous");
+    } else {
+      classes.push("unambiguous");
+    }
+    if (!overridden && word.lexicon_effect.affected) {
       classes.push(
         analysis.lexicon_enabled ? "lexicon-affected" : "lexicon-off-diff"
       );
     }
-    if (word.word_index === selectedWordIndex) {
+    if (wIdx === selectedWordIndex) {
       classes.push("selected");
     }
 
-    const token = createEl(
-      "span",
-      {
-        className: classes.join(" "),
-        title:
-          `词 #${word.word_index + 1}: ${word.units_str}` +
-          (altCount > 0 ? ` (+${altCount} 备选)` : ""),
-        attrs: {
-          role: "button",
-          tabindex: "0",
-          "data-word-index": word.word_index,
-        },
-      },
-      document.createTextNode(word.normalized)
-    );
-
-    if (altCount > 0) {
-      token.append(
-        createEl("span", {
-          className: "word-token-badge alt-badge",
-          text: `+${altCount} 备选`,
-        })
-      );
-    } else if (word.lexicon_effect.affected && analysis.lexicon_enabled) {
-      token.append(
-        createEl("span", {
-          className: "word-token-badge lex-badge",
-          text: "词",
-        })
-      );
+    let badgeText = null;
+    if (overridden) {
+      badgeText = "手";
+    } else if (altCount > 0) {
+      badgeText = `+${altCount}`;
     }
 
-    token.addEventListener("click", () => selectWord(word.word_index));
-    token.addEventListener("keydown", (ev) => {
+    const tooltipParts = [`词 #${wIdx + 1}: ${chosen.units_str}`];
+    if (overridden) {
+      tooltipParts.push(`(手动选定；默认: ${word.units_str})`);
+    } else if (altCount > 0) {
+      tooltipParts.push(`(+${altCount} 备选 · 点击选择字形)`);
+    } else if (allCands.length >= 2) {
+      tooltipParts.push("(词库消歧 · 点击可查看/切换候选)");
+    }
+
+    const convSpan = createEl("span", {
+      className: classes.join(" "),
+      text: chosen.normalized,
+      title: tooltipParts.join(" "),
+      attrs: {
+        role: "button",
+        tabindex: "0",
+        "data-word-index": wIdx,
+        "data-badge": badgeText,
+      },
+    });
+
+    convSpan.addEventListener("mouseenter", () => setCrossPaneWordHover(wIdx, true));
+    convSpan.addEventListener("mouseleave", () => setCrossPaneWordHover(wIdx, false));
+    convSpan.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (
+        activePopoverWordIndex === wIdx &&
+        !$("candidate-popover").hidden
+      ) {
+        closeCandidatePopover();
+        return;
+      }
+      selectWord(wIdx, {
+        openPopover: allCands.length >= 2,
+        anchorEl: convSpan,
+      });
+    });
+    convSpan.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        selectWord(word.word_index);
+        selectWord(wIdx, {
+          openPopover: allCands.length >= 2,
+          anchorEl: convSpan,
+        });
       }
     });
 
-    frag.append(token);
+    convWordTokenEls[wIdx] = convSpan;
+    convFrag.append(convSpan);
   }
-  container.replaceChildren(frag);
+
+  rawContainer.replaceChildren(rawFrag);
+  convContainer.replaceChildren(convFrag);
+  syncPaneScrollPosition($("raw-vertical-scroll"), $("converged-vertical-scroll"));
 }
 
-function buildCandidateCard(roleLabel, isPrimary, cand) {
+function buildInspectorCandidateCard(word, cand, chosenUnitsStr, isSelectable) {
+  const isActive = cand.units_str === chosenUnitsStr;
   const lexInfo = formatLexiconMatchLabel(cand.lexicon_match);
 
   const glyphPreview = createEl("div", {
@@ -852,27 +1411,46 @@ function buildCandidateCard(roleLabel, isPrimary, cand) {
     text: cand.normalized,
   });
 
+  const badgeLabel = isActive
+    ? `✓ 当前已选 · ${cand.roleLabel}`
+    : cand.roleLabel;
+
   const leftCol = createEl(
     "div",
     { className: "candidate-glyph-col" },
-    createEl("span", { className: "candidate-role-tag", text: roleLabel }),
+    createEl("span", { className: "candidate-role-tag", text: badgeLabel }),
     glyphPreview
   );
+
+  const enginesLine =
+    cand.supporting_engines && cand.supporting_engines.length > 0
+      ? `支持引擎: ${cand.supporting_engines.join(" · ")}`
+      : null;
 
   const rightCol = createEl(
     "div",
     { className: "candidate-details-col" },
-    createEl("span", {
-      className: `lex-status-pill ${lexInfo.cls}`,
-      text: lexInfo.text,
-    }),
+    createEl(
+      "div",
+      { className: "cand-top-pills" },
+      createEl("span", {
+        className: `lex-status-pill ${lexInfo.cls}`,
+        text: lexInfo.text,
+      }),
+      isSelectable && !isActive
+        ? createEl("span", {
+            className: "mono-tag",
+            text: "点击选用",
+          })
+        : null
+    ),
     createEl(
       "div",
       { className: "cand-field" },
       createEl("span", { className: "cand-field-label", text: "WRITTEN UNITS" }),
       createEl("div", { className: "cand-units", text: cand.units_str })
     ),
-    isPrimary && cand.positioned_str
+    cand.positioned_str
       ? createEl(
           "div",
           { className: "cand-field" },
@@ -883,6 +1461,9 @@ function buildCandidateCard(roleLabel, isPrimary, cand) {
           createEl("div", { className: "cand-pos", text: cand.positioned_str })
         )
       : null,
+    enginesLine
+      ? createEl("div", { className: "cand-engines", text: enginesLine })
+      : null,
     createEl(
       "div",
       { className: "cand-field" },
@@ -890,16 +1471,43 @@ function buildCandidateCard(roleLabel, isPrimary, cand) {
         className: "cand-field-label",
         text: "UTN #57 NORMALIZED",
       }),
-      createEl("div", { className: "cand-norm", lang: "mn", text: cand.normalized })
+      createEl("div", {
+        className: "cand-norm",
+        lang: "mn",
+        text: cand.normalized,
+      })
     )
   );
 
-  return createEl(
-    "div",
-    { className: `candidate-card ${isPrimary ? "primary-card" : "alt-card"}` },
+  const classes = ["candidate-card"];
+  if (!cand.isDefaultPrimary) classes.push("alt-card");
+  if (isActive) classes.push("active-choice-card");
+  if (isSelectable) classes.push("selectable-card");
+
+  const cardTag = isSelectable ? "button" : "div";
+  const card = createEl(
+    cardTag,
+    {
+      type: isSelectable ? "button" : undefined,
+      className: classes.join(" "),
+      attrs: isSelectable
+        ? {
+            "aria-pressed": isActive ? "true" : "false",
+            "data-insp-cand-units": cand.units_str,
+          }
+        : undefined,
+    },
     leftCol,
     rightCol
   );
+
+  if (isSelectable) {
+    card.addEventListener("click", () => {
+      applyWordCandidateChoice(word.word_index, cand.units_str);
+    });
+  }
+
+  return card;
 }
 
 function renderWordInspector() {
@@ -921,8 +1529,14 @@ function renderWordInspector() {
   contentEl.hidden = false;
 
   const chips = analysis.words.map((w) => {
+    const chosen = getEffectiveWordCandidate(w);
+    const overridden = isWordManuallyOverridden(w);
     const suffixParts = [`#${w.word_index + 1}`];
-    if (w.alternatives.length > 0) suffixParts.push(`+${w.alternatives.length}备选`);
+    if (overridden) {
+      suffixParts.push("手动");
+    } else if (w.alternatives.length > 0) {
+      suffixParts.push(`+${w.alternatives.length}备选`);
+    }
     if (w.lexicon_effect.affected) suffixParts.push("词库");
 
     const chip = createEl(
@@ -931,14 +1545,22 @@ function renderWordInspector() {
         type: "button",
         className:
           "word-chip" +
-          (w.alternatives.length > 0 ? " has-alt" : "") +
+          (overridden
+            ? " is-overridden"
+            : w.alternatives.length > 0
+            ? " has-alt"
+            : "") +
           (w.word_index === selectedWordIndex ? " selected" : ""),
         attrs: {
           role: "tab",
           "aria-selected": w.word_index === selectedWordIndex ? "true" : "false",
         },
       },
-      createEl("span", { className: "chip-mn", lang: "mn", text: w.normalized }),
+      createEl("span", {
+        className: "chip-mn",
+        lang: "mn",
+        text: chosen.normalized,
+      }),
       createEl("span", { className: "chip-meta", text: suffixParts.join("·") })
     );
     chip.addEventListener("click", () => selectWord(w.word_index));
@@ -947,12 +1569,18 @@ function renderWordInspector() {
   strip.replaceChildren(...chips);
 
   const word = analysis.words[selectedWordIndex];
+  const chosen = getEffectiveWordCandidate(word);
+  const overridden = isWordManuallyOverridden(word);
+  const allCandidates = getAllWordCandidates(word);
+
   $("inspector-position").textContent = `词 #${word.word_index + 1} / ${analysis.word_count}`;
   $("btn-prev-word").disabled = word.word_index <= 0;
   $("btn-next-word").disabled = word.word_index >= analysis.word_count - 1;
+  $("btn-insp-restore-default").hidden = !overridden;
 
   // 1. Raw input & codepoint breakdown
-  $("insp-span-badge").textContent = `chars [${word.char_start}..${word.char_end}] · ${word.codepoints.length} 码点`;
+  $("insp-span-badge").textContent =
+    `chars [${word.char_start}..${word.char_end}] · ${word.codepoints.length} 码点`;
   $("insp-raw-vertical").textContent = word.raw_text;
   applyInputFontBinding();
   $("insp-encoding-badge").textContent = formatEncodingLabel(word.encoding);
@@ -975,35 +1603,35 @@ function renderWordInspector() {
   });
   $("insp-codepoints").replaceChildren(...cpNodes);
 
-  // 2. Converged primary shape + alternatives + lexicon diff banner
+  // 2. Converged primary shape + clickable alternatives + lexicon diff banner
   const diffBanner = $("insp-lexicon-diff-banner");
   const eff = word.lexicon_effect;
   if (eff.affected) {
     if (analysis.lexicon_enabled) {
       if (eff.changed_primary) {
         diffBanner.textContent =
-          `内置词库消歧已修正主字形：关闭词库时为 ${eff.without_lexicon_units_str}` +
-          `（+${eff.without_lexicon_alt_count} 备选），开启词库后收敛为词表命中词形 ${eff.with_lexicon_units_str}。`;
+          `内置词库消歧已修正默认主字形：关闭词库时为 ${eff.without_lexicon_units_str}` +
+          `（+${eff.without_lexicon_alt_count} 备选），开启词库后默认收敛为 ${eff.with_lexicon_units_str}。`;
       } else {
         diffBanner.textContent =
           `内置词库消歧已消除多候选歧义：将备选数从 +${eff.without_lexicon_alt_count} 收敛至 +${eff.with_lexicon_alt_count}。`;
       }
     } else {
       diffBanner.textContent =
-        `当前已关闭词库：开启 ShapeLexicon 时，本词收敛为 ${eff.with_lexicon_units_str}` +
-        (eff.with_lexicon_alt_count === 0 ? "（唯一收敛）。" : `（+${eff.with_lexicon_alt_count} 备选）。`);
+        `当前已关闭词库：开启 ShapeLexicon 时，本词默认收敛为 ${eff.with_lexicon_units_str}` +
+        (eff.with_lexicon_alt_count === 0
+          ? "（唯一收敛）。"
+          : `（+${eff.with_lexicon_alt_count} 备选）。`);
     }
     diffBanner.hidden = false;
   } else {
     diffBanner.hidden = true;
   }
 
-  const candCards = [
-    buildCandidateCard("主收敛 PRIMARY", true, word),
-    ...word.alternatives.map((alt, i) =>
-      buildCandidateCard(`备选 ALT #${i + 1}`, false, alt)
-    ),
-  ];
+  const isSelectable = allCandidates.length >= 2;
+  const candCards = allCandidates.map((cand) =>
+    buildInspectorCandidateCard(word, cand, chosen.units_str, isSelectable)
+  );
   $("insp-candidates-grid").replaceChildren(...candCards);
 
   // 3. Per-Engine ShaperPool Matrix Table
@@ -1081,13 +1709,22 @@ function renderWordInspector() {
         : null
     );
 
+    const matchesChosen = row.units_str === chosen.units_str;
     let matchNode;
-    if (row.matches_primary) {
+    if (matchesChosen && overridden) {
+      matchNode = createEl("span", {
+        className: "match-pill manual",
+        text: "✓ 与手动选定一致",
+      });
+    } else if (row.matches_primary) {
       matchNode = createEl("span", {
         className: "match-pill primary",
-        text: "✓ 一致",
+        text: overridden ? "默认收敛" : "✓ 一致",
       });
-    } else if (row.matches_alt_index !== null && row.matches_alt_index !== undefined) {
+    } else if (
+      row.matches_alt_index !== null &&
+      row.matches_alt_index !== undefined
+    ) {
       matchNode = createEl("span", {
         className: "match-pill alt",
         text: `备选 #${row.matches_alt_index + 1}`,
@@ -1121,7 +1758,7 @@ function renderWordInspector() {
 
     return createEl(
       "tr",
-      { className: row.matches_primary ? "row-matches-primary" : "" },
+      { className: matchesChosen ? "row-matches-primary" : "" },
       engineCell,
       visualCell,
       unitsCell,
@@ -1155,6 +1792,44 @@ async function copyWithFeedback(button, text, defaultLabel) {
 function wireEvents() {
   const inputEl = $("input");
 
+  wireBidirectionalScrollSync();
+
+  // Vertical font size switcher (18 / 22 / 26 / 30 px)
+  document.querySelectorAll("[data-vsize]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyVerticalFontSize(btn.dataset.vsize);
+    });
+  });
+
+  // Global & per-word manual override reset buttons
+  $("btn-reset-overrides").addEventListener("click", resetAllManualOverrides);
+  $("btn-insp-restore-default").addEventListener("click", () => {
+    if (!analysis) return;
+    const word = analysis.words[selectedWordIndex];
+    if (word) applyWordCandidateChoice(word.word_index, word.units_str);
+  });
+
+  // Close floating Candidate Picker Popover on outside click, Esc, or window resize
+  document.addEventListener("click", (ev) => {
+    const pop = $("candidate-popover");
+    if (pop.hidden) return;
+    if (pop.contains(ev.target)) return;
+    if (activePopoverAnchorEl && activePopoverAnchorEl.contains(ev.target)) {
+      return;
+    }
+    closeCandidatePopover();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !$("candidate-popover").hidden) {
+      closeCandidatePopover();
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (activePopoverWordIndex !== null && activePopoverAnchorEl) {
+      positionCandidatePopover(activePopoverAnchorEl);
+    }
+  });
+
   inputEl.addEventListener("compositionstart", () => {
     composing = true;
     clearTimeout(calcTimer);
@@ -1175,6 +1850,8 @@ function wireEvents() {
 
   $("btn-clear-input").addEventListener("click", () => {
     inputEl.value = "";
+    manualOverrides.clear();
+    closeCandidatePopover();
     document.querySelectorAll("[data-preset]").forEach((b) => {
       b.classList.remove("active-preset");
     });
@@ -1191,8 +1868,12 @@ function wireEvents() {
       document.querySelectorAll("[data-preset]").forEach((b) => {
         b.classList.toggle("active-preset", b === btn);
       });
+      manualOverrides.clear();
+      closeCandidatePopover();
       inputEl.value = preset.text;
       selectedWordIndex = 0;
+      $("raw-vertical-scroll").scrollLeft = 0;
+      $("converged-vertical-scroll").scrollLeft = 0;
       runAnalysis();
     });
   });
@@ -1299,26 +1980,21 @@ function wireEvents() {
 
   $("btn-cancel-clear").addEventListener("click", resetClearConfirmState);
 
-  // Copy buttons
-  $("btn-copy-norm").addEventListener("click", (ev) =>
-    copyWithFeedback(
-      ev.currentTarget,
-      analysis ? analysis.normalized : "",
-      "复制 UTN #57"
-    )
-  );
-  $("btn-copy-units").addEventListener("click", (ev) =>
-    copyWithFeedback(
-      ev.currentTarget,
-      analysis ? analysis.units_str : "",
-      "复制 Units"
-    )
-  );
+  // Copy buttons (always copy effective outputs including any manual word overrides!)
+  $("btn-copy-norm").addEventListener("click", (ev) => {
+    const eff = computeEffectivePassageOutputs();
+    copyWithFeedback(ev.currentTarget, eff.normalized, "复制 UTN #57");
+  });
+  $("btn-copy-units").addEventListener("click", (ev) => {
+    const eff = computeEffectivePassageOutputs();
+    copyWithFeedback(ev.currentTarget, eff.unitsStr, "复制 Units");
+  });
   $("btn-copy-word-norm").addEventListener("click", (ev) => {
     const word = analysis && analysis.words[selectedWordIndex];
+    const chosen = word ? getEffectiveWordCandidate(word) : null;
     copyWithFeedback(
       ev.currentTarget,
-      word ? word.normalized : "",
+      chosen ? chosen.normalized : "",
       "复制本词 UTN #57"
     );
   });
@@ -1365,7 +2041,17 @@ async function restoreCachedFonts() {
 }
 
 async function start() {
+  try {
+    const savedSize = window.localStorage.getItem("mfs:vsize");
+    if (savedSize && VSIZE_OPTIONS.includes(savedSize)) {
+      verticalFontSize = savedSize;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+
   wireEvents();
+  applyVerticalFontSize(verticalFontSize);
 
   const hudumReady = document.fonts
     .load('32px "Hudum"', "ᠮᠣᠩᠭᠣᠯ")
@@ -1380,9 +2066,14 @@ async function start() {
       fetch("./fonts/NotoSansMongolian-v1.04.ttf"),
     ]);
     if (!notoResp.ok) {
-      throw new Error(`无法加载内置 NotoSansMongolian-v1.04.ttf (HTTP ${notoResp.status})`);
+      throw new Error(
+        `无法加载内置 NotoSansMongolian-v1.04.ttf (HTTP ${notoResp.status})`
+      );
     }
-    const [, notoBuffer] = await Promise.all([initWasm(), notoResp.arrayBuffer()]);
+    const [, notoBuffer] = await Promise.all([
+      initWasm(),
+      notoResp.arrayBuffer(),
+    ]);
     workbench = new WasmWorkbench(new Uint8Array(notoBuffer));
 
     const lexStats = JSON.parse(workbench.lexicon_stats_json());
@@ -1413,14 +2104,16 @@ async function start() {
     runAnalysis();
 
     const [hudumOk, notoOk] = await Promise.all([hudumReady, notoReady]);
-    const fontWarn =
-      !hudumOk || !notoOk ? " · 部分参考字体加载异常" : "";
+    const fontWarn = !hudumOk || !notoOk ? " · 部分参考字体加载异常" : "";
     const cacheNote =
-      restoredCount > 0 ? ` · 已从 IndexedDB 恢复 ${restoredCount} 款导入字体` : "";
+      restoredCount > 0
+        ? ` · 已从 IndexedDB 恢复 ${restoredCount} 款导入字体`
+        : "";
     $("engine-status").textContent =
       `纯本地 WASM 运行 · mongol-font-shaper v${workbench.version()}${cacheNote}${fontWarn}`;
   } catch (err) {
-    $("engine-status").textContent = "WASM 引擎加载失败 / Failed to load WASM engine";
+    $("engine-status").textContent =
+      "WASM 引擎加载失败 / Failed to load WASM engine";
     showPoolError(
       `无法加载 WebAssembly 塑形收敛引擎（请通过 HTTP 静态服务打开，不支持 file:// 直开）：${String(err)}`
     );

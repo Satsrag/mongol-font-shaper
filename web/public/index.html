@@ -293,30 +293,52 @@
               </div>
             </section>
 
-            <!-- Panel 03: Vertical Previews & Interactive Word Stream + Copyable Outputs -->
+            <!-- Panel 03: Synchronized Vertical Previews & Interactive Word Stream + Copyable Outputs -->
             <section class="panel convergence-panel" aria-labelledby="convergence-heading">
               <div class="panel-heading">
                 <h2 id="convergence-heading">
                   <span class="step">03</span>竖排对照与收敛输出
                   <span class="section-en">Converged UTN #57</span>
                 </h2>
-                <div class="legend-strip" aria-label="Word token legend / 词块图例">
-                  <span class="legend-chip unambiguous">唯一收敛</span>
-                  <span class="legend-chip ambiguous">+N 备选</span>
-                  <span class="legend-chip lexicon-hit">词库消歧</span>
+                <div class="convergence-head-tools">
+                  <button
+                    id="btn-reset-overrides"
+                    class="reset-overrides-btn"
+                    type="button"
+                    hidden
+                  >
+                    重置手动选择 (0)
+                  </button>
+                  <div
+                    class="vsize-switcher"
+                    role="group"
+                    aria-label="Vertical font size / 竖排字号"
+                  >
+                    <span class="vsize-label">字号</span>
+                    <button type="button" data-vsize="18">18</button>
+                    <button type="button" data-vsize="22" class="active-vsize">22</button>
+                    <button type="button" data-vsize="26">26</button>
+                    <button type="button" data-vsize="30">30</button>
+                  </div>
+                  <div class="legend-strip" aria-label="Word token legend / 词块图例">
+                    <span class="legend-chip unambiguous">唯一收敛</span>
+                    <span class="legend-chip ambiguous">+N 备选·点击选形</span>
+                    <span class="legend-chip lexicon-hit">词库消歧</span>
+                    <span class="legend-chip manual-hit">手动选定</span>
+                  </div>
                 </div>
               </div>
 
               <div class="vertical-compare-grid">
                 <div class="vertical-pane">
                   <div class="vertical-pane-head">
-                    <span class="pane-title">原文竖排 Raw Input</span>
+                    <span class="pane-title">原文竖排 Raw Input · 同步滚动</span>
                     <span id="raw-preview-font-name" class="pane-font">Hudum</span>
                   </div>
-                  <div class="vertical-scroll">
+                  <div id="raw-vertical-scroll" class="vertical-scroll">
                     <div
                       id="raw-vertical-preview"
-                      class="vertical-mongolian"
+                      class="vertical-mongolian vertical-compare-pane v-size-22"
                       lang="mn"
                       aria-label="Raw vertical Mongolian preview / 原文竖排预览"
                     ></div>
@@ -325,13 +347,13 @@
 
                 <div class="vertical-pane converged-pane">
                   <div class="vertical-pane-head">
-                    <span class="pane-title">收敛 UTN #57 · 点击任一词检视</span>
+                    <span class="pane-title">收敛 UTN #57 · 点击备选词可切换字形</span>
                     <span class="pane-font">Hudum (UTN #57)</span>
                   </div>
-                  <div class="vertical-scroll">
+                  <div id="converged-vertical-scroll" class="vertical-scroll">
                     <div
                       id="converged-word-stream"
-                      class="vertical-mongolian word-stream"
+                      class="vertical-mongolian vertical-compare-pane word-stream v-size-22"
                       lang="mn"
                       aria-label="Interactive converged UTN #57 words / 可点击逐词收敛结果"
                     ></div>
@@ -389,10 +411,15 @@
             </div>
           </div>
 
-          <div id="word-chip-strip" class="word-chip-strip" role="tablist" aria-label="Words in passage / 词段列表"></div>
+          <div
+            id="word-chip-strip"
+            class="word-chip-strip"
+            role="tablist"
+            aria-label="Words in passage / 词段列表"
+          ></div>
 
           <div id="inspector-empty" class="inspector-empty">
-            输入蒙古文后，点击上方收敛区中的任意词块即可查看原始码位拆解、主收敛字形与备选字形竖排对比，以及池内每款引擎的逐词塑形矩阵。
+            输入蒙古文后，点击上方收敛区中的任意词块即可查看原始码位拆解、切换备选字形，以及检视池内每款引擎的逐词塑形矩阵。
           </div>
 
           <div id="inspector-content" class="inspector-content" hidden>
@@ -406,7 +433,11 @@
                 <div class="raw-word-showcase">
                   <div class="glyph-box">
                     <span class="glyph-box-caption" id="insp-raw-font-caption">Input Font</span>
-                    <div id="insp-raw-vertical" class="vertical-mongolian glyph-large" lang="mn"></div>
+                    <div
+                      id="insp-raw-vertical"
+                      class="vertical-mongolian glyph-large"
+                      lang="mn"
+                    ></div>
                   </div>
                   <div class="codepoints-wrap">
                     <div id="insp-encoding-badge" class="encoding-pill"></div>
@@ -415,13 +446,23 @@
                 </div>
               </div>
 
-              <!-- 4B: Converged Canonical Result & Alternatives -->
+              <!-- 4B: Converged Canonical Result & Clickable Alternatives -->
               <div class="inspector-subcard">
                 <div class="subcard-head">
-                  <h3>2. 收敛主字形与备选对比 · Converged Shape &amp; Alternatives</h3>
-                  <button id="btn-copy-word-norm" class="copy-button" type="button">
-                    复制本词 UTN #57
-                  </button>
+                  <h3>2. 收敛主字形与备选切换 · Converged Shape &amp; Alternatives</h3>
+                  <div class="subcard-actions">
+                    <button
+                      id="btn-insp-restore-default"
+                      class="text-button"
+                      type="button"
+                      hidden
+                    >
+                      恢复本词默认
+                    </button>
+                    <button id="btn-copy-word-norm" class="copy-button" type="button">
+                      复制本词 UTN #57
+                    </button>
+                  </div>
                 </div>
                 <div id="insp-lexicon-diff-banner" class="lexicon-diff-banner" hidden></div>
                 <div id="insp-candidates-grid" class="candidates-grid"></div>
@@ -455,7 +496,8 @@
         <p id="announcement" class="sr-only" role="status"></p>
         <noscript>
           <p class="error-banner">
-            请启用 JavaScript 与 WebAssembly 以运行多字体蒙古文塑形收敛工作台。 / Enable JavaScript and WebAssembly to run the ShaperPool workbench.
+            请启用 JavaScript 与 WebAssembly 以运行多字体蒙古文塑形收敛工作台。 / Enable JavaScript
+            and WebAssembly to run the ShaperPool workbench.
           </p>
         </noscript>
       </main>
@@ -471,5 +513,15 @@
         </span>
       </footer>
     </div>
+
+    <!-- Floating Candidate Picker Popover -->
+    <div
+      id="candidate-popover"
+      class="candidate-popover"
+      role="dialog"
+      aria-modal="false"
+      aria-label="选择候选字形 / Choose candidate shape"
+      hidden
+    ></div>
   </body>
 </html>
