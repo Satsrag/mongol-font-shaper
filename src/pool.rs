@@ -1,11 +1,12 @@
-//! Multi-shaper pool (`ShaperPool`) for unified lexicon-free word-by-word canonical `Shape`
-//! convergence across arbitrary Mongolian encodings and Unicode font conventions.
+//! Multi-shaper pool (`ShaperPool`) for unified word-by-word canonical `Shape` convergence across
+//! arbitrary Mongolian encodings and Unicode font conventions.
 //!
 //! Given any input Mongolian string (a single word, short phrase, full article, or mixed-encoding /
 //! mixed-standard passage), `ShaperPool` segments the text into passthrough spans and atomic
 //! Mongolian word spans, routes `MenkPua` and `ZCode` words directly to their built-in engines,
-//! and converges each Unicode word across all registered Unicode shapers using only **visible
-//! shaping defects** and **final rendered canonical `WrittenUnit` shapes**:
+//! and converges each Unicode word across all registered Unicode shapers using **visible shaping
+//! defects**, **final rendered canonical `WrittenUnit` shapes**, and optional conservative
+//! [`ShapeLexicon`](crate::ShapeLexicon) disambiguation:
 //!
 //! 1. **Zero-defect filtering and canonical `Shape` deduplication**: runs each registered Unicode
 //!    shaper once, retains zero-defect shapers (or lowest-defect/penalty fallback), and groups
@@ -21,18 +22,25 @@
 //!    suppresses context anchor votes on universal no-effect stray-FVS typos (where every font
 //!    yields the same final shape despite defects on strict profiles), and detects mixed-standard
 //!    passages via mutual hard-defect conflicts across strict profiles to tighten context to a
-//!    `±3` local window without letting one standard overwrite another.
+//!    `±3` local window without letting one standard overwrite another;
+//! 4. **Optional conservative `ShapeLexicon` disambiguation**: when active (enabled by default with
+//!    the `lexicon` Cargo feature, opt-out via [`ShaperPool::without_lexicon`] or
+//!    [`ShaperPool::disable_lexicon`]), inspects only remaining multi-candidate words
+//!    (`candidates.len() >= 2`), prioritizing word/particle matches over `Mvs`-joined ordinary
+//!    word compounds while preserving context-propagated ordering among multiple matching
+//!    homographs and leaving single-candidate and unseen out-of-vocabulary words untouched.
 //!
 //! 多字体池（`ShaperPool`）：面向任意蒙古文输入（单词、短句、整篇文章或混排多编码/多标准文本）的
-//! 免词库逐词标准字形（`Shape`）收敛引擎。仅依据**可见错码诊断**与**最终产出字形序列**，将
-//! 蒙科立私用区与 ZCode 词段直通内置引擎，并对每个 Unicode 词段依次执行零错码过滤与标准字形去重、
-//! 零风险词内剪枝与软先验排序、以及带孤立错标 FVS 防护与混合标准冲突保护的上下文传播。
+//! 逐词标准字形（`Shape`）收敛引擎。将蒙科立私用区与 ZCode 词段直通内置引擎，并对每个 Unicode
+//! 词段依次执行零错码过滤与标准字形去重、零风险词内剪枝与软先验排序、带孤立错标 FVS 防护与
+//! 混合标准冲突保护的上下文传播，以及可选的保守词形表消歧（启用默认 `lexicon` 特性时自动挂载）。
 
 use std::ops::Range;
 
 use mongol_norm::{PositionedWrittenUnit, WrittenUnit};
 
 use crate::error::{DiagnosticIssue, Diagnostics, Error};
+use crate::lexicon::{LexiconMatchKind, ShapeLexicon};
 use crate::shaper::menk_pua::{is_menk_pua_nnbsp, menk_char_shapes, menk_pua_punctuation};
 use crate::shaper::zcode::{zcode_punctuation, ZCodeShape};
 use crate::shaper::{
@@ -95,6 +103,22 @@ struct PoolEntry {
     shaper: Shaper,
 }
 
+enum PoolLexicon {
+    #[cfg(feature = "lexicon")]
+    Builtin,
+    Custom(Box<ShapeLexicon>),
+}
+
+impl PoolLexicon {
+    fn as_ref(&self) -> &ShapeLexicon {
+        match self {
+            #[cfg(feature = "lexicon")]
+            Self::Builtin => ShapeLexicon::builtin(),
+            Self::Custom(lex) => lex,
+        }
+    }
+}
+
 /// A collection of [`Shaper`] instances representing Unicode font families and built-in
 /// zero-font encodings (`utn57`, `noto-1x`, `baiti`, `menk-gb2010`, `delehi-gb2010`,
 /// `oyun-gb2010`, `menk-pua`, `zcode`, or user-supplied custom [`FontProfile`](crate::FontProfile)s)
@@ -103,16 +127,68 @@ struct PoolEntry {
 /// 多字体池（[`ShaperPool`]）：统一管理多款 Unicode 字体流派及内置免字体编码（`utn57`、`noto-1x`、
 /// `baiti`、`menk-gb2010`、`delehi-gb2010`、`oyun-gb2010`、`menk-pua`、`zcode` 或自定义配置），
 /// 将任意传统蒙古文文本逐词收敛为标准 UTN #57 字形输出。
-#[derive(Default)]
 pub struct ShaperPool {
     entries: Vec<PoolEntry>,
+    lexicon: Option<PoolLexicon>,
+}
+
+impl Default for ShaperPool {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ShaperPool {
     /// Create an empty [`ShaperPool`].
-    /// 创建一个空的 [`ShaperPool`]。
+    ///
+    /// When the `lexicon` Cargo feature is enabled (the default), the built-in [`ShapeLexicon`]
+    /// is attached automatically; call [`ShaperPool::without_lexicon`] or
+    /// [`ShaperPool::disable_lexicon`] to run pure lexicon-free convergence.
+    ///
+    /// 创建一个空的 [`ShaperPool`]。启用默认 `lexicon` 特性时自动挂载内置 [`ShapeLexicon`]；
+    /// 可调用 [`ShaperPool::without_lexicon`] 或 [`ShaperPool::disable_lexicon`] 关闭词表消歧。
     pub fn new() -> Self {
-        Self::default()
+        #[cfg(feature = "lexicon")]
+        let lexicon = Some(PoolLexicon::Builtin);
+        #[cfg(not(feature = "lexicon"))]
+        let lexicon = None;
+        Self {
+            entries: Vec::new(),
+            lexicon,
+        }
+    }
+
+    /// Builder helper returning this pool with lexicon disambiguation disabled (pure lexicon-free
+    /// word-by-word convergence).
+    /// 链式构建辅助方法：禁用词形表消歧，仅执行纯免词库逐词收敛。
+    pub fn without_lexicon(mut self) -> Self {
+        self.lexicon = None;
+        self
+    }
+
+    /// Disable lexicon disambiguation on this pool.
+    /// 关闭当前字体池的词形表消歧。
+    pub fn disable_lexicon(&mut self) {
+        self.lexicon = None;
+    }
+
+    /// Attach a custom [`ShapeLexicon`], or pass `None` to disable lexicon disambiguation.
+    /// 为当前字体池设置自定义 [`ShapeLexicon`]，传入 `None` 表示禁用。
+    pub fn set_lexicon(&mut self, lexicon: Option<ShapeLexicon>) {
+        self.lexicon = lexicon.map(|l| PoolLexicon::Custom(Box::new(l)));
+    }
+
+    /// Attach the built-in [`ShapeLexicon`] (`ShapeLexicon::builtin()`).
+    /// 挂载内置的 [`ShapeLexicon`]（`ShapeLexicon::builtin()`）。
+    #[cfg(feature = "lexicon")]
+    pub fn use_builtin_lexicon(&mut self) {
+        self.lexicon = Some(PoolLexicon::Builtin);
+    }
+
+    /// Returns `true` if a [`ShapeLexicon`] (built-in or custom) is currently active on this pool.
+    /// 判断当前字体池是否已启用词形表（内置或自定义）。
+    pub fn has_lexicon(&self) -> bool {
+        self.lexicon.is_some()
     }
 
     /// Register a [`Shaper`] under a human-readable `label`.
@@ -420,10 +496,12 @@ impl ShaperPool {
             propagate_context(&mut unicode_states, &unicode_kinds);
         }
 
-        // Post-context disambiguation seam for optional lexicon-backed resolution (PR 2):
-        // multi-candidate words (`state.candidates.len() >= 2`) can be re-ranked or narrowed here
-        // without restructuring segmentation, per-word evaluation, or output assembly.
-        disambiguate_post_context(&mut unicode_states);
+        // Conservative post-context lexicon disambiguation on remaining multi-candidate words
+        // (`candidates.len() >= 2`). Single-candidate words and unseen OOV words are untouched.
+        disambiguate_post_context(
+            &mut unicode_states,
+            self.lexicon.as_ref().map(PoolLexicon::as_ref),
+        );
 
         let mut items: Vec<ResolvedItem> = Vec::new();
         let mut diagnostics = Diagnostics::default();
@@ -1477,9 +1555,50 @@ fn propagate_context(words: &mut [UnicodeWordState], kinds: &[ProfileKind]) {
     }
 }
 
-/// Extension seam invoked on post-context Unicode words so a future built-in lexicon layer can
-/// disambiguate remaining multi-candidate words (`word.candidates.len() >= 2`) cleanly.
-fn disambiguate_post_context(_words: &mut [UnicodeWordState]) {}
+/// Conservative post-context lexicon disambiguation on remaining multi-candidate Unicode words:
+/// - Single-candidate words (`candidates.len() <= 1`) are never modified;
+/// - Word/particle matches ([`LexiconMatchKind::WordOrParticle`]) take priority over `Mvs`-joined
+///   word compounds ([`LexiconMatchKind::MvsCompound`]);
+/// - Among multiple matching candidates (true homographs), the context-propagated relative order
+///   is preserved verbatim so unigram membership never overrides passage context;
+/// - When zero candidates match (unseen out-of-vocabulary word), candidates and `alt_units` are
+///   left completely unchanged.
+fn disambiguate_post_context(words: &mut [UnicodeWordState], lexicon: Option<&ShapeLexicon>) {
+    let Some(lexicon) = lexicon else {
+        return;
+    };
+    if lexicon.is_empty() {
+        return;
+    }
+
+    for word in words {
+        if word.candidates.len() <= 1 {
+            continue;
+        }
+        let matches: Vec<Option<LexiconMatchKind>> = word
+            .candidates
+            .iter()
+            .map(|c| lexicon.matches(&c.units))
+            .collect();
+
+        let target_kind = if matches.contains(&Some(LexiconMatchKind::WordOrParticle)) {
+            Some(LexiconMatchKind::WordOrParticle)
+        } else if matches.contains(&Some(LexiconMatchKind::MvsCompound)) {
+            Some(LexiconMatchKind::MvsCompound)
+        } else {
+            None
+        };
+
+        if let Some(kind) = target_kind {
+            let mut idx = 0usize;
+            word.candidates.retain(|_| {
+                let keep = matches[idx] == Some(kind);
+                idx += 1;
+                keep
+            });
+        }
+    }
+}
 
 // ============================================================================
 // Output Materialization & Diagnostics Merging / 输出组装与诊断合并

@@ -14,11 +14,22 @@ categories = ["text-processing", "internationalization"]
 include = [
     "/src/**",
     "/profiles/**",
+    "/data/**",
+    "/build.rs",
     "/Cargo.toml",
     "/README.md",
     "/README.zh-CN.md",
     "/LICENSE",
 ]
+
+[features]
+# Embed the compiled built-in `ShapeLexicon` (built by zero-dependency `build.rs` from
+# `data/words/*.txt` and `data/particles.txt`) and attach it by default in `ShaperPool::new()`.
+# Disable with `--no-default-features` for a pure lexicon-free build.
+# 编译并内嵌由零依赖 `build.rs` 从 `data/words/*.txt` 与 `data/particles.txt` 打包而成的内置
+# `ShapeLexicon`，并在 `ShaperPool::new()` 中默认启用；关闭默认特性（`--no-default-features`）即可获得纯免词库构建。
+default = ["lexicon"]
+lexicon = []
 
 [lib]
 name = "mongol_font_shaper"

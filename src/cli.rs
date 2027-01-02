@@ -56,6 +56,8 @@ OPTIONS / 选项:
       --pool <SPEC>        Register a shaper in a word-by-word convergence pool (repeatable):
                            LABEL=FONT_PATH[:PROFILE] or built-in 'utn57' / 'menk-pua' / 'zcode' / 'z52' (optionally 'LABEL=...')
                            向多字体逐词收敛池注册塑形器（可重复传入）：标签=字体路径[:配置] 或内置 'utn57' / 'menk-pua' / 'zcode' / 'z52'
+      --no-lexicon         Disable built-in ShapeLexicon disambiguation in --pool mode (pure lexicon-free convergence)
+                           在 --pool 模式下关闭内置 ShapeLexicon 词形表消歧（仅执行纯免词库收敛）
       --format <FMT>       Output format: text | units | positioned | words | glyphs | json (default: text)
                            输出格式：text（标准文本）| units（字形单元）| positioned（带位置单元）| words（逐词收敛及备选字形，配合 --pool）| glyphs（单塑形器）| json
   -i, --input <FILE>       Read input text from file (otherwise [TEXT] arg or stdin) / 输入文件路径
@@ -218,6 +220,7 @@ fn cmd_shape(
     let mut face_index: u32 = 0;
     let mut profile_spec: Option<String> = None;
     let mut pool_specs: Vec<String> = Vec::new();
+    let mut no_lexicon = false;
     let mut format = "text".to_owned();
     let mut input_file: Option<String> = None;
     let mut output_file: Option<String> = None;
@@ -248,6 +251,9 @@ fn cmd_shape(
                 i += 1;
                 pool_specs.push(next_arg(args, i, "--pool")?);
             }
+            "--no-lexicon" => {
+                no_lexicon = true;
+            }
             "--format" => {
                 i += 1;
                 format = next_arg(args, i, "--format")?;
@@ -277,10 +283,17 @@ fn cmd_shape(
                     .to_owned(),
             );
         }
-        let pool = build_pool_from_specs(&pool_specs)?;
+        let mut pool = build_pool_from_specs(&pool_specs)?;
+        if no_lexicon {
+            pool.disable_lexicon();
+        }
         let input = read_input_source(input_file.as_deref(), positional_text.as_deref(), stdin)?;
         let rendered = render_pool_shape(&pool, &input, &format, stderr)?;
         return write_output_dest(output_file.as_deref(), &rendered, stdout);
+    }
+
+    if no_lexicon {
+        return Err("--no-lexicon requires --pool / --no-lexicon 需搭配 --pool 使用".to_owned());
     }
 
     let profile_spec = profile_spec.unwrap_or_else(|| "utn57".to_owned());

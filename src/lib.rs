@@ -26,13 +26,15 @@
 //!   3. [`Shaper::normalize_text`] -> Canonical UTN #57 Unicode `String` (preserving spaces, punctuation, digits, CJK, Latin, Cyrillic)
 //!   - Or call [`Shaper::shape_all`] -> [`ShapedAll`] to obtain all three outputs together in one shaping pass.
 //!
-//! - **Word-by-Word Shape Convergence / 多字体逐词字形收敛 ([`ShaperPool`])**:
+//! - **Word-by-Word Shape Convergence & Built-in Lexicon Disambiguation / 多字体逐词字形收敛与内置词形消歧 ([`ShaperPool`], [`ShapeLexicon`])**:
 //!   Converges arbitrary Mongolian inputs (single words, sentences, full articles, or mixed-encoding /
 //!   mixed-standard passages) directly to canonical UTN #57 shapes using visible-defect filtering,
 //!   canonical `WrittenUnit` deduplication, zero-risk intra-word pruning, final-shape FVS
-//!   responsiveness and calibrated orthographic priors, and sliding-window/passage context
-//!   propagation with stray-FVS and mixed-standard conflict guards — mirroring [`Shaper`]'s output
-//!   APIs plus [`ShaperPool::shape_words`] ([`WordShape`]) for exposing per-word `alt_units`.
+//!   responsiveness and calibrated orthographic priors, sliding-window/passage context
+//!   propagation with stray-FVS and mixed-standard conflict guards, and optional conservative
+//!   [`ShapeLexicon`] disambiguation (enabled by default via the `lexicon` Cargo feature, compiled
+//!   from editable `data/words/*.txt` and `data/particles.txt`) — mirroring [`Shaper`]'s output APIs
+//!   plus [`ShaperPool::shape_words`] ([`WordShape`]) for exposing per-word `alt_units`.
 //!
 //! - **Profile Pre-Generation & Visual Calibration / 家族映射表预生成与本地可视化标定 ([`init_map`])**:
 //!   [`init_map::generate_draft_profile`] inspects font tables and runs a canonical probe vocabulary so one family profile
@@ -41,6 +43,7 @@
 pub mod cli;
 pub mod error;
 pub mod init_map;
+pub mod lexicon;
 pub mod pool;
 pub mod profile;
 pub mod shaper;
@@ -53,6 +56,7 @@ pub use init_map::{
     audit_font_gids, generate_draft_profile, inspect_font, render_calibration_html,
     CalibrationServer, FontGidAuditReport, FontInspectionReport, GidAuditEntry, GidBucket,
 };
+pub use lexicon::{LexiconMatchKind, ShapeLexicon};
 pub use menk_pua::{menk_pua_punctuation, MenkShape};
 pub use mongol_norm::{PositionedWrittenUnit, Shaper as Utn57Shaper, UnitPosition, WrittenUnit};
 pub use pool::{ShaperPool, WordShape};

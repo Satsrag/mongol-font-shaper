@@ -26,7 +26,7 @@ The **same Unicode codepoint sequence** often renders completely different visua
    - `Vec<WrittenUnit>` (`Shaper::shape_units`) — canonicalized `WrittenUnit` sequence folded directly through `mongol_norm::Shaper::canonical_positioned_units`, matching `mongol_norm::Shaper::shape` on canonical positioned inputs;
    - `String` (`Shaper::normalize_text`) — canonical **UTN #57** Mongolian Unicode text via `normalize_positioned_written_units`, implicitly synthesizing required `ZWJ`/`ZWNJ` from positional slots while preserving spaces, punctuation, digits, CJK, Cyrillic, and Latin spans verbatim (including dictionary affixes with explicit `ZWJ` `U+200D`);
    - `ShapedAll` (`Shaper::shape_all`) — single-pass helper returning `positioned`, `units`, `normalized`, and `diagnostics` together without re-shaping.
-3. **Word-by-Word Shape Convergence (`ShaperPool`)**: Directly converges arbitrary Mongolian text (a single word, short phrase, full article, or mixed-encoding / mixed-standard passage) to canonical UTN #57 shapes without requiring a lexicon — combining direct `MenkPua` / `ZCode` routing, visible-defect filtering and canonical `WrittenUnit` deduplication, zero-risk intra-word pruning, final-shape FVS responsiveness and calibrated soft orthographic tie-breakers, and sliding-window/passage context propagation with stray-FVS and mixed-standard conflict guards. Exposes the exact same output APIs as `Shaper` (`shape_positioned`, `shape_units`, `shape_units_str`, `normalize_text`, `shape_all`) plus `shape_words` (`WordShape`) with per-word `alt_units`.
+3. **Word-by-Word Shape Convergence & Built-in `ShapeLexicon` (`ShaperPool`, `ShapeLexicon`)**: Directly converges arbitrary Mongolian text (a single word, short phrase, full article, or mixed-encoding / mixed-standard passage) to canonical UTN #57 shapes — combining direct `MenkPua` / `ZCode` routing, visible-defect filtering and canonical `WrittenUnit` deduplication, zero-risk intra-word pruning, final-shape FVS responsiveness and calibrated soft orthographic tie-breakers, sliding-window/passage context propagation with stray-FVS and mixed-standard conflict guards, and an optional conservative `ShapeLexicon` disambiguation layer (enabled by default via the `lexicon` Cargo feature, compiled by zero-dependency `build.rs` from editable two-column `<shape>\t<preview>` lists in `data/words/*.txt` and `data/particles.txt`; opt out per pool with `without_lexicon()` / `disable_lexicon()`, in CLI with `--no-lexicon`, or at build time with `--no-default-features`). Exposes the exact same output APIs as `Shaper` (`shape_positioned`, `shape_units`, `shape_units_str`, `normalize_text`, `shape_all`) plus `shape_words` (`WordShape`) with per-word `alt_units`.
 4. **Profile Pre-Generator & Visual Calibration Studio (`init-map`)**: Pre-generates per-GID ascending `*.profile.json` files from any font—including nameless `post v3.0` `.otf`/`.ttf` black-box fonts via `Shaper::shape_detailed_raw` alignment and cluster-anchored `ShapingProbe`s—with full-font `0..num_glyphs` GID auditing (`audit_font_gids`), an interactive vertical-Mongolian SVG calibration studio (`localStorage` auto-save + `Cmd+S` / `Ctrl+S`), and a zero-dependency `127.0.0.1` local disk-save server (`--serve` / `--port`).
 
 ---
@@ -205,12 +205,22 @@ mongol-font-shaper shape \
   --pool "baiti=/path/to/monbaiti.ttf:baiti" \
   --format json \
   --input "/path/to/article.txt"
+
+# Disable built-in ShapeLexicon disambiguation for pure lexicon-free convergence (`--no-lexicon`)
+mongol-font-shaper shape \
+  --pool "utn57" \
+  --pool "menk2010=/path/to/MQG8103.ttf:menk-gb2010" \
+  --pool "baiti=/path/to/monbaiti.ttf:baiti" \
+  --no-lexicon \
+  --format words \
+  "ᠬᠠᠸᠳᠠᠰᠤ"
 ```
 
 > **How Word-by-Word Shape Convergence Works**:
 > - **Mixed-Encoding Segmentation**: Routes `MenkPua` and `ZCode` words directly to their built-in engines (preserving 1:1 punctuation mapping) while keeping Birga `᠀ + FVS1–3` and non-Mongolian spans verbatim.
 > - **Visible-Defect Filtering & Final-Shape Deduplication**: Evaluates each Unicode word once per registered Unicode shaper, retains zero-defect shapers (or lowest-defect/penalty fallback), and deduplicates identical canonical `WrittenUnit` shapes — resolving single-shape words with zero extra shaping calls.
 > - **Zero-Risk Pruning, Final-Shape Soft Priors & Context Guards**: Applies zero-risk intra-word pruning (UTN #57 canonical-only variation selectors and unanimous multi-family single-font outlier bug pruning), ranks remaining multi-candidate words via final-shape FVS responsiveness (comparing against FVS-stripped text only when multiple zero-defect shapes remain) plus calibrated orthographic priors and sliding-window/passage context propagation (suppressing context votes on universal no-effect stray-FVS typos and tightening to a `±3` local window when mutually conflicting strict profiles indicate a mixed-standard passage), while exposing remaining plausible shapes in `WordShape::alt_units`.
+> - **Conservative `ShapeLexicon` Disambiguation (`default = ["lexicon"]`)**: When enabled, zero-dependency `build.rs` packs the 31 human-editable two-column (`<shape>\t<preview>`) single-word shards `data/words/*.txt` (see [`data/words/README.md`](./data/words/README.md)) and 35 UTN #57 nominal particle shapes in `data/particles.txt` at compile time into a compact zero-copy `WrittenUnit` membership set (`ShapeLexicon::builtin()`). Strictly interior calligraphic `Nirugu` (`U+180A`) spine stretches are ignored during lookup while leading/trailing affix fragments are not matched. On post-context words that still have multiple candidates (`candidates.len() >= 2`), `ShaperPool` prioritizes word and `Mvs`-particle matches (`LexiconMatchKind::WordOrParticle`) over `Mvs`-joined ordinary word compounds (`LexiconMatchKind::MvsCompound`), preserves context-propagated ordering among multiple matching homographs, and leaves single-candidate and unseen out-of-vocabulary words untouched. Custom wordlists can be loaded at runtime with `ShapeLexicon::from_words_text` / `ShapeLexicon::from_entries` and attached via `ShaperPool::set_lexicon`; disable with `--no-default-features`, `ShaperPool::without_lexicon()`, or CLI `--no-lexicon`.
 
 ### 4. Pre-Generate Editable Profile & Visual Calibration Studio (`init-map` & `inspect`)
 
@@ -270,7 +280,9 @@ fn main() -> Result<(), mongol_font_shaper::Error> {
     assert_eq!(all.value.units, units.value);
 
     // Multi-font word-by-word shape convergence (mixing built-in `utn57`, `menk-pua`, `zcode`,
-    // and any external vendor fonts registered with `pool.push(...)`)
+    // and any external vendor fonts registered with `pool.push(...)`).
+    // Built-in `ShapeLexicon` disambiguation is active by default (`default = ["lexicon"]`);
+    // call `.without_lexicon()` or `.disable_lexicon()` for pure lexicon-free convergence.
     let mut pool = ShaperPool::new();
     pool.push_utn57("utn57");
     pool.push_menk_pua("menk-pua");

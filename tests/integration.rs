@@ -243,7 +243,7 @@ fn shaper_pool_word_convergence_and_context_propagation() {
     let expected_yin_b = shaper_b.shape_units("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value;
     assert_ne!(expected_yin_a, expected_yin_b);
 
-    let mut pool = ShaperPool::new();
+    let mut pool = ShaperPool::new().without_lexicon();
     pool.push("utn57-std", shaper_a);
     pool.push("alt-yin", shaper_b);
 
@@ -8970,6 +8970,7 @@ fn shaper_pool_cli_formats_and_validation_errors() {
         vec!["shape", "--pool", "utn57", "--profile", "utn57", "ᠮᠣᠩᠭᠣᠯ"],
         vec!["shape", "--pool", "utn57", "--format", "glyphs", "ᠮᠣᠩᠭᠣᠯ"],
         vec!["shape", "--profile", "utn57", "--format", "words", "ᠮᠣᠩᠭᠣᠯ"],
+        vec!["shape", "--profile", "utn57", "--no-lexicon", "ᠮᠣᠩᠭᠣᠯ"],
     ] {
         let args: Vec<String> = bad_args.into_iter().map(str::to_owned).collect();
         let mut stdout = Vec::new();
@@ -9021,7 +9022,7 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
     let delehi = load_shaper("delehi-gb2010", "delehi-gb2010-white.ttf", &fonts_dir);
     let oyun = load_shaper("oyun-gb2010", "oyun-gb2010-qagan.ttf", &fonts_dir);
 
-    let mut pool = ShaperPool::new();
+    let mut pool = ShaperPool::new().without_lexicon();
     pool.push_utn57("utn57");
     pool.push(
         "noto-1x",
@@ -9310,7 +9311,7 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
 
     // 9. Small 2-shaper pool (`utn57` + `noto-1x`): 1-vs-1 does NOT silently prune `noto-1x`,
     //    safely preserving both candidates in `alt_units`!
-    let mut small_pool = ShaperPool::new();
+    let mut small_pool = ShaperPool::new().without_lexicon();
     small_pool.push_utn57("utn57");
     small_pool.push(
         "noto-1x",
@@ -9370,7 +9371,7 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
         let full_w = assert_consistent(word);
         assert_eq!(full_w[0].units, utn_u);
 
-        let mut utn_oyun_pool = ShaperPool::new();
+        let mut utn_oyun_pool = ShaperPool::new().without_lexicon();
         utn_oyun_pool.push_utn57("utn57");
         utn_oyun_pool.push(
             "oyun-gb2010",
@@ -9387,4 +9388,785 @@ fn shaper_pool_real_fonts_convergence_and_mixed_standard_guard() {
             "2-font bare swallower shape stays in alt_units on {word:?}"
         );
     }
+}
+
+/// Test custom `ShapeLexicon` integration on `ShaperPool` under both default features and
+/// `--no-default-features`: single-word disambiguation, UTN #57 particle matching, `WordOrParticle`
+/// priority over `MvsCompound`, homograph context preservation, single-candidate & OOV immunity,
+/// and CLI `--no-lexicon`.
+#[test]
+fn shaper_pool_custom_lexicon_stem_suffix_and_homographs() {
+    use mongol_font_shaper::{LexiconMatchKind, ShapeLexicon};
+
+    let bytes = hudum_bytes();
+    let profile_a = FontProfile::builtin_utn57();
+
+    let mut profile_b = FontProfile::builtin_utn57();
+    profile_b.id = "alt-yin".to_owned();
+    for rule in &mut profile_b.rules {
+        if rule.glyph_names.iter().any(|n| n == "u1836.I.init") {
+            rule.forms = Some(PositionalForms::new("Y:init", "Y:init", "Y:medi", "Y:medi"));
+        }
+        if rule.glyph_names.iter().any(|n| n == "u1837.R.fina") {
+            rule.forms = Some(PositionalForms::uniform("R:medi"));
+        }
+    }
+
+    let shaper_a = Shaper::from_bytes(bytes.clone(), 0, &profile_a).unwrap();
+    let shaper_b = Shaper::from_bytes(bytes, 0, &profile_b).unwrap();
+    let units_a = shaper_a.shape_units("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value;
+    let units_b = shaper_b.shape_units("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value;
+    assert_ne!(units_a, units_b);
+
+    // 1. Custom lexicon containing ONLY `units_b` (the non-UTN57 shape) narrows the isolated
+    //    2-candidate word to `units_b` with empty `alt_units`, while an OOV single-candidate word
+    //    (`ᠮᠣᠩᠭᠣᠯ`) is completely untouched.
+    let lex_b_only = ShapeLexicon::from_entries([units_b.as_slice()], []).unwrap();
+    let mut pool = ShaperPool::new().without_lexicon();
+    assert!(!pool.has_lexicon());
+    pool.push("utn57-std", shaper_a);
+    pool.push("alt-yin", shaper_b);
+    pool.set_lexicon(Some(lex_b_only));
+    assert!(pool.has_lexicon());
+
+    let res = pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ ᠮᠣᠩᠭᠣᠯ").unwrap();
+    assert_eq!(res.value.len(), 2);
+    assert_eq!(res.value[0].units, units_b);
+    assert!(res.value[0].alt_units.is_empty());
+    assert_eq!(
+        res.value[1].units,
+        utn57_shaper().shape("ᠮᠣᠩᠭᠣᠯ").unwrap(),
+        "single-candidate OOV word must never be modified"
+    );
+    assert!(res.value[1].alt_units.is_empty());
+
+    // 2. Unseen 2-candidate OOV word (`ᠪᠠᠶ᠎ᠠ ᠶᠢᠨ` absent from `lex_b_only`) preserves both shapes.
+    let unseen = pool.shape_words("ᠪᠠᠶ\u{180E}ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert_eq!(unseen.value.len(), 1);
+    assert_eq!(unseen.value[0].alt_units.len(), 1);
+
+    // 3. `from_words_text` chachlag word + `Mvs` particle matching disambiguates unseen inflected
+    //    forms as `WordOrParticle`.
+    let lex_stem_part =
+        ShapeLexicon::from_words_text("# word list\nᠠᠬ᠎ᠠ\n", "# particle list\n\u{202F}ᠶᠢᠨ\n")
+            .unwrap();
+    assert_eq!(
+        lex_stem_part.matches(&units_a),
+        Some(LexiconMatchKind::WordOrParticle)
+    );
+    assert_eq!(lex_stem_part.matches(&units_b), None);
+    pool.set_lexicon(Some(lex_stem_part));
+    let stem_res = pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert_eq!(stem_res.value[0].units, units_a);
+    assert!(stem_res.value[0].alt_units.is_empty());
+
+    // 4. `WordOrParticle` takes precedence over `MvsCompound`: put `units_a`'s tail in `particles`
+    //    and `units_b`'s tail (`Y+I+A`) in `words` so `units_a` matches `WordOrParticle` while
+    //    `units_b` only matches `MvsCompound`.
+    let stem_aqa = utn57_shaper().shape("ᠠᠬ᠎ᠠ").unwrap();
+    let tail_a = &units_a[stem_aqa.len() + 1..];
+    let tail_b = &units_b[stem_aqa.len() + 1..];
+    let lex_part_vs_comp =
+        ShapeLexicon::from_entries([stem_aqa.as_slice(), tail_b], [tail_a]).unwrap();
+    assert_eq!(
+        lex_part_vs_comp.matches(&units_a),
+        Some(LexiconMatchKind::WordOrParticle)
+    );
+    assert_eq!(
+        lex_part_vs_comp.matches(&units_b),
+        Some(LexiconMatchKind::MvsCompound)
+    );
+    pool.set_lexicon(Some(lex_part_vs_comp));
+    let prec_res = pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert_eq!(prec_res.value[0].units, units_a);
+    assert!(prec_res.value[0].alt_units.is_empty());
+
+    // 5. True homograph (both `units_a` and `units_b` match `WordOrParticle`): preserves
+    //    context-propagated order and retains runner-up in `alt_units`.
+    let lex_both =
+        ShapeLexicon::from_entries([units_a.as_slice(), units_b.as_slice()], []).unwrap();
+    pool.set_lexicon(Some(lex_both));
+    let homo_res = pool.shape_words("ᠭᠡᠷ ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert_eq!(homo_res.value[1].units, units_a);
+    assert_eq!(homo_res.value[1].alt_units, vec![units_b]);
+
+    // 6. Disabling lexicon restores raw lexicon-free behavior.
+    pool.disable_lexicon();
+    assert!(!pool.has_lexicon());
+
+    // 7. CLI `--no-lexicon` works cleanly with `--pool`.
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    run_with_io(
+        &[
+            "shape".to_owned(),
+            "--pool".to_owned(),
+            "utn57".to_owned(),
+            "--no-lexicon".to_owned(),
+            "--format".to_owned(),
+            "text".to_owned(),
+            "ᠮᠣᠩᠭᠣᠯ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut stdout,
+        &mut stderr,
+    )
+    .unwrap();
+    assert!(stderr.is_empty());
+    assert!(!stdout.is_empty());
+}
+
+/// Test built-in compiled `ShapeLexicon` (`feature = "lexicon"`) offline and on real fonts when
+/// local fonts are available.
+#[cfg(feature = "lexicon")]
+#[test]
+fn shaper_pool_builtin_lexicon_disambiguation_and_real_fonts() {
+    use std::path::{Path, PathBuf};
+
+    use mongol_font_shaper::{LexiconMatchKind, ShapeLexicon};
+
+    // 1. Built-in lexicon invariants (compiled from 31 `data/words/*.txt` shards and `data/particles.txt`).
+    let builtin = ShapeLexicon::builtin();
+    assert_eq!(builtin.word_count(), 62_880);
+    assert_eq!(builtin.particle_count(), 35);
+    assert!(
+        builtin.as_bytes().len() < 300_000,
+        "expected compact < 300 KB MFLX table, got {} bytes",
+        builtin.as_bytes().len()
+    );
+
+    // Affix/stem fragments (`Nirugu` / `ZWJ` / `ZWNJ`) are excluded from `data/words/*.txt`,
+    // while strictly interior calligraphic `Nirugu` spine-stretching is ignored at lookup time.
+    let utn_rule = utn57_shaper();
+    for fragment in [
+        "\u{180A}ᠩᠬᠠᠢ",
+        "ᠠ\u{180A}",
+        "ᠠᠭᠤᠯ\u{200D}",
+        "\u{200D}ᠨ",
+        "\u{180A}ᠡᠨᠳᠡ",
+        "ᠡᠨᠳᠡ\u{180A}",
+    ] {
+        let u = utn_rule.shape(fragment).unwrap();
+        assert!(!builtin.contains(&u), "{fragment:?} must not be in builtin");
+        assert_eq!(builtin.matches(&u), None, "{fragment:?} must not match");
+    }
+    for stretched in ["ᠡ\u{180A}ᠨᠳᠡ", "ᠡ\u{180A}ᠨᠳᠡ\u{202F}ᠡᠴᠡ"] {
+        let u = utn_rule.shape(stretched).unwrap();
+        assert_eq!(
+            builtin.matches(&u),
+            Some(LexiconMatchKind::WordOrParticle),
+            "interior calligraphic Nirugu should match on {stretched:?}"
+        );
+    }
+
+    // Hidden raw-ZWJ, bound derivation-suffix, and ellipsis-template fragments are excluded
+    // from the built-in word table, while valid standalone words (`R+A+A+A+U`) remain present.
+    assert!(!builtin.contains(&[
+        WrittenUnit::O,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::Ch,
+        WrittenUnit::I,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::R,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::Ch,
+        WrittenUnit::I,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::R,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::U,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::R,
+        WrittenUnit::G,
+        WrittenUnit::A,
+        WrittenUnit::G,
+        WrittenUnit::O,
+    ]));
+    assert!(builtin.contains(&[
+        WrittenUnit::R,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::A,
+        WrittenUnit::U,
+    ]));
+    assert!(builtin.contains(&[
+        WrittenUnit::O,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::L,
+        WrittenUnit::A,
+        WrittenUnit::G,
+        WrittenUnit::O,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::O,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::I,
+        WrittenUnit::L,
+        WrittenUnit::A,
+        WrittenUnit::G,
+        WrittenUnit::O,
+    ]));
+    assert!(builtin.contains(&[
+        WrittenUnit::R,
+        WrittenUnit::A,
+        WrittenUnit::D,
+        WrittenUnit::I,
+        WrittenUnit::O,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::R,
+        WrittenUnit::A,
+        WrittenUnit::D,
+        WrittenUnit::I,
+        WrittenUnit::U,
+    ]));
+    assert!(builtin.contains(&[
+        WrittenUnit::B,
+        WrittenUnit::A,
+        WrittenUnit::I,
+        WrittenUnit::I,
+        WrittenUnit::D,
+        WrittenUnit::A,
+        WrittenUnit::L,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::B,
+        WrittenUnit::A,
+        WrittenUnit::I,
+        WrittenUnit::D,
+        WrittenUnit::A,
+        WrittenUnit::L,
+    ]));
+
+    // Verify orthodox `I`-shin diphthong shapes (`I+O+I+I+L` for `ᠵᠦᠶᠯ`, `A+O+I+I+L+A` for `ᠦᠶᠯᠡ`)
+    // are in the built-in lexicon while non-orthodox hooked-`Y` forms (`I+O+I+Y+L`, `A+O+I+Y+L+A`)
+    // are absent.
+    assert!(builtin.contains(&[
+        WrittenUnit::I,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::I,
+        WrittenUnit::L,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::I,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::Y,
+        WrittenUnit::L,
+    ]));
+    assert!(builtin.contains(&[
+        WrittenUnit::A,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::I,
+        WrittenUnit::L,
+        WrittenUnit::A,
+    ]));
+    assert!(!builtin.contains(&[
+        WrittenUnit::A,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::Y,
+        WrittenUnit::L,
+        WrittenUnit::A,
+    ]));
+
+    // Verify UTN #57 particle table membership vs ordinary word table membership.
+    assert!(builtin.contains_particle(&[WrittenUnit::Aa]));
+    let part_nugud = [
+        WrittenUnit::N,
+        WrittenUnit::O,
+        WrittenUnit::G,
+        WrittenUnit::O,
+        WrittenUnit::O,
+        WrittenUnit::A,
+    ];
+    let word_nokud = [
+        WrittenUnit::N,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::G,
+        WrittenUnit::O,
+        WrittenUnit::O,
+        WrittenUnit::A,
+    ];
+    assert!(builtin.contains_particle(&part_nugud));
+    assert!(builtin.contains(&word_nokud));
+    assert!(!builtin.contains_particle(&word_nokud));
+
+    // Verify two-level `Mvs` matching directly on built-in lexicon:
+    // - `WordOrParticle` for particle-inflected words & standalone particles (` ᠨᠦᠭᠦᠳ`, ` ᠲᠦᠷ`, ` ᠡ`)
+    // - `MvsCompound` for non-particle suffixes (` ᠪᠠᠷ`, ` ᠪᠡᠷ`, ` ᠲᠠᠢ`, ` ᠲᠡᠢ`, ` ᠯᠤᠭ᠎ᠠ`) and
+    //   `NNBSP`-joined ordinary words (`ᠡᠷᠳᠡᠮᠲᠡᠨ ᠨᠥᠬᠦᠳ`).
+    for particle_inflected in [
+        "ᠡᠷᠦᠳᠡᠰᠦ\u{202F}ᠨᠦᠭᠦᠳ",
+        "ᠮᠡᠲᠦᠰ\u{202F}ᠲᠦᠷ",
+        "ᠡᠮ\u{202F}ᠡ",
+        "ᠠᠬ\u{180E}ᠠ\u{202F}ᠶᠢᠨ",
+    ] {
+        let u = utn_rule.shape(particle_inflected).unwrap();
+        assert_eq!(
+            builtin.matches(&u),
+            Some(LexiconMatchKind::WordOrParticle),
+            "expected WordOrParticle for {particle_inflected:?} ({u:?})"
+        );
+    }
+    for compound in [
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠪᠠᠷ",
+        "ᠭᠡᠷ\u{202F}ᠪᠡᠷ",
+        "ᠮᠣᠩᠭᠣᠯ\u{202F}ᠲᠠᠢ",
+        "ᠭᠡᠷ\u{202F}ᠲᠡᠢ",
+        "ᠤᠯᠤᠰ\u{202F}ᠯᠤᠭ\u{180E}ᠠ",
+        "ᠡᠷᠳᠡᠮᠲᠡᠨ\u{202F}ᠨᠥᠬᠦᠳ",
+    ] {
+        let u = utn_rule.shape(compound).unwrap();
+        assert_eq!(
+            builtin.matches(&u),
+            Some(LexiconMatchKind::MvsCompound),
+            "expected MvsCompound for {compound:?} ({u:?})"
+        );
+    }
+
+    // Verify `WordOrParticle` strictly beats `MvsCompound` on particle vs homograph-word collisions.
+    let mut erudesu_nokud = utn_rule.shape("ᠡᠷᠦᠳᠡᠰᠦ").unwrap();
+    erudesu_nokud.push(WrittenUnit::Mvs);
+    erudesu_nokud.extend_from_slice(&word_nokud);
+    assert_eq!(
+        builtin.matches(&erudesu_nokud),
+        Some(LexiconMatchKind::MvsCompound)
+    );
+    let mut metus_toir = utn_rule.shape("ᠮᠡᠲᠦᠰ").unwrap();
+    metus_toir.push(WrittenUnit::Mvs);
+    metus_toir.extend_from_slice(&[
+        WrittenUnit::T,
+        WrittenUnit::O,
+        WrittenUnit::I,
+        WrittenUnit::R,
+    ]);
+    assert_eq!(
+        builtin.matches(&metus_toir),
+        Some(LexiconMatchKind::MvsCompound)
+    );
+    let mut em_aaa = utn_rule.shape("ᠡᠮ").unwrap();
+    em_aaa.push(WrittenUnit::Mvs);
+    em_aaa.extend_from_slice(&[WrittenUnit::A, WrittenUnit::Aa]);
+    assert_eq!(
+        builtin.matches(&em_aaa),
+        Some(LexiconMatchKind::MvsCompound)
+    );
+
+    // 2. Offline 2-shaper disambiguation: enabled by default in `ShaperPool::new()`, opt-out via
+    //    `disable_lexicon()` / `without_lexicon()`.
+    let bytes = hudum_bytes();
+    let profile_a = FontProfile::builtin_utn57();
+    let mut profile_b = FontProfile::builtin_utn57();
+    profile_b.id = "alt-yin".to_owned();
+    for rule in &mut profile_b.rules {
+        if rule.glyph_names.iter().any(|n| n == "u1836.I.init") {
+            rule.forms = Some(PositionalForms::new("Y:init", "Y:init", "Y:medi", "Y:medi"));
+        }
+    }
+    let shaper_a = Shaper::from_bytes(bytes.clone(), 0, &profile_a).unwrap();
+    let shaper_b = Shaper::from_bytes(bytes, 0, &profile_b).unwrap();
+    let expected_a = shaper_a.shape_units("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value;
+
+    let mut pool = ShaperPool::new();
+    assert!(pool.has_lexicon());
+    pool.push("utn57-std", shaper_a);
+    pool.push("alt-yin", shaper_b);
+
+    let with_lex = pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert_eq!(with_lex.value[0].units, expected_a);
+    assert!(
+        with_lex.value[0].alt_units.is_empty(),
+        "built-in lexicon should resolve `ᠠᠬ᠎ᠠ ᠶᠢᠨ` cleanly"
+    );
+
+    pool.disable_lexicon();
+    assert!(!pool.has_lexicon());
+    let without_lex = pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap();
+    assert_eq!(without_lex.value[0].alt_units.len(), 1);
+
+    pool.use_builtin_lexicon();
+    assert!(pool.has_lexicon());
+    assert!(pool.shape_words("ᠠᠬ᠎ᠠ\u{202F}ᠶᠢᠨ").unwrap().value[0]
+        .alt_units
+        .is_empty());
+
+    // 3. Real-font disambiguation & CLI `--no-lexicon` comparison when local fonts exist.
+    let candidates = [
+        PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts")),
+        PathBuf::from("/Volumes/SN570/Users/satsrag/orca/mongol-font-shaper/fonts"),
+    ];
+    let required_files = [
+        ("noto-1x", "noto-v1.04.ttf"),
+        ("baiti", "baiti-v5.53-win11.ttf"),
+        ("menk-gb2010", "menk-gb2010-qagan.ttf"),
+        ("delehi-gb2010", "delehi-gb2010-white.ttf"),
+        ("oyun-gb2010", "oyun-gb2010-qagan.ttf"),
+    ];
+    let Some(fonts_dir) = candidates.into_iter().find(|dir| {
+        required_files
+            .iter()
+            .all(|(_, file)| dir.join(file).is_file())
+    }) else {
+        return;
+    };
+
+    let load_shaper = |id: &str, file: &str, dir: &Path| -> Shaper {
+        let profile = FontProfile::builtin_by_id(id).unwrap();
+        Shaper::from_path(dir.join(file), 0, &profile).unwrap()
+    };
+
+    let utn = Shaper::builtin_utn57();
+    let noto = load_shaper("noto-1x", "noto-v1.04.ttf", &fonts_dir);
+    let baiti = load_shaper("baiti", "baiti-v5.53-win11.ttf", &fonts_dir);
+    let menk = load_shaper("menk-gb2010", "menk-gb2010-qagan.ttf", &fonts_dir);
+    let delehi = load_shaper("delehi-gb2010", "delehi-gb2010-white.ttf", &fonts_dir);
+
+    let mut full_pool = ShaperPool::new();
+    full_pool.push_utn57("utn57");
+    full_pool.push(
+        "noto-1x",
+        load_shaper("noto-1x", "noto-v1.04.ttf", &fonts_dir),
+    );
+    full_pool.push(
+        "baiti",
+        load_shaper("baiti", "baiti-v5.53-win11.ttf", &fonts_dir),
+    );
+    full_pool.push(
+        "menk-gb2010",
+        load_shaper("menk-gb2010", "menk-gb2010-qagan.ttf", &fonts_dir),
+    );
+    full_pool.push(
+        "delehi-gb2010",
+        load_shaper("delehi-gb2010", "delehi-gb2010-white.ttf", &fonts_dir),
+    );
+    full_pool.push(
+        "oyun-gb2010",
+        load_shaper("oyun-gb2010", "oyun-gb2010-qagan.ttf", &fonts_dir),
+    );
+
+    // Isolated 1-word cross-standard words (including Menk 2010 `V+Y+C` diphthong spellings
+    // `ᠵᠦᠶᠯ` and `ᠦᠶᠯᠡ`) resolve cleanly to 1 shape with built-in lexicon while keeping
+    // `alt_units` when lexicon is disabled.
+    for (word, expected_shaper) in [
+        ("ᠥᠭ\u{180D}ᠬᠦ", &baiti),
+        ("ᠬᠠᠸᠳᠠᠰᠤ", &menk),
+        ("ᠨᠠᠮ\u{180E}ᠤᠨ", &utn),
+        ("ᠠᠬ\u{180E}ᠠ\u{180E}ᠶᠢᠨ", &utn),
+        ("ᠲᠤᠰᠭᠠᠢ", &delehi),
+        ("ᠵᠦᠶᠯ", &menk),
+        ("ᠦᠶᠯᠡ", &menk),
+        ("ᠪᠠᠢᠳᠠᠯ", &delehi),
+    ] {
+        let exp = expected_shaper.shape_units(word).unwrap().value;
+        let with_w = full_pool.shape_words(word).unwrap().value;
+        assert_eq!(with_w[0].units, exp, "lexicon primary on {word:?}");
+        assert!(
+            with_w[0].alt_units.is_empty(),
+            "built-in lexicon should resolve {word:?} unambiguously, got alt_units={:?}",
+            with_w[0].alt_units
+        );
+
+        full_pool.disable_lexicon();
+        let no_lex_w = full_pool.shape_words(word).unwrap().value;
+        assert!(
+            !no_lex_w[0].alt_units.is_empty(),
+            "expected lexicon-free ambiguity on {word:?}"
+        );
+        full_pool.use_builtin_lexicon();
+    }
+
+    // Two-level priority on real 2-font particle vs homograph-word collisions (`utn57` + `noto-1x`):
+    // `WordOrParticle` resolves ` ᠨᠦᠭᠦᠳ`, ` ᠲᠦᠷ`, and ` ᠡ` cleanly over `MvsCompound` homographs.
+    let mut utn_noto_pool = ShaperPool::new();
+    utn_noto_pool.push_utn57("utn57");
+    utn_noto_pool.push(
+        "noto-1x",
+        load_shaper("noto-1x", "noto-v1.04.ttf", &fonts_dir),
+    );
+    for word in ["ᠡᠷᠦᠳᠡᠰᠦ\u{202F}ᠨᠦᠭᠦᠳ", "ᠮᠡᠲᠦᠰ\u{202F}ᠲᠦᠷ", "ᠡᠮ\u{202F}ᠡ"]
+    {
+        let utn_u = utn.shape_units(word).unwrap().value;
+        let noto_u = noto.shape_units(word).unwrap().value;
+        assert_ne!(
+            utn_u, noto_u,
+            "expected divergence between utn57 and noto-1x on {word:?}"
+        );
+        let w = utn_noto_pool.shape_words(word).unwrap().value;
+        assert_eq!(
+            w[0].units, utn_u,
+            "particle priority should select utn57 on {word:?}"
+        );
+        assert!(
+            w[0].alt_units.is_empty(),
+            "WordOrParticle should outrank MvsCompound on {word:?}, got alt={:?}",
+            w[0].alt_units
+        );
+    }
+
+    // `MvsCompound` resolves non-particle suffixes (` ᠪᠠᠷ`, ` ᠲᠠᠢ`, ` ᠯᠤᠭ᠎ᠠ`) and `NNBSP`-joined
+    // ordinary words cleanly on real fonts.
+    for (word, expected_shaper) in [
+        ("ᠬᠠᠸᠳᠠᠰᠤ\u{202F}ᠪᠠᠷ", &menk),
+        ("ᠬᠠᠸᠳᠠᠰᠤ\u{202F}ᠲᠠᠢ", &menk),
+        ("ᠤᠯᠤᠰ\u{202F}ᠯᠤᠭ\u{180E}ᠠ", &utn),
+        ("ᠡᠷᠳᠡᠮᠲᠡᠨ\u{202F}ᠨᠥᠬᠦᠳ", &utn),
+    ] {
+        let exp = expected_shaper.shape_units(word).unwrap().value;
+        let w = full_pool.shape_words(word).unwrap().value;
+        assert_eq!(w[0].units, exp, "MvsCompound primary on {word:?}");
+        assert!(
+            w[0].alt_units.is_empty(),
+            "MvsCompound should resolve {word:?} cleanly, got alt={:?}",
+            w[0].alt_units
+        );
+    }
+
+    // True homograph (`ᠰᠠᠶᠢᠨ`): retains both attested shapes (`S+A+I+I+A` and `S+A+Y+I+A`)
+    // in isolated 1-word mode while preserving the soft-prior / context primary ranking.
+    let sayin_iso = full_pool.shape_words("ᠰᠠᠶᠢᠨ").unwrap().value;
+    assert!(
+        !sayin_iso[0].alt_units.is_empty(),
+        "true homograph `ᠰᠠᠶᠢᠨ` should retain runner-up shape in alt_units"
+    );
+
+    // CLI `shape --pool ...` vs `shape --pool ... --no-lexicon` on `ᠬᠠᠸᠳᠠᠰᠤ`.
+    let menk_spec = format!(
+        "menk={}:menk-gb2010",
+        fonts_dir.join("menk-gb2010-qagan.ttf").display()
+    );
+    let mut out_with = Vec::new();
+    let mut err_with = Vec::new();
+    run_with_io(
+        &[
+            "shape".to_owned(),
+            "--pool".to_owned(),
+            "utn57".to_owned(),
+            "--pool".to_owned(),
+            menk_spec.clone(),
+            "--format".to_owned(),
+            "words".to_owned(),
+            "ᠬᠠᠸᠳᠠᠰᠤ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut out_with,
+        &mut err_with,
+    )
+    .unwrap();
+    assert!(err_with.is_empty());
+    let s_with = String::from_utf8(out_with).unwrap();
+    assert!(
+        !s_with.contains("alt=["),
+        "CLI default lexicon should clear alt_units on `ᠬᠠᠸᠳᠠᠰᠤ`: {s_with:?}"
+    );
+
+    let mut out_no = Vec::new();
+    let mut err_no = Vec::new();
+    run_with_io(
+        &[
+            "shape".to_owned(),
+            "--pool".to_owned(),
+            "utn57".to_owned(),
+            "--pool".to_owned(),
+            menk_spec,
+            "--no-lexicon".to_owned(),
+            "--format".to_owned(),
+            "words".to_owned(),
+            "ᠬᠠᠸᠳᠠᠰᠤ".to_owned(),
+        ],
+        &mut Cursor::new(""),
+        &mut out_no,
+        &mut err_no,
+    )
+    .unwrap();
+    assert!(err_no.is_empty());
+    let s_no = String::from_utf8(out_no).unwrap();
+    assert!(
+        s_no.contains("alt=["),
+        "CLI --no-lexicon should expose alt_units on `ᠬᠠᠸᠳᠠᠰᠤ`: {s_no:?}"
+    );
+}
+
+/// Drift-guard consistency test verifying EVERY single line across all 31 `data/words/*.txt`
+/// shard files (62,880 entries) and `data/particles.txt` (35 entries):
+/// - Every non-empty, non-comment line has exact two columns `<shape>\t<preview>`;
+/// - `<preview>` shapes via `mongol-norm` (in post-word `Mvs` context when starting with `U+202F`
+///   or `U+180E`) to the EXACT `<shape>` in column 1;
+/// - Word shards contain zero `Nirugu`/`ZWJ`/`ZWNJ`/`NNBSP` characters and are sorted uniquely.
+#[test]
+fn data_wordlists_and_particles_two_column_roundtrip_consistency() {
+    use std::fs::{self, File};
+    use std::io::{BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+
+    const LETTER_A: char = '\u{1820}'; // ᠠ
+    const NIRUGU: char = '\u{180A}'; // ᠊
+    const MVS: char = '\u{180E}';
+    const ZWNJ: char = '\u{200C}';
+    const ZWJ: char = '\u{200D}';
+    const NNBSP: char = '\u{202F}';
+
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let words_dir = manifest_dir.join("data/words");
+    let particles_path = manifest_dir.join("data/particles.txt");
+    let shaper = utn57_shaper();
+
+    let format_units = |units: &[WrittenUnit]| -> String {
+        let mut s = String::new();
+        for (i, u) in units.iter().enumerate() {
+            if i > 0 {
+                s.push('+');
+            }
+            s.push_str(u.as_str());
+        }
+        s
+    };
+
+    // 1. Verify `data/particles.txt` (35 entries).
+    let mut particle_count = 0usize;
+    let mut prev_particle = String::new();
+    for (idx, line_res) in BufReader::new(File::open(&particles_path).unwrap())
+        .lines()
+        .enumerate()
+    {
+        let raw = line_res.unwrap();
+        let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (shape_col, preview_col) = trimmed.split_once('\t').unwrap_or_else(|| {
+            panic!(
+                "data/particles.txt:{} missing <TAB> preview column",
+                idx + 1
+            )
+        });
+        assert!(
+            !preview_col.contains('\t'),
+            "data/particles.txt:{}",
+            idx + 1
+        );
+        assert!(
+            shape_col > prev_particle.as_str(),
+            "data/particles.txt:{} not strictly sorted: {shape_col:?} <= {prev_particle:?}",
+            idx + 1
+        );
+        prev_particle.clear();
+        prev_particle.push_str(shape_col);
+
+        let actual_units = if preview_col.starts_with(NNBSP) || preview_col.starts_with(MVS) {
+            let shaped = shaper.shape(&format!("{LETTER_A}{preview_col}")).unwrap();
+            let mvs_pos = shaped
+                .iter()
+                .position(|&u| u == WrittenUnit::Mvs)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "data/particles.txt:{}: missing Mvs in post-word shaping of {preview_col:?}",
+                        idx + 1
+                    )
+                });
+            shaped[mvs_pos + 1..].to_vec()
+        } else {
+            shaper.shape(preview_col).unwrap()
+        };
+        assert_eq!(
+            format_units(&actual_units),
+            shape_col,
+            "data/particles.txt:{}: column 2 {preview_col:?} drifted from column 1 {shape_col:?}",
+            idx + 1
+        );
+        particle_count += 1;
+    }
+    assert_eq!(particle_count, 35);
+
+    // 2. Verify all 31 `data/words/*.txt` shard files (62,880 entries total) and `data/words/README.md`.
+    assert!(words_dir.join("README.md").is_file());
+    let mut shard_files: Vec<PathBuf> = fs::read_dir(&words_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("txt"))
+        .collect();
+    shard_files.sort();
+    assert_eq!(shard_files.len(), 31);
+
+    let mut total_words = 0usize;
+    for path in &shard_files {
+        let mut prev_shape = String::new();
+        for (idx, line_res) in BufReader::new(File::open(path).unwrap())
+            .lines()
+            .enumerate()
+        {
+            let raw = line_res.unwrap();
+            let trimmed = raw.trim_matches(|c: char| c.is_ascii_whitespace());
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let (shape_col, preview_col) = trimmed.split_once('\t').unwrap_or_else(|| {
+                panic!(
+                    "{}:{} missing <TAB> preview column",
+                    path.display(),
+                    idx + 1
+                )
+            });
+            assert!(
+                !preview_col.contains('\t'),
+                "{}:{}",
+                path.display(),
+                idx + 1
+            );
+            assert!(
+                !preview_col
+                    .chars()
+                    .any(|c| matches!(c, NIRUGU | ZWNJ | ZWJ | NNBSP)),
+                "{}:{}: unexpected control char in {preview_col:?}",
+                path.display(),
+                idx + 1
+            );
+            assert!(
+                shape_col > prev_shape.as_str(),
+                "{}:{} not strictly sorted: {shape_col:?} <= {prev_shape:?}",
+                path.display(),
+                idx + 1
+            );
+            prev_shape.clear();
+            prev_shape.push_str(shape_col);
+
+            let actual_units = shaper.shape(preview_col).unwrap_or_else(|e| {
+                panic!(
+                    "{}:{}: failed to shape {preview_col:?}: {e}",
+                    path.display(),
+                    idx + 1
+                )
+            });
+            assert_eq!(
+                format_units(&actual_units),
+                shape_col,
+                "{}:{}: column 2 {preview_col:?} drifted from column 1 {shape_col:?}",
+                path.display(),
+                idx + 1
+            );
+            total_words += 1;
+        }
+    }
+    assert_eq!(total_words, 62_880);
 }

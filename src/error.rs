@@ -65,6 +65,10 @@ pub enum Error {
     /// `mongol-norm` 在将字形单元序列还原为标准 UTN #57 文本时报错。
     Normalize(mongol_norm::Error),
 
+    /// Invalid or corrupted [`ShapeLexicon`](crate::ShapeLexicon) data.
+    /// 非法或损坏的 [`ShapeLexicon`](crate::ShapeLexicon) 词形表数据。
+    InvalidLexicon(String),
+
     /// Filesystem I/O failure (used by CLI and file-loading helpers).
     /// 文件系统读写错误（用于 CLI 及文件加载辅助函数）。
     Io(std::io::Error),
@@ -120,6 +124,9 @@ impl fmt::Display for Error {
             }
             Self::Normalize(err) => {
                 write!(f, "UTN #57 normalization error (UTN #57 规范化错误): {err}")
+            }
+            Self::InvalidLexicon(msg) => {
+                write!(f, "invalid lexicon data (无效的词形表数据): {msg}")
             }
             Self::Io(err) => write!(f, "I/O error (读写错误): {err}"),
         }
